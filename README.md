@@ -37,3 +37,7 @@ One config entry, the hub, holds the devices as config subentries. Its [DataUpda
 - Dev container: see [.devcontainer](.devcontainer/readme.md).
 - Tests: `python -m pytest tests`; CI also runs `ruff check`.
 - Manual tests against a mock API server, and the upgrade test procedure: [Manual Testing Scripts](scripts/Manual%20Testing%20Scripts.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE).

@@ -659,7 +659,6 @@ async def test_polling_on_again_reads_at_once(hass: HomeAssistant):
     [
         (THERMO_HYGRO, timedelta(minutes=21)),  # type 09: 6 x 3.5 minutes
         ("030005AC99E2", timedelta(minutes=42)),  # type 03: 6 x 7 minutes
-        ("080005AC99E2", timedelta(hours=12)),  # rain: 6 x 2 hours
     ],
 )
 async def test_polling_off_current_while_recent(
@@ -677,11 +676,16 @@ async def test_polling_off_current_while_recent(
     assert not coordinator.is_current(device_id)
 
 
-@pytest.mark.parametrize("device_id", [CONTACT, UNKNOWN, "100005AC99E2"])
+@pytest.mark.parametrize(
+    "device_id", [CONTACT, UNKNOWN, "100005AC99E2", "080005AC99E2"]
+)
 async def test_polling_off_event_sensors_stay_current(
     hass: HomeAssistant, device_id: str
 ):
-    """Sensors that send only on events (or of unknown type) don't expire."""
+    """Sensors that send only on events (or of unknown type) don't expire.
+
+    Also the rain sensor: a real one sent nothing for days while it was dry.
+    """
     coordinator = _offline_coordinator(hass)
     coordinator.add_device(device_id)
     coordinator.add_readings({device_id: _seen_ago(device_id, timedelta(days=30))})

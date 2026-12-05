@@ -948,7 +948,7 @@ New:
 
 - **Option *Poll the Mobile Alerts cloud*** (Mobile Alerts → ⚙ **Configure**), on by default.
   - **Off:** Home Assistant reads the cloud only when it starts and when you add a device. After that only the gateways update the values.
-  - **Availability with polling off:** a device goes unavailable when its newest reading is older than 6 transmit periods of its sensor type. That's 42 min for most sensors, 21 min for MA10320/MA10250 (type 09/0E), 12 h for the rain sensor. Sensors that send only on events (contacts, buttons) never go unavailable. The periods come from python-mobilealerts.
+  - **Availability with polling off:** a device goes unavailable when its newest reading is older than 6 transmit periods of its sensor type. That's 42 min for most sensors, 21 min for MA10320/MA10250 (type 09/0E). Sensors that send only on events (contacts, buttons, and the rain sensor, which sends nothing while it's dry) never go unavailable. The periods come from python-mobilealerts.
   - **Needs a gateway:** you can turn polling off only once a gateway is added. While no gateway runs (removed, or its port taken), the cloud is polled anyway.
   - **Applies at once:** no reload. Turning polling back on reads the cloud right away.
 - **Starting without the cloud:** with a gateway, a failed cloud read at start no longer stops Mobile Alerts. Before, it showed *Retrying setup*, and the gateway's data was refused meanwhile. Now the entities wait for the gateway's next upload or the next poll. Without gateways nothing changes.

@@ -291,7 +291,11 @@ GATEWAY_MODES = ("ok", "http500", "timeout")
 
 
 def cloud_reply(now: float | None = None) -> bytes:
-    """The data server's confirmation of an upload (maserver's format)."""
+    """The data server's confirmation of an upload (maserver's format).
+
+    Not the real cloud's format (that's local_reply's in local/proxy.py) on
+    purpose: tests tell an answer passed on from Home Assistant's own.
+    """
     timestamp = int(time.time() if now is None else now)
     return struct.pack(">IIIIII", 420, 0, timestamp, 0, 0x1761D480, 15)
 

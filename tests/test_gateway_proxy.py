@@ -25,6 +25,7 @@ from custom_components.mobile_alerts.local.proxy import (
     GatewayRoute,
     ProxyServer,
     async_get_proxy_server,
+    local_reply,
 )
 from tests.mock_gateway import (
     MockGateways,
@@ -117,6 +118,15 @@ async def test_local_reply(server: ProxyServer) -> None:
     assert int.from_bytes(reply[:4], "big") == 1
     assert abs(int.from_bytes(reply[8:12], "big") - time.time()) < 5
     assert uploads == [("C0", block())]
+
+
+def test_local_reply_is_the_clouds() -> None:
+    """The cloud's answer to a real gateway (December 2026), another time."""
+    now = 1_765_000_000
+
+    assert local_reply(now) == bytes.fromhex(
+        f"00000001 00000000 {now:08X} 00000001 1761D480 00000001"
+    )
 
 
 async def test_forward_relays_cloud_answer(server: ProxyServer, mock_api) -> None:

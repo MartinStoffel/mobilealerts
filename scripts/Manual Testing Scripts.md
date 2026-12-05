@@ -903,7 +903,7 @@ bash scripts/start-ha.sh
 
 ### Step 14a — "Add gateway": the gateway sends to Home Assistant (3.1)
 
-New: **Add gateway** on the Mobile Alerts hub. Home Assistant becomes the gateway's HTTP proxy. Every upload of the gateway (about every 7 minutes, events at once) reaches Home Assistant first, which updates the entities at once and passes the data on to the Mobile Alerts cloud. The cloud's answer goes back to the gateway.
+New: **Add gateway** on the Mobile Alerts hub. Home Assistant becomes the gateway's HTTP proxy. Every upload of the gateway reaches Home Assistant first (a real gateway passes each sensor message on within seconds), which updates the entities at once and passes the data on to the Mobile Alerts cloud. The cloud's answer goes back to the gateway.
 
 - **No answer from the cloud, no confirmation:** the gateway keeps the data and sends it again with its next upload. Home Assistant uses the values the first time; a message sent again has the same time and is skipped.
 - **Forwarding** goes only to the data server in the gateway's settings (`www.data199.com`), with the gateway's own headers, and through the gateway's original HTTP proxy if it had one. Uploads of gateways not added are refused (HTTP 403).
@@ -938,7 +938,7 @@ Setup: `bash scripts/start-ha.sh` with **Mock API**. It now also sets `MOBILE_AL
    - Error *The gateway took the setting but sent nothing to Home Assistant*: TCP port 8099 is blocked on the Pi (firewall). The gateway has its original setting again.
    - Error *No gateway answered at …, UDP port 8003*: Home Assistant's host can't reach the gateway there. Run `python3 scripts/discover_gateways.py --target <gateway IP>` **on the same host as Home Assistant**: if that finds nothing either, the router or a firewall between the two networks doesn't pass UDP port 8003. For the next steps the way back matters too: the gateway must reach Home Assistant's address on TCP port 8099 through the router (the dialog checks that and otherwise shows *sent nothing to Home Assistant*).
    - Error *No gateway answered at …, UDP port 18003*: Home Assistant still runs with the mock settings. Home Assistant's own restart keeps them; stop it and start it with `bash scripts/start-ha.sh` → **Real Mobile Alerts API**. Check with `tr '\0' '\n' < /proc/$(cat /tmp/ha_server.pid)/environ | grep MOBILE_ALERTS`: nothing about `GATEWAY_UDP_PORT` may be listed. The text must say UDP port **8003**.
-10. Within about 7 minutes (at once if a sensor reports an event, e.g. a door contact opens), your sensors' **Last seen** jumps, and the Mobile Alerts app still shows new values. To capture the cloud's answer, see Step 14b, step 10.
+10. Within a few minutes (at once if a sensor reports an event, e.g. a door contact opens), your sensors' **Last seen** jumps, and the Mobile Alerts app still shows new values. To capture the cloud's answer, see Step 14b, step 10.
 11. **Resend with real hardware (optional, D1).** Stop Home Assistant, start it with `MOBILE_ALERTS_GATEWAY_FORWARD_URL=http://127.0.0.1:9/gateway/put` in front of `bash scripts/start-ha.sh` (port 9: nobody listens). → Uploads get no confirmation: the log warns once *Couldn't pass the data of gateway …*, the gateway's green LED blinks constantly, and the app gets no new values. After 15–20 minutes, restart normally. → The next upload in the log (*code C0, N bytes*) is bigger than usual (the kept messages), the LED stops blinking, and the app fills the gap. Tell me N and roughly how long the LED blinked.
 12. **Remove** the gateway (⋮ → Delete). → The discover script shows your original setting again (`Proxy: off, …`), and the app keeps updating.
 
@@ -1003,7 +1003,7 @@ Setup:
        - **Another Home Assistant:** Mobile Alerts → ⋮ **Enable debug logging**, wait for 2–3 uploads, then ⋮ **Disable debug logging**. The browser downloads the log.
     2. Run `python3 scripts/anonymise_capture.py <log> -o capture.jsonl` and look at the summary.
     3. Send me **capture.jsonl, never the log**. From it I decide the local answer and add real packets as test data.
-11. **Polling off with your gateway (optional).** Values keep arriving at least every 7 minutes. Sensors the gateway doesn't hear go unavailable after 42 minutes (most types).
+11. **Polling off with your gateway (optional).** Values keep arriving every few minutes. Sensors the gateway doesn't hear go unavailable after 42 minutes (most types).
 
 ---
 

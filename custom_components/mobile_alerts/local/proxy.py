@@ -89,8 +89,9 @@ PROXY_SERVERS: Final = "proxy_servers"
 def local_reply(now: float | None = None) -> bytes:
     """The confirmation when the data isn't forwarded (24 bytes).
 
-    python-mobilealerts' answer; it carries the UTC time, which the gateway
-    takes over. (To compare with the cloud's answer: capture, see above.)
+    The Mobile Alerts cloud's answer, as a real gateway got it (captured in
+    December 2026) and as python-mobilealerts sends it: the UTC time, which
+    the gateway takes over, between fixed values.
     """
     timestamp = int(time.time() if now is None else now)
     return struct.pack(">IIIIII", 1, 0, timestamp, 1, 0x1761D480, 1)

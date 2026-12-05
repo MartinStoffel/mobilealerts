@@ -35,7 +35,7 @@ _LOGGER: Final = logging.getLogger(__name__)
 SCAN_INTERVAL = timedelta(minutes=SCAN_INTERVAL_MINUTES)
 
 # A device a gateway heard this recently counts as current even when a poll
-# fails (gateways upload about every 7 minutes)
+# fails (most sensors send every 3.5 to 7 minutes)
 GATEWAY_FRESH = timedelta(minutes=20)
 
 # Cloud not polled: a reading counts as current for this many transmit periods

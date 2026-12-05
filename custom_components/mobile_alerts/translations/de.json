@@ -165,7 +165,7 @@
         },
         "manual": {
           "title": "Adresse des Gateways",
-          "description": "Geben Sie die IP-Adresse des Gateways ein. Die Geräteliste Ihres Routers zeigt sie.",
+          "description": "Geben Sie die IP-Adresse des Gateways ein. Die Geräteliste Ihres Routers zeigt sie. Home Assistant fragt es über UDP-Port {port} ab; das Gateway darf in einem anderen Netzwerk sein, wenn der Router dazwischen das weiterleitet.",
           "data": {
             "host": "IP-Adresse"
           }
@@ -191,12 +191,12 @@
         "configure": "Das Gateway wird eingerichtet: Es startet neu und sendet dann seine erste Nachricht an Home Assistant. Das dauert bis zu 2 Minuten."
       },
       "error": {
-        "none_found": "Kein Gateway hat auf die Suche geantwortet. Geben Sie seine IP-Adresse ein.",
-        "no_answer": "Unter dieser Adresse hat kein Gateway geantwortet. Das Gateway muss im selben Netzwerk sein wie Home Assistant (UDP-Port 8003).",
+        "none_found": "Kein Gateway hat auf die Suche geantwortet (UDP-Port {port}). Die Suche erreicht nur die eigenen Netzwerke von Home Assistant: Für ein Gateway in einem anderen Netzwerk geben Sie seine IP-Adresse ein.",
+        "no_answer": "Unter {host}, UDP-Port {port}, hat kein Gateway geantwortet. Prüfen Sie die Adresse und ob das Netzwerk zwischen Home Assistant und dem Gateway UDP-Port {port} durchlässt.",
         "invalid_proxy_host": "Geben Sie eine IP-Adresse oder einen Hostnamen ein (bis 64 Zeichen).",
         "port_in_use": "Dieser Port ist auf dem Host von Home Assistant belegt. Wählen Sie einen anderen.",
         "not_taken": "Das Gateway hat die Einstellung nicht übernommen. Seine ursprüngliche Einstellung wurde zurückgeschrieben. Versuchen Sie es erneut.",
-        "no_upload": "Das Gateway hat die Einstellung übernommen, aber nichts an Home Assistant gesendet. Prüfen Sie Adresse, Port und Firewall (Docker: Host-Netzwerk oder Portweiterleitung). Seine ursprüngliche Einstellung wurde zurückgeschrieben.",
+        "no_upload": "Das Gateway hat die Einstellung übernommen, aber nichts an Home Assistant gesendet. Prüfen Sie Adresse und Port und ob das Gateway Home Assistant dort erreicht: Firewall, der Router zwischen zwei Netzwerken, Docker (Host-Netzwerk oder Portweiterleitung). Seine ursprüngliche Einstellung wurde zurückgeschrieben.",
         "put_back_failed": "Das Einrichten des Gateways ist fehlgeschlagen, und auch das Zurückschreiben seiner ursprünglichen Einstellung (Details im Protokoll). Bis es wieder eine funktionierende Einstellung hat, erreichen seine Daten weder Home Assistant noch die Cloud. Versuchen Sie es erneut.",
         "hub_not_loaded": "Mobile Alerts läuft nicht (deaktiviert oder nicht gestartet).",
         "unknown_error": "Ein unerwarteter Fehler ist aufgetreten (Details im Protokoll)."

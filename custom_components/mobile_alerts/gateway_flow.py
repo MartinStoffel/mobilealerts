@@ -189,21 +189,28 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
     async def async_step_manual(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Find the gateway at an address."""
+        """Find the gateway at an address.
+
+        The texts name the UDP port asked: a test setting left over (e.g.
+        the mock gateways' port) shows at once.
+        """
         errors: dict[str, str] = {}
+        port = gateway_udp_port()
+        host = ""
         if self._none_found:
             errors["base"] = "none_found"
         if user_input is not None:
             host = user_input[CONF_HOST].strip()
             try:
                 found = await async_discover(
-                    targets=[host], port=gateway_udp_port(), timeout=DISCOVERY_SECONDS
+                    targets=[host], port=port, timeout=DISCOVERY_SECONDS
                 )
             except OSError as err:  # e.g. not an address
-                _LOGGER.debug("Asking %s for a gateway failed: %s", host, err)
+                _LOGGER.warning("Can't ask %s for a gateway: %s", host, err)
                 found = []
             if found:
                 return await self._async_use(found[0])
+            _LOGGER.warning("No gateway answered at %s, UDP port %d", host, port)
             errors["base"] = "no_answer"
         self._none_found = False
         return self.async_show_form(
@@ -212,6 +219,7 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
                 vol.Schema({vol.Required(CONF_HOST): str}), user_input
             ),
             errors=errors,
+            description_placeholders={"host": host, "port": str(port)},
         )
 
     async def _async_use(self, config: GatewayConfig) -> SubentryFlowResult:

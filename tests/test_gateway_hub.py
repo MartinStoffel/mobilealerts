@@ -441,6 +441,11 @@ async def test_manual_nobody_there(hass: HomeAssistant, lan: MockGateways) -> No
     for host in ("127.0.0.2", "no such host"):
         result = await configure(hass, result, {"host": host})
         assert result["errors"] == {"base": "no_answer"}
+        # The texts name the address and the port asked
+        assert result["description_placeholders"] == {
+            "host": host,
+            "port": str(lan.transport.get_extra_info("sockname")[1]),
+        }
 
 
 async def test_search_finds_nothing(

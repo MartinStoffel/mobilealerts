@@ -159,3 +159,11 @@ def test_add_gateway_messages(path: Path):
     assert GATEWAY_ABORTS - set(texts["abort"]) == set()
     placeholders = set(re.findall(r"{(\w+)}", texts["step"]["settings"]["description"]))
     assert placeholders == {"gateway", "proxy", "original"}
+    # The manual step offers host and port to its texts
+    for text in (
+        texts["step"]["manual"]["description"],
+        texts["error"]["none_found"],
+        texts["error"]["no_answer"],
+    ):
+        assert set(re.findall(r"{(\w+)}", text)) <= {"host", "port"}
+    assert "{port}" in texts["error"]["no_answer"]

@@ -167,7 +167,7 @@
         },
         "manual": {
           "title": "Gateway address",
-          "description": "Enter the gateway's IP address. Your router's list of devices shows it.",
+          "description": "Enter the gateway's IP address. Your router's list of devices shows it. Home Assistant asks it at UDP port {port}; the gateway may be in another network if the router between them passes that on.",
           "data": {
             "host": "IP address"
           }
@@ -193,12 +193,12 @@
         "configure": "Setting up the gateway: it restarts and then sends its first message to Home Assistant. This takes up to 2 minutes."
       },
       "error": {
-        "none_found": "No gateway answered the search. Enter its IP address.",
-        "no_answer": "No gateway answered at this address. The gateway must be in the same network as Home Assistant (UDP port 8003).",
+        "none_found": "No gateway answered the search (UDP port {port}). The search reaches only Home Assistant's own networks: for a gateway in another network, enter its IP address.",
+        "no_answer": "No gateway answered at {host}, UDP port {port}. Check the address, and that the network between Home Assistant and the gateway lets UDP port {port} through.",
         "invalid_proxy_host": "Enter an IP address or a host name (up to 64 characters).",
         "port_in_use": "This port is in use on Home Assistant's host. Choose another one.",
         "not_taken": "The gateway didn't take the setting. Its original setting was written back. Try again.",
-        "no_upload": "The gateway took the setting but sent nothing to Home Assistant. Check the address, the port and the firewall (Docker: host networking or port forwarding). Its original setting was written back.",
+        "no_upload": "The gateway took the setting but sent nothing to Home Assistant. Check the address and the port, and that the gateway can reach Home Assistant there: firewall, the router between two networks, Docker (host networking or port forwarding). Its original setting was written back.",
         "put_back_failed": "Setting up the gateway failed, and writing its original setting back failed too (details in the log). Until it has a working setting again, its data reaches neither Home Assistant nor the cloud. Try again.",
         "hub_not_loaded": "Mobile Alerts isn't running (disabled or failed to start).",
         "unknown_error": "An unexpected error occurred (details in the log)."

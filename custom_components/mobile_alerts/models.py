@@ -20,6 +20,7 @@ from .device import DEVICE_MODELS
 _LOGGER: Final = logging.getLogger(__name__)
 
 SOURCE_CLOUD: Final = "cloud"
+SOURCE_GATEWAY: Final = "gateway"
 
 # Where the cloud API reports low battery, in order of preference: next to
 # the measurement ("lowbattery" in real responses, "lowbat" in the API

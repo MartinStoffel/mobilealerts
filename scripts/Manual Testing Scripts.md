@@ -605,6 +605,32 @@ Setup: `bash scripts/reset-ha.sh` (option 2), `bash scripts/start-ha.sh` with Mo
 6. **Device added after a failed poll (optional, timing):** `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, wait until Living Room shows unavailable (up to 30 s), then `{"mode": "ok"}` and **at once** Add device → `0B0005AC99E6`. → Its values show while Living Room is still unavailable; at the next poll Living Room is back. If the poll came first, everything is simply available: try again.
 7. **Reset prompt:** `bash scripts/reset-ha.sh` asks `Choose option [1-3]`.
 
+### Step 12 — Gateway packet decoder (3.1)
+
+New module `custom_components/mobile_alerts/local/decoder.py`. It turns the 64-byte messages the gateway uploads into readings with the cloud's keys and units (`t1`, `h`, `r`, …), so local values will feed the same entities. **Nothing uses it yet** (the proxy comes in Step 14): Home Assistant behaves exactly as before, and no restart is needed for this step.
+
+- **Decoded:** sensor types 01–12, 15 and 18. That covers every type in the API documentation except 17 (MA10870) and 20, whose layout nobody has documented. Their messages still give device ID, time and battery, with no values.
+- **Rain:** 0.258 mm per flip, as the cloud counts (the library uses 0.25). The rain entity is a running total, so a different scale would look like a reset whenever local and cloud readings alternate.
+- **Sensor errors:** the cloud's values 43530 (not connected) and 65295 (out of range). The entities already handle these.
+- **Wind above 25.5 m/s:** speed and gust use the high bits as MMMMobileAlerts does. python-mobilealerts has the two bits the other way round.
+- **MA10880 switch:** which key and how it was pressed. The key counters `kp1c`–`kp4c` are counted by the cloud and are not in the message.
+
+1. `python -m pytest tests/test_gateway_decoder.py` → 95 passed. The full suite passes too.
+2. **Decode a message by hand (optional):**
+
+   ```bash
+   .venv/bin/python -c "from custom_components.mobile_alerts.local.decoder import decode_block; p = decode_block(bytes.fromhex('D2618FBA911603A0000000B31BBE00C40A3000C40A301A0000000000000000000000000000000000000000000000000000000000000000000000000000000068')); print(p); print(p.to_reading().measurement)"
+   ```
+
+   → `device_id='03A0000000B3'`, received 2021-11-13 13:16:01 UTC, `{'ts': 1636809361, 't1': 19.6, 'h': 48.0}`.
+3. Change one digit in the middle of the hex, for example `00C40A30` → `00C50A30`, and run it again. → `PacketError: wrong checksum`.
+
+**Open until real gateway messages are available** (capture mode, Step 14):
+
+- whether the local rain total equals the cloud's;
+- which high bit belongs to wind speed and which to gust;
+- the layout of type 17 (MA10870).
+
 ---
 
 ## Test Device IDs (Mock API Only)

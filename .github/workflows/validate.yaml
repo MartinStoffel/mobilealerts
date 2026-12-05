@@ -50,6 +50,9 @@ jobs:
           - name: HA 2025.3
             python: "3.13"
             homeassistant: "homeassistant~=2025.3.0"
+            # Every 2025.3.x pins aiohttp==3.11.13, which was later yanked.
+            # uv only installs a yanked version when it is a direct == requirement.
+            extra: "aiohttp==3.11.13"
           # Same version as the devcontainer (requirements.txt); old device registry API
           - name: HA 2026.7.4
             python: "3.14"
@@ -71,7 +74,7 @@ jobs:
         # newest harness built for a Home Assistant release that matches.
         run: |
           python -m pip install uv
-          uv pip install --system "${{ matrix.homeassistant }}" pytest-homeassistant-custom-component
+          uv pip install --system "${{ matrix.homeassistant }}" ${{ matrix.extra }} pytest-homeassistant-custom-component
       - name: ℹ️ Installed versions
         run: uv pip list --system | grep -i -E "^(homeassistant|pytest-homeassistant-custom-component|pytest) "
       - name: 🧪 Pytest

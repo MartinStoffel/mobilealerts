@@ -314,6 +314,29 @@ With the default mock config, every poll also contains `090005AC99E1` and `09000
 5. **Setup error:** `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, then reload C (⋮ → Reload) → C shows **Retrying setup** (before: C looked loaded but had no entities, and never retried). `{"mode": "ok"}` → within about a minute C sets itself up again, without you doing anything.
 6. **Restart with errors:** set `{"mode": "http500"}` again and restart HA (Settings → System → ⋮ top right → Restart Home Assistant). → All Mobile Alerts entries show **Retrying setup**. `{"mode": "ok"}` → they all recover by themselves within a couple of minutes.
 
+### Step 6 — Availability and config flow
+
+Four fixes in what the entities show:
+
+- A device missing from the API response showed **unknown** (or its last value). Now its entities are **unavailable**.
+- Adding a device in the UI replaced the stored readings of all other devices with the new device's reading.
+- The battery sensor always showed **OK**: it looked for a field the API doesn't send.
+- An entity whose value the device doesn't report (the YAML `Fake MA10100 T2`: an MA10100 has no t2) logged `Invalid value for entity sensor.temperature_t2: unknown` on every poll.
+
+Setup: `bash scripts/reset-ha.sh` (option 2, the default mock config with the YAML sensors), `bash scripts/start-ha.sh` with Mock API and poll interval **30**. Add **A** `090005AC99E3` and **B** `090005AC99E4`. Open A's and B's device pages side by side (Settings → Devices & services → Mobile Alerts → device).
+
+1. `python -m pytest tests` → all pass (new: `test_entity_availability.py`, availability and battery tests in `test_sensor.py`).
+2. **Device missing:** `curl -X POST localhost:8888/control -d '{"drop": "090005AC99E3"}'` → within 30 s **all** of A's entities (temperature, humidity, battery, last seen) show **Unavailable**; B keeps updating. `{"restore": "090005AC99E3"}` → A has values again after the next poll.
+3. **Adding a device:** add **C** `150005AC99E5` (rain gauge), without a name. → A and B keep their values during and after adding, nothing goes unavailable or unknown, and C shows values right away.
+4. **Battery:** `curl -X POST localhost:8888/control -d '{"low_battery": "090005AC99E3"}'` → within 30 s A's Battery shows **Low** with a low-battery icon. `{"battery_ok": "090005AC99E3"}` → **OK** again.
+5. **Value the device doesn't report:** Settings → Entities, search `temperature_t2` → `sensor.temperature_t2` (YAML `Fake MA10100 T2`) is **Unavailable**. The log has no `Invalid value` lines:
+
+   ```bash
+   grep -c "Invalid value" config/home-assistant.log   # 0
+   ```
+
+6. **API errors:** `{"mode": "success_false"}` → all Mobile Alerts entities **Unavailable**; `{"mode": "ok"}` → back within 30 s.
+
 ---
 
 ## Test Device IDs (Mock API Only)

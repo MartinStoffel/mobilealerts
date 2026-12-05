@@ -1,5 +1,6 @@
 """Tests for Mobile Alerts sensor entities."""
 
+import logging
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -26,7 +27,10 @@ from custom_components.mobile_alerts.sensor import (
 from custom_components.mobile_alerts.sensor_classes import (
     MobileAlertsACPowerSensor,
     MobileAlertsCO2Sensor,
+    MobileAlertsContactSensor,
     MobileAlertsPressureSensor,
+    MobileAlertsWaterSensor,
+    MobileAlertsWindDirectionDegreesSensor,
 )
 
 
@@ -35,6 +39,7 @@ def mock_coordinator():
     """Create a mock coordinator for testing."""
     mock_coord = MagicMock(spec=MobileAlertsCoordinator)
     mock_coord.get_reading = MagicMock()
+    mock_coord.last_update_success = True
     return mock_coord
 
 
@@ -135,112 +140,72 @@ async def test_last_seen_sensor_initialization(
     assert sensor._attr_unique_id == "A1B2C3D4E5F6_last_seen"
 
 
-@pytest.mark.asyncio
-async def test_battery_sensor_extract_reading(
-    mock_coordinator, sample_device, sample_device_info
-):
-    """Test battery sensor data extraction."""
-    # Mock API response with battery data
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {
-            "ts": 1699000000,
-            "t1": 23.5,
-            "lowbattery": False,  # Battery OK
-            "idx": 123,
-        },
-    }
-
-    sensor = MobileAlertsBatterySensor(
-        mock_coordinator, sample_device, sample_device_info
-    )
-    sensor.extract_reading()
-
-    assert sensor._attr_native_value == "OK"
-    assert sensor._attr_available
-
-
-@pytest.mark.asyncio
-async def test_battery_sensor_extract_reading_normalized(
-    mock_coordinator, sample_device, sample_device_info
-):
-    """Test battery sensor data extraction with low battery."""
-    # Mock API response with low battery status
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {
-            "ts": 1699000000,
-            "t1": 23.5,
-            "lowbattery": True,  # Low battery
-            "idx": 123,
-        },
-    }
-
-    sensor = MobileAlertsBatterySensor(
-        mock_coordinator, sample_device, sample_device_info
-    )
-    sensor.extract_reading()
-
-    assert sensor._attr_native_value == "Low"
-    assert sensor._attr_available
-
-
-@pytest.mark.asyncio
-async def test_battery_sensor_no_lowbattery_field(
-    mock_coordinator, sample_device, sample_device_info
-):
-    """Test battery sensor when no lowbattery field is present."""
-    # Mock API response without lowbattery field
-    mock_coordinator.get_reading.return_value = {
+def _reading(measurement: dict | None = None, **device_fields) -> dict:
+    """A device's entry in an API response; real ones carry lowbattery next to
+    the measurement and lb inside it."""
+    return {
         "deviceid": "A1B2C3D4E5F6",
         "measurement": {
             "ts": 1699000000,
             "t1": 23.5,
             "idx": 123,
-            # No lowbattery field
+            **(measurement or {}),
         },
+        **device_fields,
     }
+
+
+@pytest.mark.parametrize(
+    ("reading", "expected"),
+    [
+        # Real responses: device-level "lowbattery" and measurement "lb" (bug 8)
+        (_reading({"lb": False}, lowbattery=False), "OK"),
+        (_reading({"lb": True}, lowbattery=True), "Low"),
+        # API documentation spelling
+        (_reading(lowbat=True), "Low"),
+        (_reading(lowbat=False), "OK"),
+        # Only in the measurement
+        (_reading({"lb": True}), "Low"),
+        # Device-level field wins over the measurement
+        (_reading({"lb": True}, lowbattery=False), "OK"),
+        # Strings
+        (_reading(lowbattery="true"), "Low"),
+        (_reading(lowbattery="false"), "OK"),
+        # Not reported at all: assume OK
+        (_reading(), "OK"),
+    ],
+)
+async def test_battery_sensor_reads_low_battery(
+    mock_coordinator, sample_device, sample_device_info, reading, expected
+):
+    """The battery sensor shows the low-battery flag where the API reports it."""
+    mock_coordinator.get_reading.return_value = reading
 
     sensor = MobileAlertsBatterySensor(
         mock_coordinator, sample_device, sample_device_info
     )
-    sensor.extract_reading()
 
-    # Should default to "OK" when no lowbattery field
-    assert sensor._attr_native_value == "OK"
-    assert sensor._attr_available
-    assert sensor._attr_icon == "mdi:battery"  # Normal battery icon
+    assert sensor.native_value == expected
+    assert sensor.available
+    assert sensor.icon == ("mdi:battery-low" if expected == "Low" else "mdi:battery")
 
 
-@pytest.mark.asyncio
-async def test_battery_sensor_icon_logic(
+async def test_battery_sensor_follows_changes(
     mock_coordinator, sample_device, sample_device_info
 ):
-    """Test battery sensor icon changes based on status."""
-    # Test Low battery
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {"ts": 1699000000, "t1": 23.5, "lowbattery": True, "idx": 123},
-    }
-
+    """Low and OK again on later polls, icon included."""
+    mock_coordinator.get_reading.return_value = _reading({"lb": True}, lowbattery=True)
     sensor = MobileAlertsBatterySensor(
         mock_coordinator, sample_device, sample_device_info
     )
+    assert (sensor.native_value, sensor.icon) == ("Low", "mdi:battery-low")
+
+    mock_coordinator.get_reading.return_value = _reading(
+        {"lb": False}, lowbattery=False
+    )
     sensor.extract_reading()
 
-    assert sensor._attr_native_value == "Low"
-    assert sensor._attr_icon == "mdi:battery-low"
-
-    # Test OK battery
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {"ts": 1699000000, "t1": 23.5, "lowbattery": False, "idx": 123},
-    }
-
-    sensor.extract_reading()
-
-    assert sensor._attr_native_value == "OK"
-    assert sensor._attr_icon == "mdi:battery"
+    assert (sensor.native_value, sensor.icon) == ("OK", "mdi:battery")
 
 
 @pytest.mark.asyncio
@@ -546,3 +511,126 @@ async def test_co2_sensor_initialization(sample_device_info):
 
     sensor._attr_native_value = "not a number"
     assert sensor.native_value is None
+
+
+# ---------------------------------------------------------------------------
+# Availability (bugs 5 and 9)
+# ---------------------------------------------------------------------------
+
+# One entity of each class with its own extract_reading: class, type, the
+# measurement it needs
+AVAILABILITY_CASES = [
+    (MobileAlertsTemperatureSensor, "t1", {"t1": 21.5}),
+    (MobileAlertsWindDirectionDegreesSensor, "wd_degrees", {"wd": 4}),
+    (MobileAlertsLastSeenSensor, "last_seen", {"c": 1699000000}),
+    (MobileAlertsWaterSensor, "water", {"t2": 1}),
+    (MobileAlertsACPowerSensor, "ac_power", {"t2": 0}),
+    (MobileAlertsContactSensor, "w", {"w": False}),
+]
+CASE_IDS = [case[1] for case in AVAILABILITY_CASES]
+
+
+def _availability_sensor(coordinator, sensor_class, sensor_type, device_info):
+    device = {CONF_DEVICE_ID: "A1B2C3D4E5F6", CONF_NAME: "Dev", CONF_TYPE: sensor_type}
+    return sensor_class(coordinator, device, device_info)
+
+
+@pytest.mark.parametrize(
+    ("sensor_class", "sensor_type", "measurement"), AVAILABILITY_CASES, ids=CASE_IDS
+)
+async def test_available_with_value(
+    mock_coordinator, sample_device_info, sensor_class, sensor_type, measurement
+):
+    """A successful poll with a value for the entity: available."""
+    mock_coordinator.get_reading.return_value = {
+        "deviceid": "A1B2C3D4E5F6",
+        "measurement": {"idx": 1, "ts": 1699000000, **measurement},
+    }
+
+    sensor = _availability_sensor(
+        mock_coordinator, sensor_class, sensor_type, sample_device_info
+    )
+
+    assert sensor.available is True
+
+
+@pytest.mark.parametrize(
+    ("sensor_class", "sensor_type", "measurement"), AVAILABILITY_CASES, ids=CASE_IDS
+)
+async def test_unavailable_when_device_missing_from_response(
+    mock_coordinator, sample_device_info, sensor_class, sensor_type, measurement
+):
+    """The poll worked but the device wasn't in it: unavailable, not "unknown"."""
+    mock_coordinator.get_reading.return_value = None
+
+    sensor = _availability_sensor(
+        mock_coordinator, sensor_class, sensor_type, sample_device_info
+    )
+
+    assert sensor.available is False
+
+
+@pytest.mark.parametrize(
+    ("sensor_class", "sensor_type", "measurement"), AVAILABILITY_CASES, ids=CASE_IDS
+)
+async def test_unavailable_when_poll_failed(
+    mock_coordinator, sample_device_info, sensor_class, sensor_type, measurement
+):
+    """A failed poll makes every entity unavailable, old values or not."""
+    mock_coordinator.get_reading.return_value = {
+        "deviceid": "A1B2C3D4E5F6",
+        "measurement": {"idx": 1, "ts": 1699000000, **measurement},
+    }
+    mock_coordinator.last_update_success = False
+
+    sensor = _availability_sensor(
+        mock_coordinator, sensor_class, sensor_type, sample_device_info
+    )
+
+    assert sensor.available is False
+
+
+@pytest.mark.parametrize(
+    ("sensor_class", "sensor_type", "measurement"), AVAILABILITY_CASES, ids=CASE_IDS
+)
+async def test_unavailable_without_its_key(
+    mock_coordinator, sample_device_info, caplog, sensor_class, sensor_type, measurement
+):
+    """The device doesn't report the entity's key: unavailable, no warning."""
+    mock_coordinator.get_reading.return_value = {
+        "deviceid": "A1B2C3D4E5F6",
+        "measurement": {"idx": 1, "other": 5},
+    }
+
+    sensor = _availability_sensor(
+        mock_coordinator, sensor_class, sensor_type, sample_device_info
+    )
+
+    assert sensor.available is False
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_missing_temperature_key_logs_no_warning(
+    mock_coordinator, sample_device_info, caplog
+):
+    """YAML type t2 on a thermometer with only t1: no value, no warning (bug 9).
+
+    Before, the value was the string "unknown" and every poll logged
+    "Invalid value for entity ...: unknown".
+    """
+    mock_coordinator.get_reading.return_value = {
+        "deviceid": "A1B2C3D4E5F6",
+        "measurement": {"idx": 1, "ts": 1699000000, "t1": 21.5},
+    }
+    sensor = MobileAlertsTemperatureSensor(
+        mock_coordinator,
+        {CONF_DEVICE_ID: "A1B2C3D4E5F6", CONF_NAME: "Dev", CONF_TYPE: "t2"},
+        sample_device_info,
+    )
+
+    for _ in range(3):
+        sensor.extract_reading()
+        assert sensor.native_value is None
+        assert sensor.available is False
+
+    assert "Invalid value" not in caplog.text

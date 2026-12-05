@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timezone
-from typing import Final, cast
+from typing import Any, Final, cast
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -19,7 +19,6 @@ from homeassistant.const import (
     CONF_NAME,
     CONF_TYPE,
     PERCENTAGE,
-    STATE_UNKNOWN,
     UnitOfLength,
     UnitOfPressure,
     UnitOfSpeed,
@@ -46,6 +45,22 @@ except ImportError:
     )
 
 _LOGGER: Final = logging.getLogger(__name__)
+
+# Where the API reports low battery, in order of preference: next to the
+# measurement ("lowbattery" in real responses, "lowbat" in the API
+# documentation), and inside it ("lb").
+_DEVICE_LOW_BATTERY_KEYS: Final = ("lowbattery", "lowbat")
+_MEASUREMENT_LOW_BATTERY_KEY: Final = "lb"
+
+
+def _reports_low_battery(data: dict[str, Any]) -> bool:
+    """Return whether a device's reading reports low battery (missing: no)."""
+    values = [data.get(key) for key in _DEVICE_LOW_BATTERY_KEYS]
+    values.append(data.get("measurement", {}).get(_MEASUREMENT_LOW_BATTERY_KEY))
+    value = next((value for value in values if value is not None), False)
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return bool(value)
 
 
 class MobileAlertsSensor(CoordinatorEntity, SensorEntity):
@@ -174,12 +189,21 @@ class MobileAlertsSensor(CoordinatorEntity, SensorEntity):
         self.extract_reading()
         self.async_write_ha_state()
 
+    @property
+    def available(self) -> bool:
+        """Available if the last poll worked and it had a value for this entity."""
+        return super().available and self._attr_available
+
     def extract_reading(self) -> None:
         """Extract sensor value from coordinator.
 
         This method may be overridden by subclasses to implement custom
         extraction logic for specific sensor types (e.g., MobileAlertsWaterSensor,
         MobileAlertsLastSeenSensor, MobileAlertsWindDirectionDegreesSensor).
+
+        A device that is missing from the response, or doesn't report this
+        entity's key (e.g. YAML ``type: t2`` on a device with only t1), makes
+        the entity unavailable.
         """
         data = self.coordinator.get_reading(self._device_id)
         self._attr_extra_state_attributes = data if data is not None else {}
@@ -191,8 +215,7 @@ class MobileAlertsSensor(CoordinatorEntity, SensorEntity):
             return
 
         measurement_data = data["measurement"]
-        state = STATE_UNKNOWN
-        available = False
+        state = None
 
         if len(self._type) == 0:
             # run through measurements to get first non date one and use this
@@ -200,14 +223,12 @@ class MobileAlertsSensor(CoordinatorEntity, SensorEntity):
                 if measurement in ["idx", "ts", "c"]:
                     continue
                 state = value
-                available = True
                 break
-        elif self._type in measurement_data:
-            state = measurement_data[self._type]
-            available = True
+        else:
+            state = measurement_data.get(self._type)
 
         self._attr_native_value = state
-        self._attr_available = available
+        self._attr_available = state is not None
 
         _LOGGER.debug(
             "MobileAlertsSensor::extract_reading %s %s:%s",
@@ -506,17 +527,11 @@ class MobileAlertsWindDirectionDegreesSensor(MobileAlertsSensor):
         if "measurement" not in data:
             return
 
-        measurement_data = data["measurement"]
-        state = STATE_UNKNOWN
-        available = False
-
         # Wind direction degrees uses the "wd" measurement key
-        if "wd" in measurement_data:
-            state = measurement_data["wd"]
-            available = True
+        state = data["measurement"].get("wd")
 
         self._attr_native_value = state
-        self._attr_available = available
+        self._attr_available = state is not None
 
         _LOGGER.debug(
             "MobileAlertsWindDirectionDegreesSensor::extract_reading %s %s:%s",
@@ -686,8 +701,8 @@ class MobileAlertsBatterySensor(MobileAlertsSensor):
         # Use generic sensor without device class for string values
         self._device_class = None
         self._attr_native_unit_of_measurement = None
-        # Set battery icon manually since we can't use device_class=BATTERY with string values
-        self._attr_icon = "mdi:battery"
+        # No device_class=BATTERY with string values, so the icon is set by
+        # extract_reading (and comes from the description until there is data)
         self.entity_description = SensorEntityDescription(
             key="battery_status",
             device_class=None,  # No device class for string-based status
@@ -708,43 +723,10 @@ class MobileAlertsBatterySensor(MobileAlertsSensor):
         if "measurement" not in data:
             return
 
-        measurement_data = data["measurement"]
-
-        # Check for lowbattery field in the API response
-        if "lowbattery" in measurement_data:
-            try:
-                low_battery = measurement_data["lowbattery"]
-
-                # Convert boolean or string to battery status
-                if isinstance(low_battery, bool):
-                    self._attr_native_value = "Low" if low_battery else "OK"
-                elif isinstance(low_battery, str):
-                    # Handle string values like "true"/"false"
-                    if low_battery.lower() in ["true", "1", "yes"]:
-                        self._attr_native_value = "Low"
-                    else:
-                        self._attr_native_value = "OK"
-                else:
-                    # Fallback for other types
-                    self._attr_native_value = "Low" if low_battery else "OK"
-
-                # Set dynamic icon based on battery status
-                if self._attr_native_value == "Low":
-                    self._attr_icon = "mdi:battery-low"
-                else:
-                    self._attr_icon = "mdi:battery"
-
-                self._attr_available = True
-
-            except (ValueError, TypeError):
-                self._attr_native_value = "Unknown"
-                self._attr_icon = "mdi:battery-unknown"
-                self._attr_available = True
-        else:
-            # If no lowbattery field found, assume OK
-            self._attr_native_value = "OK"
-            self._attr_icon = "mdi:battery"
-            self._attr_available = True
+        low_battery = _reports_low_battery(data)
+        self._attr_native_value = "Low" if low_battery else "OK"
+        self._attr_icon = "mdi:battery-low" if low_battery else "mdi:battery"
+        self._attr_available = True
 
         _LOGGER.debug(
             "MobileAlertsBatterySensor::extract_reading %s %s:%s",
@@ -893,6 +875,11 @@ class MobileAlertsWaterSensor(CoordinatorEntity, BinarySensorEntity):
         self.extract_reading()
         self.async_write_ha_state()
 
+    @property
+    def available(self) -> bool:
+        """Available if the last poll worked and it had a value for this entity."""
+        return super().available and self._attr_available
+
     def extract_reading(self) -> None:
         """Extract reading from coordinator."""
         data = self.coordinator.get_reading(self._device_id)
@@ -904,8 +891,7 @@ class MobileAlertsWaterSensor(CoordinatorEntity, BinarySensorEntity):
             return
 
         measurement_data = data["measurement"]
-        state = STATE_UNKNOWN
-        available = False
+        state = None
 
         # Map sensor type to measurement key
         # "water" is a sensor type override, but the actual measurement key is "t2"
@@ -917,15 +903,13 @@ class MobileAlertsWaterSensor(CoordinatorEntity, BinarySensorEntity):
                 if measurement in ["idx", "ts", "c"]:
                     continue
                 state = value
-                available = True
                 break
-        elif measurement_key in measurement_data:
-            state = measurement_data[measurement_key]
-            available = True
+        else:
+            state = measurement_data.get(measurement_key)
 
         # Convert state to on/off
         # Handles both Boolean (True/False) and int (0/1) formats
-        if state is not None and state != STATE_UNKNOWN:
+        if state is not None:
             try:
                 if isinstance(state, bool):
                     # Boolean format (True = on/wet/open, False = off/dry/closed)
@@ -933,7 +917,7 @@ class MobileAlertsWaterSensor(CoordinatorEntity, BinarySensorEntity):
                 else:
                     # Int format (1 = on/wet/open, 0 = off/dry/closed)
                     self._attr_is_on = int(state) == 1
-                self._attr_available = available
+                self._attr_available = True
             except (ValueError, TypeError):
                 _LOGGER.warning(
                     "Invalid water/contact sensor value for %s: %s (type: %s)",
@@ -1003,6 +987,11 @@ class MobileAlertsACPowerSensor(CoordinatorEntity, BinarySensorEntity):
         self.extract_reading()
         self.async_write_ha_state()
 
+    @property
+    def available(self) -> bool:
+        """Available if the last poll worked and it had a value for this entity."""
+        return super().available and self._attr_available
+
     def extract_reading(self) -> None:
         """Extract AC power state from coordinator."""
         data = self.coordinator.get_reading(self._device_id)
@@ -1014,19 +1003,12 @@ class MobileAlertsACPowerSensor(CoordinatorEntity, BinarySensorEntity):
         if "measurement" not in data:
             return
 
-        measurement_data = data["measurement"]
-        state = STATE_UNKNOWN
-        available = False
-
         # "ac_power" is a sensor type override; the actual measurement key in the API is "t2"
         measurement_key = "t2" if self._type == "ac_power" else self._type
-
-        if measurement_key in measurement_data:
-            state = measurement_data[measurement_key]
-            available = True
+        state = data["measurement"].get(measurement_key)
 
         # Inverted logic: t2=0 means AC ON (power present), t2=1 means AC OFF
-        if state is not None and state != STATE_UNKNOWN:
+        if state is not None:
             try:
                 if isinstance(state, bool):
                     # Boolean False = AC ON, True = AC OFF → invert
@@ -1034,7 +1016,7 @@ class MobileAlertsACPowerSensor(CoordinatorEntity, BinarySensorEntity):
                 else:
                     # Int 0 = AC ON, 1 = AC OFF → is_on when t2 == 0
                     self._attr_is_on = int(state) == 0
-                self._attr_available = available
+                self._attr_available = True
             except (ValueError, TypeError):
                 _LOGGER.warning(
                     "Invalid AC power sensor value for %s: %s (type: %s)",
@@ -1098,6 +1080,11 @@ class MobileAlertsContactSensor(CoordinatorEntity, BinarySensorEntity):
         self.extract_reading()
         self.async_write_ha_state()
 
+    @property
+    def available(self) -> bool:
+        """Available if the last poll worked and it had a value for this entity."""
+        return super().available and self._attr_available
+
     def extract_reading(self) -> None:
         """Extract contact state from coordinator."""
         data = self.coordinator.get_reading(self._device_id)
@@ -1109,8 +1096,7 @@ class MobileAlertsContactSensor(CoordinatorEntity, BinarySensorEntity):
             return
 
         measurement_data = data["measurement"]
-        state = STATE_UNKNOWN
-        available = False
+        state = None
 
         if len(self._type) == 0:
             # run through measurements to get first non-date one
@@ -1118,16 +1104,14 @@ class MobileAlertsContactSensor(CoordinatorEntity, BinarySensorEntity):
                 if measurement in ["idx", "ts", "c"]:
                     continue
                 state = value
-                available = True
                 break
-        elif self._type in measurement_data:
-            state = measurement_data[self._type]
-            available = True
+        else:
+            state = measurement_data.get(self._type)
 
         # Convert state to on/off
         # Contact sensors: True/False (API) or 1/0 (legacy format)
         # True/1 = Open, False/0 = Closed
-        if state is not None and state != STATE_UNKNOWN:
+        if state is not None:
             try:
                 if isinstance(state, bool):
                     # Boolean format from API (True = open, False = closed)
@@ -1135,7 +1119,7 @@ class MobileAlertsContactSensor(CoordinatorEntity, BinarySensorEntity):
                 else:
                     # Int format (1 = open, 0 = closed)
                     self._attr_is_on = int(state) == 1
-                self._attr_available = available
+                self._attr_available = True
             except (ValueError, TypeError):
                 _LOGGER.warning(
                     "Invalid contact sensor value for %s: %s (type: %s)",

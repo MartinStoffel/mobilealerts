@@ -24,9 +24,9 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.mobile_alerts.const import (
     DOMAIN,
-    SCAN_INTERVAL_OVERRIDE_ENV,
     UI_DEVICES_PHONE_ID,
 )
+from tests.setup_helpers import poll, setup_one_by_one, ui_entry
 
 THERMOMETER = "090005AC99E1"  # MA10100
 THERMO_HYGRO = "090005AC99E2"  # MA10300
@@ -43,58 +43,16 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     """Enable custom integrations defined in the test dir."""
 
 
-@pytest.fixture(autouse=True)
-def default_poll_interval(monkeypatch):
-    """Poll every 10 minutes, whatever the test shell sets."""
-    monkeypatch.delenv(SCAN_INTERVAL_OVERRIDE_ENV, raising=False)
-
-
-@pytest.fixture
-async def unload_all(hass: HomeAssistant):
-    """Unload every entry at the end, so no coordinator timer lingers."""
-    yield
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        if entry.state is ConfigEntryState.LOADED:
-            await hass.config_entries.async_unload(entry.entry_id)
-
-
 def _entry(device_id: str) -> MockConfigEntry:
     """A config entry as the 2.3.x config flow creates it."""
-    title = f"Dev {device_id}"
-    return MockConfigEntry(
-        domain=DOMAIN,
-        version=1,
-        unique_id=device_id,
-        title=title,
-        data={
-            "device_id": device_id,
-            "name": title,
-            "model_id": MODELS[device_id],
-            "phone_id": UI_DEVICES_PHONE_ID,
-        },
-    )
+    return ui_entry(device_id, MODELS[device_id])
 
 
 async def _add_one_by_one(hass: HomeAssistant, *device_ids: str) -> list:
     """Add and set up entries in order, so the first one creates the coordinator."""
-    entries = []
-    for device_id in device_ids:
-        entry = _entry(device_id)
-        entry.add_to_hass(hass)
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-        entries.append(entry)
-    return entries
-
-
-async def _poll(hass: HomeAssistant, mock_api) -> list[str] | None:
-    """Let one poll interval pass; return the device ids of the poll request."""
-    before = len(mock_api.state.requests)
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=10, seconds=1))
-    # Coordinator refreshes run as background tasks
-    await hass.async_block_till_done(wait_background_tasks=True)
-    new_requests = list(mock_api.state.requests)[before:]
-    return new_requests[-1]["deviceids"] if new_requests else None
+    return await setup_one_by_one(
+        hass, *(_entry(device_id) for device_id in device_ids)
+    )
 
 
 def _coordinators(hass: HomeAssistant) -> dict:
@@ -116,7 +74,7 @@ async def test_parallel_setup_shares_one_coordinator(
     coordinator = _coordinators(hass)[UI_DEVICES_PHONE_ID]
     by_entry = hass.data[DOMAIN]["coordinators_by_entry"]
     assert all(by_entry[entry.entry_id] is coordinator for entry in entries)
-    assert sorted(await _poll(hass, mock_api)) == sorted(MODELS)
+    assert sorted(await poll(hass, mock_api)) == sorted(MODELS)
 
 
 @pytest.mark.parametrize("action", ["reload", "disable", "remove"])
@@ -139,7 +97,7 @@ async def test_first_entry_gone_others_keep_polling(
         expected = [THERMO_HYGRO, CONTACT]
     await hass.async_block_till_done()
 
-    assert await _poll(hass, mock_api) == expected
+    assert await poll(hass, mock_api) == expected
     state = hass.states.get(TEMPERATURE_ENTITY[THERMO_HYGRO])
     assert state.state not in ("unavailable", "unknown")
     assert second.state is third.state is ConfigEntryState.LOADED
@@ -154,7 +112,7 @@ async def test_rename_reloads_without_freezing_others(
     hass.config_entries.async_update_entry(first, title="Renamed")
     await hass.async_block_till_done()
 
-    assert await _poll(hass, mock_api) == [THERMO_HYGRO, THERMOMETER]
+    assert await poll(hass, mock_api) == [THERMO_HYGRO, THERMOMETER]
 
 
 async def test_disable_and_enable_again(hass: HomeAssistant, mock_api, unload_all):
@@ -165,11 +123,11 @@ async def test_disable_and_enable_again(hass: HomeAssistant, mock_api, unload_al
         second.entry_id, ConfigEntryDisabler.USER
     )
     await hass.async_block_till_done()
-    assert await _poll(hass, mock_api) == [THERMOMETER]
+    assert await poll(hass, mock_api) == [THERMOMETER]
 
     await hass.config_entries.async_set_disabled_by(second.entry_id, None)
     await hass.async_block_till_done()
-    assert await _poll(hass, mock_api) == [THERMOMETER, THERMO_HYGRO]
+    assert await poll(hass, mock_api) == [THERMOMETER, THERMO_HYGRO]
     assert hass.states.get(TEMPERATURE_ENTITY[THERMO_HYGRO]) is not None
 
 
@@ -184,11 +142,11 @@ async def test_last_entry_shuts_coordinator_down(
     await hass.async_block_till_done()
 
     assert _coordinators(hass) == {}
-    assert await _poll(hass, mock_api) is None
+    assert await poll(hass, mock_api) is None
 
     await _add_one_by_one(hass, THERMO_HYGRO)
     assert _coordinators(hass)[UI_DEVICES_PHONE_ID] is not old_coordinator
-    assert await _poll(hass, mock_api) == [THERMO_HYGRO]
+    assert await poll(hass, mock_api) == [THERMO_HYGRO]
 
 
 async def test_api_error_during_setup_is_retried(
@@ -244,9 +202,9 @@ async def test_yaml_device_shares_coordinator(
         await _setup_yaml(hass)
 
     assert len(_coordinators(hass)) == 1
-    assert sorted(await _poll(hass, mock_api)) == sorted([CONTACT, THERMOMETER])
+    assert sorted(await poll(hass, mock_api)) == sorted([CONTACT, THERMOMETER])
 
     # The YAML device keeps the coordinator alive when the UI entry goes
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
-    assert await _poll(hass, mock_api) == [CONTACT]
+    assert await poll(hass, mock_api) == [CONTACT]

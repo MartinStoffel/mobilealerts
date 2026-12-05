@@ -11,7 +11,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import ApiError, MobileAlertsApi
-from .const import CONF_MODEL_ID, CONF_PHONE_ID, DOMAIN
+from .const import CONF_MODEL_ID, CONF_PHONE_ID, DOMAIN, UI_DEVICES_PHONE_ID
 from .device import find_all_matching_models
 
 _LOGGER = logging.getLogger(__name__)
@@ -136,52 +136,15 @@ class MobileAlertsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                 )
 
                                 # Create the entry
-                                entry = self.async_create_entry(
+                                return self.async_create_entry(
                                     title=device_title,
                                     data={
                                         CONF_DEVICE_ID: device_id,
                                         CONF_NAME: device_title,
                                         CONF_MODEL_ID: model_id,
-                                        CONF_PHONE_ID: "ui_devices",
+                                        CONF_PHONE_ID: UI_DEVICES_PHONE_ID,
                                     },
                                 )
-
-                                # Update coordinator with the already-fetched device data
-                                # This prevents entities from being "unavailable" and avoids an extra API call
-                                # which helps respect the rate limit (max 3 req/min/device)
-                                try:
-                                    _LOGGER.debug(
-                                        "Seeding coordinator with device data for %s",
-                                        device_id,
-                                    )
-                                    from .const import DOMAIN
-
-                                    hass = self.hass
-                                    if (
-                                        DOMAIN in hass.data
-                                        and "coordinators" in hass.data[DOMAIN]
-                                    ):
-                                        coordinators = hass.data[DOMAIN]["coordinators"]
-                                        phone_id = "ui_devices"
-                                        if phone_id in coordinators:
-                                            coordinator = coordinators[phone_id]
-                                            # Directly seed the coordinator with the data we already fetched
-                                            # This avoids another API call and respects rate limits
-                                            if device_data:
-                                                coordinator._api._data = [device_data]
-                                                _LOGGER.debug(
-                                                    "Coordinator seeded with device data for %s",
-                                                    device_id,
-                                                )
-                                except Exception as err:  # noqa: BLE001
-                                    _LOGGER.warning(
-                                        "Could not seed coordinator with device data for %s: %s. "
-                                        "Data will be available after the next scheduled update.",
-                                        device_id,
-                                        err,
-                                    )
-
-                                return entry
 
                 except ApiError as err:
                     _LOGGER.error("API error validating device %s: %s", device_id, err)
@@ -255,43 +218,15 @@ class MobileAlertsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # Create the entry
             device_title = device_name if device_name else model_info["display_name"]
 
-            entry = self.async_create_entry(
+            return self.async_create_entry(
                 title=device_title,
                 data={
                     CONF_DEVICE_ID: device_id,
                     CONF_NAME: device_title,
                     CONF_MODEL_ID: model_id,
-                    CONF_PHONE_ID: "ui_devices",
+                    CONF_PHONE_ID: UI_DEVICES_PHONE_ID,
                 },
             )
-
-            # Update coordinator with the already-fetched device data
-            try:
-                _LOGGER.debug(
-                    "Seeding coordinator with device data for %s",
-                    device_id,
-                )
-                from .const import DOMAIN
-
-                hass = self.hass
-                if DOMAIN in hass.data and "coordinators" in hass.data[DOMAIN]:
-                    coordinators = hass.data[DOMAIN]["coordinators"]
-                    phone_id = "ui_devices"
-                    if phone_id in coordinators:
-                        coordinator = coordinators[phone_id]
-                        if self._device_data:
-                            coordinator.data[device_id] = self._device_data
-                            _LOGGER.debug(
-                                "Updated coordinator data for device %s",
-                                device_id,
-                            )
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.warning(
-                    "Failed to seed coordinator: %s (non-critical)",
-                    err,
-                )
-
-            return entry
 
         # Show model selection form
         if not self._candidates:

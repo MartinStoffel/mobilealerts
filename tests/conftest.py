@@ -4,8 +4,11 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
 
 from custom_components.mobile_alerts.api import MobileAlertsApi
+from custom_components.mobile_alerts.const import DOMAIN, SCAN_INTERVAL_OVERRIDE_ENV
 from tests.mock_api_server import MockAPIServer
 
 # Fake device IDs and phone_id for testing
@@ -290,7 +293,11 @@ def mock_api_client():
 
 @pytest.fixture
 async def mock_api(aiohttp_client, socket_enabled, monkeypatch):
-    """Serve tests/mock_api_server.py and point the integration at it."""
+    """Serve tests/mock_api_server.py and point the integration at it.
+
+    The integration polls every 10 minutes, whatever the test shell sets.
+    """
+    monkeypatch.delenv(SCAN_INTERVAL_OVERRIDE_ENV, raising=False)
     server = MockAPIServer(timeout_delay=0)
     client = await aiohttp_client(server.app)
     monkeypatch.setattr(
@@ -299,3 +306,12 @@ async def mock_api(aiohttp_client, socket_enabled, monkeypatch):
         str(client.make_url("/api/pv1/device/lastmeasurement")),
     )
     return server
+
+
+@pytest.fixture
+async def unload_all(hass: HomeAssistant):
+    """Unload every entry at the end, so no coordinator timer lingers."""
+    yield
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            await hass.config_entries.async_unload(entry.entry_id)

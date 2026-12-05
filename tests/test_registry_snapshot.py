@@ -131,6 +131,10 @@ async def test_compare_reports_each_change(
         == 0
     )
 
+    # Unloaded first: HA before 2026.1 adds a renamed entity again without
+    # its subentry, and links its device to the hub without one (fixed in
+    # core #157498). This test is about the compare, not about that.
+    assert await hass.config_entries.async_unload(loaded.entry_id)
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
     ent_reg.async_update_entity(

@@ -59,6 +59,11 @@ class DeviceConfig:
             legacy_types=(legacy_type,) if legacy_type else (),
         )
 
+    @classmethod
+    def from_subentry(cls, data: Mapping[str, Any], title: str) -> DeviceConfig:
+        """Build from a device subentry of the hub (3.0): the title is the name."""
+        return cls.from_entry_data({**data, CONF_NAME: title})
+
 
 @dataclass(frozen=True, slots=True)
 class Reading:

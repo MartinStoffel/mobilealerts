@@ -26,7 +26,7 @@ async def coordinator(
     hass: HomeAssistant, mock_api
 ) -> AsyncGenerator[MobileAlertsCoordinator]:
     """Coordinator polling the mock server; stopped after the test."""
-    api = MobileAlertsApi("123456789", async_get_clientsession(hass))
+    api = MobileAlertsApi(async_get_clientsession(hass))
     coordinator = MobileAlertsCoordinator(hass, api)
     yield coordinator
     await coordinator.async_shutdown()
@@ -34,7 +34,7 @@ async def coordinator(
 
 def _offline_coordinator(hass: HomeAssistant) -> MobileAlertsCoordinator:
     """Coordinator for tests that make no request."""
-    return MobileAlertsCoordinator(hass, MobileAlertsApi("123456789", MagicMock()))
+    return MobileAlertsCoordinator(hass, MobileAlertsApi(MagicMock()))
 
 
 def _reading(device_id: str) -> Reading:

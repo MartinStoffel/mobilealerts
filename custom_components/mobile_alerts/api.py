@@ -37,24 +37,13 @@ class MobileAlertsApi:
     # Seconds until a request is given up
     REQUEST_TIMEOUT = 30
 
-    def __init__(self, phone_id: str, session: aiohttp.ClientSession) -> None:
+    def __init__(self, session: aiohttp.ClientSession) -> None:
         """Initialize the API client.
 
         Args:
-            phone_id: The Mobile Alerts phone/app id, or the sentinel
-                ``"ui_devices"`` for users who configured devices via the HA
-                UI without supplying a phone id.
             session: Home Assistant's shared client session
                 (``async_get_clientsession(hass)``).
-
-        Note:
-            The ``phone_id`` is **only** used by :meth:`discover_devices`.
-            The ``lastmeasurement`` requests deliberately omit it (see
-            :meth:`async_fetch`) because the upstream API returns ``HTTP 400``
-            for some accounts when ``phoneid`` is included alongside
-            ``deviceids`` (issue #54).
         """
-        self._phone_id = phone_id
         self._session = session
 
     async def async_fetch(self, device_ids: Iterable[str]) -> dict[str, Reading]:
@@ -97,32 +86,11 @@ class MobileAlertsApi:
                 readings[reading.device_id] = reading
         return readings
 
-    async def discover_devices(self) -> list[dict[str, Any]]:
-        """Discover all available devices for this phone_id.
-
-        It is the only request that sends ``phoneid`` (see :meth:`async_fetch`).
-
-        Returns:
-            List of device dictionaries with 'deviceid' and other fields
-
-        Raises:
-            ApiError: If the request fails or the API reports an error
-        """
-        _LOGGER.debug("Discovering devices for phone_id %s", self._phone_id)
-        # An empty deviceids asks the API for all devices of this phone_id
-        response = await self._post_api_request(
-            {"phoneid": self._phone_id, "deviceids": ""}
-        )
-        devices = response.get("devices", [])
-        if not devices:
-            _LOGGER.warning("No devices found for phone_id %s", self._phone_id)
-        return devices
-
     async def _post_api_request(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Post a request to the Mobile Alerts API and return its response.
 
         Args:
-            payload: The request payload (deviceids and optional phoneid)
+            payload: The request payload
 
         Returns:
             The parsed JSON response, with ``"success": true``

@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Add Mobile Alerts Device",
-        "description": "Enter the device ID. Example: 090005AC99E2",
+        "title": "Set up Mobile Alerts",
+        "description": "Enter the ID of your first device, e.g. 090005AC99E2. You can add more devices afterwards with **Add device** on the Mobile Alerts integration page.",
         "data": {
           "device_id": "Device ID",
           "name": "Name (optional)"
@@ -25,12 +25,66 @@
       "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
       "sensor_type_detection_failed": "Sensor type could not be detected",
       "api_error": "API error during validation",
-      "unknown_error": "An unexpected error occurred"
+      "unknown_error": "An unexpected error occurred",
+      "already_configured": "This device is already configured",
+      "yaml_configured": "This device is configured in configuration.yaml. Remove it there and restart Home Assistant, then add it here. Its entity IDs are kept."
     },
     "abort": {
       "not_implemented": "Options not yet implemented",
       "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
-      "already_configured": "This device is already configured"
+      "already_configured": "Mobile Alerts is already set up. To add a device, open the Mobile Alerts integration and choose **Add device**."
+    }
+  },
+  "config_subentries": {
+    "device": {
+      "initiate_flow": {
+        "user": "Add device",
+        "reconfigure": "Change device"
+      },
+      "entry_type": "Device",
+      "step": {
+        "user": {
+          "title": "Add Mobile Alerts device",
+          "description": "Enter the device ID. Example: 090005AC99E2",
+          "data": {
+            "device_id": "Device ID",
+            "name": "Name (optional)"
+          }
+        },
+        "select_model": {
+          "title": "Select Device Model",
+          "description": "The device ID cannot be uniquely identified because multiple models have the same sensors.\n\nDevice ID: {device_id}\n\nPlease select your device type:",
+          "data": {
+            "model_id": "Which device do you have?"
+          }
+        },
+        "reconfigure": {
+          "title": "Change device",
+          "description": "Device ID: {device_id}\n\nThe model decides what the values mean. Only models that match the values the device reports are offered.",
+          "data": {
+            "name": "Name",
+            "model_id": "Model"
+          }
+        }
+      },
+      "error": {
+        "invalid_device_id": "Invalid device ID",
+        "invalid_device_id_format": "Device ID must be 12 characters long",
+        "device_not_found": "Device not found",
+        "device_offline_no_data": "Device is offline or has not sent any data yet",
+        "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
+        "sensor_type_detection_failed": "Sensor type could not be detected",
+        "api_error": "API error during validation",
+        "unknown_error": "An unexpected error occurred",
+        "already_configured": "This device is already configured",
+        "yaml_configured": "This device is configured in configuration.yaml. Remove it there and restart Home Assistant, then add it here. Its entity IDs are kept."
+      },
+      "abort": {
+        "not_implemented": "Options not yet implemented",
+        "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
+        "already_configured": "This device is already configured",
+        "reconfigure_successful": "The device was changed."
+      }
     }
   },
   "entity": {

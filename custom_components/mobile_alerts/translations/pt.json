@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Adicionar dispositivo Mobile Alerts",
-        "description": "Digite o ID do dispositivo. Exemplo: 090005AC99E2",
+        "title": "Configurar o Mobile Alerts",
+        "description": "Introduza o ID do seu primeiro dispositivo, p. ex. 090005AC99E2. Depois pode adicionar mais dispositivos com **Add device** na página da integração Mobile Alerts.",
         "data": {
           "device_id": "ID do dispositivo",
           "name": "Nome (opcional)"
@@ -13,7 +13,7 @@
         "title": "Selecionar modelo do dispositivo",
         "description": "O ID do dispositivo não pode ser identificado de forma única porque vários modelos têm os mesmos sensores.\n\nID do dispositivo: {device_id}\n\nPor favor, selecione seu tipo de dispositivo:",
         "data": {
-          "model": "Qual dispositivo você tem?"
+          "model_id": "Qual dispositivo você tem?"
         }
       }
     },
@@ -25,11 +25,13 @@
       "device_not_supported": "Dispositivo ainda não suportado. Por favor, abra um problema no GitHub e inclua a saída completa do log.",
       "sensor_type_detection_failed": "Não foi possível detectar o tipo de sensor",
       "api_error": "Erro de API durante a validação",
-      "unknown_error": "Ocorreu um erro inesperado"
+      "unknown_error": "Ocorreu um erro inesperado",
+      "already_configured": "Este dispositivo já está configurado",
+      "yaml_configured": "Este dispositivo está configurado em configuration.yaml. Remova-o de lá e reinicie o Home Assistant; depois adicione-o aqui. Os IDs das entidades são mantidos."
     },
     "abort": {
       "device_not_supported": "Dispositivo ainda não suportado. Por favor, abra um problema no GitHub e inclua a saída completa do log.",
-      "already_configured": "Este dispositivo já está configurado"
+      "already_configured": "O Mobile Alerts já está configurado. Para adicionar um dispositivo, abra a integração Mobile Alerts e escolha **Add device**."
     }
   },
   "entity": {

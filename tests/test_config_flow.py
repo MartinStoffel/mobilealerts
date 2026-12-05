@@ -1,63 +1,378 @@
-"""Tests for Mobile Alerts config flow."""
+"""Tests for the config flows: the hub with its first device, and Add device.
 
-from unittest.mock import AsyncMock, patch
+Devices are read from tests/mock_api_server.py (fixture ``mock_api``).
+"""
+
+from unittest.mock import patch
 
 import pytest
+from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
+    SOURCE_USER,
+    ConfigEntryState,
+)
 from homeassistant.const import CONF_DEVICE_ID, CONF_NAME
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 
-from custom_components.mobile_alerts.config_flow import MobileAlertsConfigFlow
+from custom_components.mobile_alerts.config_flow import (
+    DeviceSubentryFlow,
+    MobileAlertsConfigFlow,
+)
+from custom_components.mobile_alerts.const import (
+    CONF_MODEL_ID,
+    CONFIG_ENTRY_VERSION,
+    DOMAIN,
+    HUB_TITLE,
+    HUB_UNIQUE_ID,
+    SUBENTRY_DEVICE,
+)
+from custom_components.mobile_alerts.device import DEVICE_MODELS
+from custom_components.mobile_alerts.models import Reading
+from tests.setup_helpers import (
+    entity_id_for,
+    hub_entry,
+    setup_hub,
+    setup_one_by_one,
+    setup_yaml,
+    start_add_device,
+    subentry_for,
+    ui_entry,
+)
 
-pytest_plugins = "pytest_homeassistant_custom_component"
+ROOM_CLIMATE = "090005AC99E3"  # MA10230, recognized without a question
+PRESSURE = "090005AC99E4"  # MA10238
+WATER = "107EEEB46F02"  # MA10300 or MA10350: the model question
+UNKNOWN = "FFFFFFFFFFFF"
 
 
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
-    """Enable custom integrations defined in the test dir."""
-    yield
+    """Enable custom integrations."""
 
 
-@pytest.mark.asyncio
-async def test_config_flow_user_step_invalid_device_id(hass):
-    """Test config flow with invalid device ID format."""
-    flow = MobileAlertsConfigFlow()
-    flow.hass = hass
+@pytest.fixture(autouse=True)
+def _unload(unload_all):
+    """Stop the hub's coordinator after each test."""
 
-    user_input = {
-        CONF_DEVICE_ID: "123",
-        CONF_NAME: "Test Device",
-    }
 
-    result = await flow.async_step_user(user_input)
+async def _start_hub_flow(hass: HomeAssistant):
+    return await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
 
-    assert result["type"] == "form"
+
+# ---------------------------------------------------------------------------
+# The hub with its first device
+# ---------------------------------------------------------------------------
+
+
+async def test_hub_with_first_device(hass: HomeAssistant, mock_api):
+    """Adding the integration creates the hub, the device as its subentry."""
+    result = await _start_hub_flow(hass)
+    assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "user"
-    assert "errors" in result
-    assert result["errors"]["base"] == "invalid_device_id_format"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE.lower(), CONF_NAME: "Living"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (entry,) = hass.config_entries.async_entries(DOMAIN)
+    assert entry.version == CONFIG_ENTRY_VERSION
+    assert entry.unique_id == HUB_UNIQUE_ID
+    assert entry.title == HUB_TITLE
+    assert dict(entry.data) == {}
+    (subentry,) = entry.subentries.values()
+    assert subentry.subentry_type == SUBENTRY_DEVICE
+    assert subentry.title == "Living"
+    assert subentry.unique_id == ROOM_CLIMATE
+    assert dict(subentry.data) == {
+        CONF_DEVICE_ID: ROOM_CLIMATE,
+        CONF_MODEL_ID: "MA10230",
+    }
+    assert entry.state is ConfigEntryState.LOADED
+    assert (
+        hass.states.get(entity_id_for(hass, f"{ROOM_CLIMATE}t1")).state != "unavailable"
+    )
 
 
-@pytest.mark.asyncio
-async def test_config_flow_user_step_api_error(hass):
-    """Test config flow when API call fails."""
-    flow = MobileAlertsConfigFlow()
-    flow.hass = hass
+async def test_device_name_defaults_to_model(hass: HomeAssistant, mock_api):
+    """Without a name, the device is named after its model."""
+    result = await _start_hub_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE}
+    )
+    await hass.async_block_till_done()
+
+    (subentry,) = result["result"].subentries.values()
+    assert subentry.title == DEVICE_MODELS["MA10230"]["display_name"]
+
+
+async def test_hub_asks_for_ambiguous_model(hass: HomeAssistant, mock_api):
+    """Models with the same values: the user chooses."""
+    result = await _start_hub_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: WATER, CONF_NAME: "Basement"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "select_model"
+    assert result["description_placeholders"] == {"device_id": WATER}
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_MODEL_ID: "MA10350"}
+    )
+    await hass.async_block_till_done()
+
+    (subentry,) = result["result"].subentries.values()
+    assert subentry.title == "Basement"
+    assert subentry.data[CONF_MODEL_ID] == "MA10350"
+    entity_id_for(hass, f"{WATER}water")
+
+
+async def test_only_one_hub(hass: HomeAssistant, mock_api):
+    """A second hub can't be added; devices go into the existing one."""
+    await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+
+    result = await _start_hub_flow(hass)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+async def test_hub_next_to_old_device_entries(hass: HomeAssistant, mock_api):
+    """2.x device entries keep working next to a new hub."""
+    (old,) = await setup_one_by_one(hass, ui_entry(PRESSURE, "MA10238"))
+
+    result = await _start_hub_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert old.state is ConfigEntryState.LOADED
+    assert hass.states.get(entity_id_for(hass, f"{PRESSURE}t1")).state != "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("device_id", "mode", "error"),
+    [
+        ("", "ok", "invalid_device_id"),
+        ("  ", "ok", "invalid_device_id"),
+        ("090005AC99", "ok", "invalid_device_id_format"),
+        (UNKNOWN, "ok", "device_not_found"),
+        (ROOM_CLIMATE, "http500", "api_error"),
+        (ROOM_CLIMATE, "http429", "api_error"),
+    ],
+)
+async def test_hub_flow_errors(hass: HomeAssistant, mock_api, device_id, mode, error):
+    """Problems with the device ID or the cloud show on the form."""
+    mock_api.state.mode = mode
+    result = await _start_hub_flow(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: device_id}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": error}
+
+
+async def test_unexpected_error(hass: HomeAssistant, mock_api):
+    """A bug while reading the device shows a generic error."""
+    result = await _start_hub_flow(hass)
 
     with patch(
-        "custom_components.mobile_alerts.config_flow.MobileAlertsApi"
-    ) as mock_api_class:
-        from custom_components.mobile_alerts.api import ApiError
+        "custom_components.mobile_alerts.api.MobileAlertsApi.async_fetch",
+        side_effect=RuntimeError("boom"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE}
+        )
 
-        mock_api = AsyncMock()
-        mock_api_class.return_value = mock_api
-        mock_api.async_fetch = AsyncMock(side_effect=ApiError("API Error"))
+    assert result["errors"] == {"base": "unknown_error"}
 
-        user_input = {
-            CONF_DEVICE_ID: "0B002FA7C3D3",
-            CONF_NAME: "Test Device",
-        }
 
-        result = await flow.async_step_user(user_input)
+async def test_device_without_values(hass: HomeAssistant, mock_api):
+    """A device the cloud knows but without current values can't be recognized."""
+    result = await _start_hub_flow(hass)
 
-        assert result["type"] == "form"
-        assert result["step_id"] == "user"
-        assert "errors" in result
-        assert result["errors"]["base"] == "api_error"
+    def without_values(device):
+        return Reading(device_id=device["deviceid"], measurement={})
+
+    with patch(
+        "custom_components.mobile_alerts.models.Reading.from_cloud",
+        side_effect=without_values,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE}
+        )
+
+    assert result["errors"] == {"base": "device_offline_no_data"}
+
+
+async def test_device_in_old_entry(hass: HomeAssistant, mock_api):
+    """A device of a 2.x entry can't be added again."""
+    await setup_one_by_one(hass, ui_entry(ROOM_CLIMATE, "MA10230"))
+    result = await _start_hub_flow(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE}
+    )
+
+    assert result["errors"] == {"base": "already_configured"}
+
+
+async def test_device_in_yaml(hass: HomeAssistant, mock_api):
+    """A YAML device: remove it there first (both would provide its entities)."""
+    await setup_yaml(hass, [{"device_id": ROOM_CLIMATE, "name": "Y", "type": "t1"}])
+    result = await _start_hub_flow(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE}
+    )
+
+    assert result["errors"] == {"base": "yaml_configured"}
+
+
+# ---------------------------------------------------------------------------
+# Add device
+# ---------------------------------------------------------------------------
+
+
+async def test_add_device(hass: HomeAssistant, mock_api):
+    """Add device creates a subentry; its entities appear."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+
+    result = await start_add_device(hass, entry)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: PRESSURE, CONF_NAME: "Hall"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    subentry = subentry_for(entry, PRESSURE)
+    assert subentry.title == "Hall"
+    assert dict(subentry.data) == {CONF_DEVICE_ID: PRESSURE, CONF_MODEL_ID: "MA10238"}
+    assert hass.states.get(entity_id_for(hass, f"{PRESSURE}ap")).state != "unavailable"
+    assert (
+        hass.states.get(entity_id_for(hass, f"{ROOM_CLIMATE}t1")).state != "unavailable"
+    )
+
+
+async def test_add_device_asks_for_ambiguous_model(hass: HomeAssistant, mock_api):
+    """Add device asks for the model like the first device."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+
+    result = await start_add_device(hass, entry)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: WATER}
+    )
+    assert result["step_id"] == "select_model"
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_MODEL_ID: "MA10300"}
+    )
+    await hass.async_block_till_done()
+
+    subentry = subentry_for(entry, WATER)
+    assert subentry.title == DEVICE_MODELS["MA10300"]["display_name"]
+    assert subentry.data[CONF_MODEL_ID] == "MA10300"
+    entity_id_for(hass, f"{WATER}t2")
+
+
+@pytest.mark.parametrize(
+    ("device_id", "error"),
+    [(ROOM_CLIMATE, "already_configured"), (PRESSURE, "yaml_configured")],
+)
+async def test_add_device_already_configured(
+    hass: HomeAssistant, mock_api, device_id, error
+):
+    """Devices in the hub or in YAML are refused."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    await setup_yaml(hass, [{"device_id": PRESSURE, "name": "Y", "type": "ap"}])
+
+    result = await start_add_device(hass, entry)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: device_id}
+    )
+
+    assert result["errors"] == {"base": error}
+
+
+async def test_add_device_only_on_the_hub(hass: HomeAssistant):
+    """2.x device entries get no Add device."""
+    assert MobileAlertsConfigFlow.async_get_supported_subentry_types(hub_entry()) == {
+        SUBENTRY_DEVICE: DeviceSubentryFlow
+    }
+    assert (
+        MobileAlertsConfigFlow.async_get_supported_subentry_types(
+            ui_entry(ROOM_CLIMATE, "MA10230")
+        )
+        == {}
+    )
+
+
+# ---------------------------------------------------------------------------
+# Change a device
+# ---------------------------------------------------------------------------
+
+
+async def _start_reconfigure(hass: HomeAssistant, entry, device_id: str):
+    return await hass.config_entries.subentries.async_init(
+        (entry.entry_id, SUBENTRY_DEVICE),
+        context={
+            "source": SOURCE_RECONFIGURE,
+            "subentry_id": subentry_for(entry, device_id).subentry_id,
+        },
+    )
+
+
+def _model_choices(result) -> list[str]:
+    schema = result["data_schema"].schema
+    key = next(k for k in schema if k == CONF_MODEL_ID)
+    return list(schema[key].container)
+
+
+async def test_change_model_and_name(hass: HomeAssistant, mock_api):
+    """A wrong model choice can be corrected; the entities follow."""
+    entry = await setup_hub(hass, (WATER, "MA10300"))
+
+    result = await _start_reconfigure(hass, entry, WATER)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    assert _model_choices(result) == ["MA10300", "MA10350"]
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_NAME: "Basement", CONF_MODEL_ID: "MA10350"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    subentry = subentry_for(entry, WATER)
+    assert subentry.title == "Basement"
+    assert subentry.data[CONF_MODEL_ID] == "MA10350"
+    assert hass.states.get(entity_id_for(hass, f"{WATER}water")).state != "unavailable"
+
+
+async def test_change_offline_device_without_model(hass: HomeAssistant, mock_api):
+    """No current values and no known model: only the name can change."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    hass.config_entries.async_update_subentry(
+        entry,
+        subentry_for(entry, ROOM_CLIMATE),
+        data={CONF_DEVICE_ID: UNKNOWN},
+    )
+    await hass.async_block_till_done()
+
+    result = await _start_reconfigure(hass, entry, ROOM_CLIMATE)
+    assert list(result["data_schema"].schema) == [CONF_NAME]
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_NAME: "Old"}
+    )
+
+    assert result["reason"] == "reconfigure_successful"
+    assert subentry_for(entry, ROOM_CLIMATE).title == "Old"

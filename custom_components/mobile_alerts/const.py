@@ -17,7 +17,14 @@ ATTRIBUTION = "Data from MobileAlerts"
 
 # Version of the config entries this integration creates and reads. Entries
 # with a higher version come from a newer release (a downgrade).
-CONFIG_ENTRY_VERSION = 1
+# 1: one entry per device (2.x). 2: one hub entry, devices as subentries (3.0).
+CONFIG_ENTRY_VERSION = 2
+LEGACY_ENTRY_VERSION = 1
+
+# The hub: the one config entry holding all UI devices as subentries
+HUB_UNIQUE_ID = "mobile_alerts_hub"
+HUB_TITLE = "Mobile Alerts"
+SUBENTRY_DEVICE = "device"
 
 # User manual, linked from repair notices
 MANUAL_URL = "https://github.com/CestLaGalere/mobilealerts/blob/main/docs/manual.md"

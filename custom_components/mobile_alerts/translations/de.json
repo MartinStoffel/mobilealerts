@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Mobile Alerts Gerät hinzufügen",
-        "description": "Geben Sie die Geräte-ID ein. Beispiel: 090005AC99E2",
+        "title": "Mobile Alerts einrichten",
+        "description": "Geben Sie die ID Ihres ersten Geräts ein, z. B. 090005AC99E2. Weitere Geräte fügen Sie danach mit **Gerät hinzufügen** auf der Seite der Mobile-Alerts-Integration hinzu.",
         "data": {
           "device_id": "Geräte-ID",
           "name": "Name (optional)"
@@ -25,11 +25,64 @@
       "device_not_supported": "Gerät wird noch nicht unterstützt. Bitte öffnen Sie ein Issue auf GitHub und fügen Sie die vollständige Protokollausgabe hinzu.",
       "sensor_type_detection_failed": "Sensortyp konnte nicht erkannt werden",
       "api_error": "API-Fehler bei der Validierung",
-      "unknown_error": "Ein unerwarteter Fehler ist aufgetreten"
+      "unknown_error": "Ein unerwarteter Fehler ist aufgetreten",
+      "already_configured": "Dieses Gerät ist bereits eingerichtet",
+      "yaml_configured": "Dieses Gerät ist in configuration.yaml eingerichtet. Entfernen Sie es dort und starten Sie Home Assistant neu, dann fügen Sie es hier hinzu. Die Entitäts-IDs bleiben erhalten."
     },
     "abort": {
       "device_not_supported": "Gerät wird noch nicht unterstützt. Bitte öffnen Sie ein Issue auf GitHub und fügen Sie die vollständige Protokollausgabe hinzu.",
-      "already_configured": "Dieses Gerät ist bereits eingerichtet"
+      "already_configured": "Mobile Alerts ist bereits eingerichtet. Um ein Gerät hinzuzufügen, öffnen Sie die Mobile-Alerts-Integration und wählen Sie **Gerät hinzufügen**."
+    }
+  },
+  "config_subentries": {
+    "device": {
+      "initiate_flow": {
+        "user": "Gerät hinzufügen",
+        "reconfigure": "Gerät ändern"
+      },
+      "entry_type": "Gerät",
+      "step": {
+        "user": {
+          "title": "Mobile Alerts Gerät hinzufügen",
+          "description": "Geben Sie die Geräte-ID ein. Beispiel: 090005AC99E2",
+          "data": {
+            "device_id": "Geräte-ID",
+            "name": "Name (optional)"
+          }
+        },
+        "select_model": {
+          "title": "Gerätemodell auswählen",
+          "description": "Die Geräte-ID kann nicht eindeutig zugewiesen werden, da mehrere Modelle die gleichen Sensoren haben.\n\nGeräte-ID: {device_id}\n\nBitte wählen Sie Ihren Gerätetyp:",
+          "data": {
+            "model_id": "Welches Gerät haben Sie?"
+          }
+        },
+        "reconfigure": {
+          "title": "Gerät ändern",
+          "description": "Geräte-ID: {device_id}\n\nDas Modell bestimmt, was die Werte bedeuten. Angeboten werden nur Modelle, die zu den Werten des Geräts passen.",
+          "data": {
+            "name": "Name",
+            "model_id": "Modell"
+          }
+        }
+      },
+      "error": {
+        "invalid_device_id": "Ungültige Geräte-ID",
+        "invalid_device_id_format": "Geräte-ID muss 12 Zeichen lang sein",
+        "device_not_found": "Gerät nicht gefunden",
+        "device_offline_no_data": "Gerät ist offline oder hat noch keine Daten gesendet",
+        "device_not_supported": "Gerät wird noch nicht unterstützt. Bitte öffnen Sie ein Issue auf GitHub und fügen Sie die vollständige Protokollausgabe hinzu.",
+        "sensor_type_detection_failed": "Sensortyp konnte nicht erkannt werden",
+        "api_error": "API-Fehler bei der Validierung",
+        "unknown_error": "Ein unerwarteter Fehler ist aufgetreten",
+        "already_configured": "Dieses Gerät ist bereits eingerichtet",
+        "yaml_configured": "Dieses Gerät ist in configuration.yaml eingerichtet. Entfernen Sie es dort und starten Sie Home Assistant neu, dann fügen Sie es hier hinzu. Die Entitäts-IDs bleiben erhalten."
+      },
+      "abort": {
+        "device_not_supported": "Gerät wird noch nicht unterstützt. Bitte öffnen Sie ein Issue auf GitHub und fügen Sie die vollständige Protokollausgabe hinzu.",
+        "already_configured": "Dieses Gerät ist bereits eingerichtet",
+        "reconfigure_successful": "Das Gerät wurde geändert."
+      }
     }
   },
   "entity": {

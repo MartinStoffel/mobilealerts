@@ -19,7 +19,9 @@ LANGUAGE_FILES = [
 ]
 CONFIG_FLOW = (PACKAGE / "config_flow.py").read_text(encoding="utf-8")
 
-ERRORS = set(re.findall(r'errors\["base"\] = "(\w+)"', CONFIG_FLOW))
+ERRORS = set(re.findall(r'errors\["base"\] = "(\w+)"', CONFIG_FLOW)) | set(
+    re.findall(r'_Detection\(error="(\w+)"\)', CONFIG_FLOW)
+)
 ABORTS = set(re.findall(r'async_abort\(reason="(\w+)"\)', CONFIG_FLOW))
 if "_abort_if_unique_id_configured()" in CONFIG_FLOW:
     ABORTS.add("already_configured")
@@ -31,7 +33,7 @@ def _load(path: Path) -> dict:
 
 def test_reasons_found():
     """The regexes still find the reasons in config_flow.py."""
-    assert {"api_error", "device_not_supported"} <= ERRORS
+    assert {"api_error", "device_not_supported", "yaml_configured"} <= ERRORS
     assert {"already_configured", "device_not_supported"} <= ABORTS
 
 
@@ -41,6 +43,25 @@ def test_config_flow_messages(path: Path):
     config = _load(path)["config"]
     assert ERRORS - set(config.get("error", {})) == set()
     assert ABORTS - set(config.get("abort", {})) == set()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        PACKAGE / "strings.json",
+        PACKAGE / "translations" / "en.json",
+        PACKAGE / "translations" / "de.json",
+    ],
+    ids=lambda path: path.name,
+)
+def test_add_device_messages(path: Path):
+    """Add device (other languages fall back to English)."""
+    device = _load(path)["config_subentries"]["device"]
+    assert device["initiate_flow"]["user"]
+    assert device["entry_type"]
+    assert {"user", "select_model", "reconfigure"} <= set(device["step"])
+    assert ERRORS - set(device["error"]) == set()
+    assert {"already_configured", "device_not_supported"} <= set(device["abort"])
 
 
 @pytest.mark.parametrize(

@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Ajouter un appareil Mobile Alerts",
-        "description": "Entrez l'ID de l'appareil. Exemple: 090005AC99E2",
+        "title": "Configurer Mobile Alerts",
+        "description": "Entrez l'ID de votre premier appareil, par ex. 090005AC99E2. Vous pourrez ensuite ajouter d'autres appareils avec **Add device** sur la page de l'intégration Mobile Alerts.",
         "data": {
           "device_id": "ID de l'appareil",
           "name": "Nom (optionnel)"
@@ -13,7 +13,7 @@
         "title": "Sélectionner le modèle d'appareil",
         "description": "L'ID de l'appareil ne peut pas être identifié de manière unique car plusieurs modèles ont les mêmes capteurs.\n\nID de l'appareil: {device_id}\n\nVeuillez sélectionner votre type d'appareil:",
         "data": {
-          "model": "Quel appareil avez-vous?"
+          "model_id": "Quel appareil avez-vous?"
         }
       }
     },
@@ -25,11 +25,13 @@
       "device_not_supported": "Appareil non encore pris en charge. Veuillez ouvrir un problème sur GitHub et inclure l'intégralité de la sortie du journal.",
       "sensor_type_detection_failed": "Le type de capteur n'a pas pu être détecté",
       "api_error": "Erreur API lors de la validation",
-      "unknown_error": "Une erreur inattendue s'est produite"
+      "unknown_error": "Une erreur inattendue s'est produite",
+      "already_configured": "Cet appareil est déjà configuré",
+      "yaml_configured": "Cet appareil est configuré dans configuration.yaml. Supprimez-le de ce fichier et redémarrez Home Assistant, puis ajoutez-le ici. Ses ID d'entité sont conservés."
     },
     "abort": {
       "device_not_supported": "Appareil non encore pris en charge. Veuillez ouvrir un problème sur GitHub et inclure l'intégralité de la sortie du journal.",
-      "already_configured": "Cet appareil est déjà configuré"
+      "already_configured": "Mobile Alerts est déjà configuré. Pour ajouter un appareil, ouvrez l'intégration Mobile Alerts et choisissez **Add device**."
     }
   },
   "entity": {

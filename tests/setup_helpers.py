@@ -3,7 +3,9 @@
 from datetime import timedelta
 
 from homeassistant.components.sensor import DATA_COMPONENT as SENSOR_COMPONENT
+from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
@@ -12,7 +14,14 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.mobile_alerts.const import DOMAIN, UI_DEVICES_PHONE_ID
+from custom_components.mobile_alerts.const import (
+    CONFIG_ENTRY_VERSION,
+    DOMAIN,
+    HUB_TITLE,
+    HUB_UNIQUE_ID,
+    SUBENTRY_DEVICE,
+    UI_DEVICES_PHONE_ID,
+)
 
 
 def ui_entry(device_id: str, model_id: str) -> MockConfigEntry:
@@ -29,6 +38,47 @@ def ui_entry(device_id: str, model_id: str) -> MockConfigEntry:
             "model_id": model_id,
             "phone_id": UI_DEVICES_PHONE_ID,
         },
+    )
+
+
+def hub_entry(*devices: tuple[str, str]) -> MockConfigEntry:
+    """The hub as the 3.0 config flow creates it, with (device id, model) devices."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        version=CONFIG_ENTRY_VERSION,
+        unique_id=HUB_UNIQUE_ID,
+        title=HUB_TITLE,
+        data={},
+        subentries_data=[
+            {
+                "subentry_type": SUBENTRY_DEVICE,
+                "title": f"Dev {device_id}",
+                "unique_id": device_id,
+                "data": {"device_id": device_id, "model_id": model_id},
+            }
+            for device_id, model_id in devices
+        ],
+    )
+
+
+async def setup_hub(hass: HomeAssistant, *devices: tuple[str, str]) -> MockConfigEntry:
+    """Add and set up a hub with these (device id, model) devices."""
+    entry = hub_entry(*devices)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+def subentry_for(entry: MockConfigEntry, device_id: str):
+    """The hub's subentry of a device."""
+    return next(s for s in entry.subentries.values() if s.unique_id == device_id)
+
+
+async def start_add_device(hass: HomeAssistant, entry: MockConfigEntry) -> FlowResult:
+    """Open "Add device" on the hub."""
+    return await hass.config_entries.subentries.async_init(
+        (entry.entry_id, SUBENTRY_DEVICE), context={"source": SOURCE_USER}
     )
 
 

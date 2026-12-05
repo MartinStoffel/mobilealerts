@@ -17,7 +17,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.mobile_alerts.const import DOMAIN
+from custom_components.mobile_alerts.const import CONFIG_ENTRY_VERSION, DOMAIN
 from tests.setup_helpers import (
     entity_id_for,
     poll,
@@ -74,7 +74,9 @@ async def test_entry_without_device_id(hass: HomeAssistant, mock_api, unload_all
 
 async def test_entry_from_newer_version(hass: HomeAssistant, mock_api, unload_all):
     """After a downgrade from 3.0: a notice that says what to do."""
-    newer = MockConfigEntry(domain=DOMAIN, version=2, title="Mobile Alerts")
+    newer = MockConfigEntry(
+        domain=DOMAIN, version=CONFIG_ENTRY_VERSION + 1, title="Mobile Alerts"
+    )
     newer.add_to_hass(hass)
     device = ui_entry(THERMO_HYGRO, "MA10300")
     device.add_to_hass(hass)

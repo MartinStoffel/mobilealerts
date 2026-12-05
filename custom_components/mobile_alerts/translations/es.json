@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Agregar dispositivo Mobile Alerts",
-        "description": "Ingrese el ID del dispositivo. Ejemplo: 090005AC99E2",
+        "title": "Configurar Mobile Alerts",
+        "description": "Introduzca el ID de su primer dispositivo, p. ej. 090005AC99E2. Después puede añadir más dispositivos con **Add device** en la página de la integración Mobile Alerts.",
         "data": {
           "device_id": "ID del dispositivo",
           "name": "Nombre (opcional)"
@@ -13,7 +13,7 @@
         "title": "Seleccionar modelo de dispositivo",
         "description": "El ID del dispositivo no se puede identificar de forma única porque varios modelos tienen los mismos sensores.\n\nID del dispositivo: {device_id}\n\nPor favor, seleccione su tipo de dispositivo:",
         "data": {
-          "model": "¿Qué dispositivo tiene?"
+          "model_id": "¿Qué dispositivo tiene?"
         }
       }
     },
@@ -25,11 +25,13 @@
       "device_not_supported": "Dispositivo no compatible aún. Por favor, abra un problema en GitHub e incluya la salida completa del registro.",
       "sensor_type_detection_failed": "No se pudo detectar el tipo de sensor",
       "api_error": "Error de API durante la validación",
-      "unknown_error": "Ocurrió un error inesperado"
+      "unknown_error": "Ocurrió un error inesperado",
+      "already_configured": "Este dispositivo ya está configurado",
+      "yaml_configured": "Este dispositivo está configurado en configuration.yaml. Elimínelo allí y reinicie Home Assistant; después añádalo aquí. Sus ID de entidad se conservan."
     },
     "abort": {
       "device_not_supported": "Dispositivo no compatible aún. Por favor, abra un problema en GitHub e incluya la salida completa del registro.",
-      "already_configured": "Este dispositivo ya está configurado"
+      "already_configured": "Mobile Alerts ya está configurado. Para añadir un dispositivo, abra la integración Mobile Alerts y elija **Add device**."
     }
   },
   "entity": {

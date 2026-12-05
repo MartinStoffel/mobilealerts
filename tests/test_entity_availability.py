@@ -11,18 +11,19 @@ Regression tests, over HTTP against tests/mock_api_server.py, for:
 """
 
 import pytest
-from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import CONF_DEVICE_ID, CONF_NAME, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.setup import async_setup_component
 
-from custom_components.mobile_alerts.const import DOMAIN, UI_DEVICES_PHONE_ID
+from custom_components.mobile_alerts.const import DOMAIN
 from tests.setup_helpers import (
     entity_id_for,
     entry_states,
     poll,
+    setup_hub,
     setup_one_by_one,
+    start_add_device,
     ui_entry,
 )
 
@@ -95,24 +96,23 @@ async def test_low_battery(hass: HomeAssistant, mock_api, unload_all):
 async def test_adding_a_device_keeps_other_readings(
     hass: HomeAssistant, mock_api, unload_all
 ):
-    """Adding a device in the UI leaves the other devices' readings alone (bug 4)."""
-    (existing,) = await setup_one_by_one(hass, ui_entry(THERMO_HYGRO, "MA10300"))
+    """Adding a device leaves the other devices' readings alone (bug 4)."""
+    entry = await setup_hub(hass, (THERMO_HYGRO, "MA10300"))
 
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN,
-        context={"source": SOURCE_USER},
-        data={CONF_DEVICE_ID: ROOM_CLIMATE, CONF_NAME: "Room"},
+    result = await start_add_device(hass, entry)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE, CONF_NAME: "Room"}
     )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
 
-    coordinator = hass.data[DOMAIN]["coordinators"][UI_DEVICES_PHONE_ID]
+    coordinator = entry.runtime_data.coordinator
     assert coordinator.get_reading(THERMO_HYGRO) is not None
     assert coordinator.get_reading(ROOM_CLIMATE) is not None
     # Entities re-read the stored readings, as they do on every update
     coordinator.async_update_listeners()
     await hass.async_block_till_done()
-    assert not _unavailable(entry_states(hass, existing))
+    assert not _unavailable(entry_states(hass, entry))
 
 
 async def test_yaml_key_the_device_does_not_report(

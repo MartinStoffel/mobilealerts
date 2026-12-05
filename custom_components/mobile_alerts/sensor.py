@@ -24,6 +24,7 @@ from .const import (
 )
 from .coordinator import MobileAlertsCoordinator, async_get_coordinator
 from .device import DEVICE_MODELS, get_sensor_type_override
+from .entries import device_subentries, is_hub, ui_device_ids
 from .models import DeviceConfig
 from .sensor_classes import (
     MobileAlertsACPowerSensor,
@@ -172,11 +173,7 @@ async def async_setup_platform(
     # Devices that also have a config entry (UI) are skipped: the UI wins.
     # All entries count, loaded or not: at startup this can run before the
     # entries are set up, and a disabled entry still owns its entities.
-    ui_device_ids = {
-        entry.data[CONF_DEVICE_ID]
-        for entry in hass.config_entries.async_entries(DOMAIN)
-        if entry.data.get(CONF_DEVICE_ID)
-    }
+    configured_in_ui = ui_device_ids(hass)
 
     # One device per device ID: the YAML items list its values one by one
     names: dict[str, str] = {}
@@ -184,7 +181,7 @@ async def async_setup_platform(
     warned: set[str] = set()
     for device in config.get(CONF_DEVICES, []):
         device_id = device[CONF_DEVICE_ID]
-        if device_id in ui_device_ids:
+        if device_id in configured_in_ui:
             if device_id not in warned:
                 _LOGGER.warning(
                     "Mobile Alerts device '%s' (%s) is configured in both YAML "
@@ -248,26 +245,11 @@ async def async_setup_platform(
     )
 
 
-async def async_setup_entry(
-    hass: HomeAssistant,
-    config_entry: ConfigEntry,
-    add_entities: AddEntitiesCallback,
-) -> None:
-    """Set up the entities of a device config entry."""
-    cfg = DeviceConfig.from_entry_data(config_entry.data)
+def device_info(cfg: DeviceConfig) -> DeviceInfo:
+    """Return the device of a UI-configured device (hub or 2.x entry)."""
     model_id = cfg.model_id or ""
-    _LOGGER.info(
-        "Setting up Mobile Alerts device from config entry: device_id=%s, name=%s, model=%s",
-        cfg.device_id,
-        cfg.name,
-        model_id,
-    )
-
-    # Set up (and the device fetched) by async_setup_entry in __init__.py
-    coordinator = hass.data[DOMAIN]["coordinators_by_entry"][config_entry.entry_id]
-
     model_info = DEVICE_MODELS.get(model_id, {})
-    device_info = DeviceInfo(
+    return DeviceInfo(
         identifiers={(DOMAIN, cfg.device_id)},
         name=cfg.name,
         manufacturer=model_info.get("manufacturer", "Mobile Alerts"),
@@ -275,12 +257,44 @@ async def async_setup_entry(
         serial_number=cfg.device_id,
     )
 
-    entities = build_entities(coordinator, cfg, device_info)
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    config_entry: ConfigEntry,
+    add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up the entities of the hub's devices, or of a 2.x device entry."""
+    if is_hub(config_entry):
+        coordinator = config_entry.runtime_data.coordinator
+        for subentry in device_subentries(config_entry):
+            cfg = DeviceConfig.from_subentry(subentry.data, subentry.title)
+            entities = build_entities(coordinator, cfg, device_info(cfg))
+            # Ties the entities and their device to the subentry: removing
+            # the subentry removes them
+            add_entities(entities, config_subentry_id=subentry.subentry_id)
+            _LOGGER.debug(
+                "Added %d entities for device %s (model %s)",
+                len(entities),
+                cfg.device_id,
+                cfg.model_id,
+            )
+        return
+
+    cfg = DeviceConfig.from_entry_data(config_entry.data)
+    _LOGGER.info(
+        "Setting up Mobile Alerts device from config entry: device_id=%s, name=%s, model=%s",
+        cfg.device_id,
+        cfg.name,
+        cfg.model_id,
+    )
+    # Set up (and the device fetched) by async_setup_entry in __init__.py
+    coordinator = hass.data[DOMAIN]["coordinators_by_entry"][config_entry.entry_id]
+    entities = build_entities(coordinator, cfg, device_info(cfg))
     add_entities(entities)
     _LOGGER.info(
         "Added %d sensor entities for device %s (model %s) from config entry %s",
         len(entities),
         cfg.device_id,
-        model_id,
+        cfg.model_id,
         config_entry.entry_id,
     )

@@ -38,3 +38,12 @@ def device_config_entries(device: dr.DeviceEntry) -> set[str]:
     if hasattr(device, "config_entry_id"):  # 2026.8+: exactly one
         return {device.config_entry_id}
     return set(device.config_entries)
+
+
+def device_subentries(device: dr.DeviceEntry, config_entry_id: str) -> set[str | None]:
+    """Return the subentries of a config entry that a device belongs to."""
+    if hasattr(device, "config_subentry_id"):  # 2026.8+: exactly one
+        if device.config_entry_id != config_entry_id:
+            return set()
+        return {device.config_subentry_id}
+    return set(device.config_entries_subentries.get(config_entry_id, set()))

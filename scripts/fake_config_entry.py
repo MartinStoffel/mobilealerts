@@ -2,7 +2,7 @@
 """Add a Mobile Alerts config entry that this integration can't use (manual tests).
 
     foreign  an entry without device ID, like a gateway entry of ha_mobilealerts
-    newer    an entry of version 2, like one converted by 3.0 (after a downgrade)
+    newer    an entry of a newer version than this code reads (after a downgrade)
 
 Both should raise a repair notice (Settings > Repairs). Delete the entry in
 the UI afterwards; the notice disappears with it.
@@ -19,12 +19,21 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import re
 import secrets
 import sys
 import time
 from pathlib import Path
 
 DOMAIN = "mobile_alerts"
+CONST = (
+    Path(__file__).resolve().parent.parent / "custom_components" / DOMAIN / "const.py"
+)
+# One more than the entry version of the code in this working tree
+NEWER_VERSION = (
+    int(re.search(r"^CONFIG_ENTRY_VERSION = (\d+)", CONST.read_text(), re.MULTILINE)[1])
+    + 1
+)
 KINDS = {
     "foreign": {
         "title": "Gateway 001D8C0E1234 (fake)",
@@ -32,9 +41,9 @@ KINDS = {
         "version": 1,
     },
     "newer": {
-        "title": "Mobile Alerts (fake 3.0 hub)",
-        "unique_id": "mobile_alerts_hub",
-        "version": 2,
+        "title": f"Mobile Alerts (fake version {NEWER_VERSION})",
+        "unique_id": "mobile_alerts_fake_newer",
+        "version": NEWER_VERSION,
     },
 }
 

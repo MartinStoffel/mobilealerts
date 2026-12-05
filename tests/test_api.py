@@ -28,7 +28,7 @@ UNKNOWN = "FFFFFFFFFFFF"
 @pytest.fixture
 async def api(hass: HomeAssistant, mock_api) -> MobileAlertsApi:
     """API client talking to the mock server."""
-    return MobileAlertsApi("123456789", async_get_clientsession(hass))
+    return MobileAlertsApi(async_get_clientsession(hass))
 
 
 async def test_fetch_returns_readings_by_device_id(api, mock_api):
@@ -102,13 +102,11 @@ async def test_timeout_raises_api_error(api, mock_api, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Regression tests for issue #54
+# Regression test for issue #54
 # ---------------------------------------------------------------------------
 # The Mobile Alerts ``lastmeasurement`` endpoint returns HTTP 400 for some
 # accounts when both ``phoneid`` and ``deviceids`` are sent (issue #54). The
-# integration must therefore omit ``phoneid`` from the measurement requests
-# while still attaching it to discovery requests. These tests guard the
-# payload shape so a future change cannot accidentally re-introduce the bug.
+# client therefore never sends ``phoneid``.
 
 
 async def test_measurement_requests_do_not_send_phoneid(api, mock_api):
@@ -117,21 +115,3 @@ async def test_measurement_requests_do_not_send_phoneid(api, mock_api):
     await api.async_fetch([THERMOMETER, THERMO_HYGRO])
 
     assert [r["phoneid"] for r in mock_api.state.requests] == [None, None]
-
-
-async def test_ui_devices_sentinel_is_not_sent(hass: HomeAssistant, mock_api):
-    """The "ui_devices" placeholder never reaches the wire."""
-    api = MobileAlertsApi("ui_devices", async_get_clientsession(hass))
-
-    await api.async_fetch([THERMOMETER])
-
-    assert mock_api.state.requests[0]["phoneid"] is None
-
-
-async def test_discover_devices_still_sends_phoneid(api, mock_api):
-    """Discovery keeps using phoneid; only lastmeasurement is affected."""
-    await api.discover_devices()
-
-    request = mock_api.state.requests[0]
-    assert request["phoneid"] == "123456789"
-    assert request["deviceids"] == []

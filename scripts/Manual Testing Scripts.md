@@ -362,7 +362,7 @@ Setup: `bash scripts/reset-ha.sh` (option 2: the default mock config, with YAML 
    - Settings → Repairs shows **Mobile Alerts entry from another integration** (German UI: *Mobile-Alerts-Eintrag einer anderen Integration*), naming *Gateway 001D8C0E1234 (fake)*.
    - On the Mobile Alerts page that entry shows **Failed to set up**; Garden keeps working.
    - Delete the fake entry (⋮ → Delete) → the notice is gone (reload the Repairs page).
-5. **Downgrade:** stop, `python3 scripts/fake_config_entry.py newer`, start. → Settings → Repairs shows **Mobile Alerts was downgraded** (*Mobile Alerts wurde auf eine ältere Version zurückgesetzt*), naming *Mobile Alerts (fake 3.0 hub)*; the entry shows a migration error; Garden keeps working. Delete the fake entry → the notice is gone.
+5. **Downgrade:** stop, `python3 scripts/fake_config_entry.py newer`, start. → Settings → Repairs shows **Mobile Alerts was downgraded** (*Mobile Alerts wurde auf eine ältere Version zurückgesetzt*), naming *Mobile Alerts (fake version 2)*; the entry shows a migration error; Garden keeps working. Delete the fake entry → the notice is gone.
 6. **dump_raw_response:** clear the request log and note the time (`date -u +%T`), then Developer tools → Actions → **Mobile Alerts: Dump Raw API Response** → Perform action. → The response lists all devices. The request log has **one** line at the time of the action (and the regular polls every 30 s); before, a second request followed 10 s later.
 7. **Upgrade test procedure** (above) from `main` to this branch → `registry_snapshot.py --compare` prints **No differences**.
 8. **Docs:** after pushing, read `docs/manual.md` and `README.md` on GitHub: links work, images show, and it makes sense to someone who doesn't know the code.
@@ -384,6 +384,35 @@ Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML s
 5. **dump_raw_response** (Developer tools → Actions) → the same layout as in the manual: per entry, `devices` with `deviceid`, `lastseen`, `lowbattery` and `measurement`.
 6. **Duplicate YAML line:** in `config/configuration.yaml`, copy the last item (`Fake MA10300 h`, type `h`) so it's listed twice, then restart HA. → `sensor.humidity` works, and `grep -c "does not generate unique IDs" config/home-assistant.log` prints `0` (before: `1`). Remove the copy again.
 7. **Upgrade test procedure** (above) with `BASE=main` → `No differences.` This compares the YAML sensors' entities too.
+
+### Step 9 — Hub entry and "Add device"
+
+New installs get one entry, **Mobile Alerts** (the hub), instead of one entry per device:
+
+- **Adding the integration** creates the hub with the first device. Further devices are added with **Add device** (German: *Gerät hinzufügen*) on the Mobile Alerts integration page. Each device is a subentry of the hub, with its own device page as before.
+- **Changing a device:** the device's ⋮ menu under the hub has **Change device** (German: *Gerät ändern*), where you can edit the name and the model. Only models that match the device's values are offered. **Delete** removes the device and its entities.
+- **One request:** all devices of the hub are read in one request per interval.
+- **Reload on every change:** adding, changing or removing a device reloads the hub. All its devices are read again (one request) and are unavailable for a moment. Step 11 avoids this.
+- **YAML devices:** a device that is in `configuration.yaml` can't be added. The message says to remove it there and restart; the entity IDs are kept.
+- **2.x entries:** device entries from 2.x keep working next to the hub until Step 10 converts them.
+- **Minimum Home Assistant version:** now 2025.3 (`hacs.json`).
+- **Fixed:** the label of the model question was missing in Spanish, French, Portuguese and Chinese.
+
+Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML sensors for `090005AC99E1` and `090005AC99E2`), `bash scripts/start-ha.sh` with Mock API and poll interval **30**.
+
+1. `python -m pytest tests` → all pass. New: `test_hub.py`; `test_config_flow.py` was rewritten for the hub.
+2. **First device:** Settings → Devices & services → Add integration → **Mobile Alerts**. The form is titled *Set up Mobile Alerts*. Enter `090005AC99E3`, name `Living Room` → Submit. → The integration page shows one entry, **Mobile Alerts**, with **Living Room** under it. Its device page shows values.
+3. **Only one hub:** Add integration → Mobile Alerts again → it stops at once with *Mobile Alerts is already set up … choose Add device*.
+4. **Add device:** on the Mobile Alerts integration page, **Add device** → `107EEEB46F02` → the model question appears → choose **MA10300**. → A second device appears under the hub, with **Temperature T2**.
+5. **Refused devices:**
+   - Add device `090005AC99E3` → *This device is already configured*.
+   - Add device `090005AC99E1` (a YAML sensor) → *This device is configured in configuration.yaml …*.
+   - Add device `090005AC99` → *Device ID must be 12 characters long*.
+6. **Change device:** ⋮ next to `107EEEB46F02` → **Change device**. The model list has MA10300 (selected) and MA10350. Choose **MA10350**, name `Basement` → Submit. → The device is called **Basement** and has **Moisture** instead of Temperature T2. The old Temperature T2 entity stays as *no longer provided*; delete it in its settings.
+7. **One request per poll:** clear the request log and print it after 65 s (commands in Step 5). → Each poll has one line `090005AC99E3,107EEEB46F02` for the hub, and one line `090005AC99E1,090005AC99E2` for the YAML sensors (they keep their own request until Step 11).
+8. **Remove a device:** ⋮ next to Basement → **Delete**. → The device and its entities are gone (Settings → Entities, search `107EEEB46F02`), and the next requests contain only `090005AC99E3`.
+9. **Setup error:** `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, then reload the hub (its ⋮ → Reload). → **Retrying setup**. `{"mode": "ok"}` → it recovers by itself within a couple of minutes.
+10. **Old entries untouched:** run the [Upgrade test procedure](#upgrade-test-procedure) with `BASE=main` → `No differences.` The 2.x entries keep working as they are; the migration comes in Step 10.
 
 ---
 

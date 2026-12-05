@@ -1,6 +1,7 @@
 """Data update coordinator for Mobile Alerts."""
 
 import logging
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
@@ -31,8 +32,8 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
     """Mobile Alerts data update coordinator.
 
     Polls all its devices in one API request and keeps their readings
-    (``data``: readings by device id). One coordinator serves all devices
-    of a phone id.
+    (``data``: readings by device id). The hub has one for its devices;
+    2.x device entries and YAML devices share one per phone id.
     """
 
     def __init__(
@@ -46,11 +47,11 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         Args:
             hass: Home Assistant instance
             api: Mobile Alerts API instance
-            config_entry: Always None while one coordinator serves several
-                device entries. Passing it explicitly matters: without it,
-                HA binds the coordinator to whichever entry is being set up
-                and shuts it down when that entry unloads, freezing all
-                other devices.
+            config_entry: The hub entry, or None for the coordinators shared
+                by 2.x device entries and YAML. Passing None explicitly
+                matters: without it, HA binds the coordinator to whichever
+                entry is being set up and shuts it down when that entry
+                unloads, freezing all other devices.
         """
         update_interval = timedelta(seconds=scan_interval_seconds())
         if update_interval != SCAN_INTERVAL:
@@ -129,6 +130,16 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             raise UpdateFailed(f"Error communicating with API: {err}") from err
 
 
+@dataclass
+class RuntimeData:
+    """What a loaded hub entry holds (``entry.runtime_data``)."""
+
+    coordinator: MobileAlertsCoordinator
+
+
+type MobileAlertsConfigEntry = ConfigEntry[RuntimeData]
+
+
 async def async_get_coordinator(
     hass: HomeAssistant, phone_id: str
 ) -> MobileAlertsCoordinator:
@@ -140,7 +151,7 @@ async def async_get_coordinator(
     coordinators = hass.data.setdefault(DOMAIN, {}).setdefault("coordinators", {})
     if (coordinator := coordinators.get(phone_id)) is not None:
         return coordinator
-    api = MobileAlertsApi(phone_id, async_get_clientsession(hass))
+    api = MobileAlertsApi(async_get_clientsession(hass))
     coordinator = MobileAlertsCoordinator(hass, api, config_entry=None)
     coordinators[phone_id] = coordinator
     await coordinator.async_register_shutdown()

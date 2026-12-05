@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "添加 Mobile Alerts 设备",
-        "description": "输入设备 ID。示例：090005AC99E2",
+        "title": "设置 Mobile Alerts",
+        "description": "输入第一个设备的 ID，例如 090005AC99E2。之后可在 Mobile Alerts 集成页面通过 **Add device** 添加更多设备。",
         "data": {
           "device_id": "设备 ID",
           "name": "名称（可选）"
@@ -13,7 +13,7 @@
         "title": "选择设备型号",
         "description": "设备 ID 无法唯一识别，因为多个型号具有相同的传感器。\n\n设备 ID: {device_id}\n\n请选择您的设备类型:",
         "data": {
-          "model": "您有哪种设备?"
+          "model_id": "您有哪种设备?"
         }
       }
     },
@@ -25,11 +25,13 @@
       "device_not_supported": "设备尚不支持。请在 GitHub 上打开 Issue 并包含完整的日志输出。",
       "sensor_type_detection_failed": "无法检测到传感器类型",
       "api_error": "验证期间出现 API 错误",
-      "unknown_error": "发生意外错误"
+      "unknown_error": "发生意外错误",
+      "already_configured": "此设备已配置",
+      "yaml_configured": "此设备已在 configuration.yaml 中配置。请先从该文件中删除它并重启 Home Assistant，然后在此处添加。实体 ID 保持不变。"
     },
     "abort": {
       "device_not_supported": "设备尚不支持。请在 GitHub 上打开 Issue 并包含完整的日志输出。",
-      "already_configured": "此设备已配置"
+      "already_configured": "Mobile Alerts 已设置。要添加设备，请打开 Mobile Alerts 集成并选择 **Add device**。"
     }
   },
   "entity": {

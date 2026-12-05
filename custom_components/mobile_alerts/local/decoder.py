@@ -407,10 +407,11 @@ _LAYOUTS: Final[dict[int, _Layout]] = {
 SUPPORTED_TYPES: Final = frozenset(_LAYOUTS)
 
 # How often a sensor type sends when nothing happens, from python-mobilealerts
-# 0.1.13. Missing: types that send only on events (contacts, buttons) or whose
-# period isn't known. Also the rain sensor (08): said to send every 2 hours
-# when dry, but a real one had sent nothing for 6 days, its last reading
-# still in the cloud.
+# 0.1.13; 02, 03, 07, 09, 0B, 12 and 18 as measured with a real gateway
+# (December 2026; 07 and 12 differ from the library). Missing: types that
+# send only on events (contacts, buttons) or whose period isn't known. Also
+# the rain sensor (08): said to send every 2 hours when dry, but a real one
+# had sent nothing for 6 days, its last reading still in the cloud.
 TRANSMIT_PERIODS: Final[dict[int, timedelta]] = {
     0x01: timedelta(minutes=7),
     0x02: timedelta(minutes=7),
@@ -418,12 +419,13 @@ TRANSMIT_PERIODS: Final[dict[int, timedelta]] = {
     0x04: timedelta(minutes=7),
     0x05: timedelta(minutes=7),
     0x06: timedelta(minutes=7),
-    0x07: timedelta(minutes=6),
+    0x07: timedelta(minutes=7),
     0x09: timedelta(minutes=3, seconds=30),
     0x0B: timedelta(minutes=7),
     0x0E: timedelta(minutes=3, seconds=30),
     0x0F: timedelta(minutes=7),
     0x11: timedelta(minutes=7),
+    0x12: timedelta(minutes=10),
     0x18: timedelta(minutes=6),
 }
 

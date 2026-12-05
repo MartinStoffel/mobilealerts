@@ -948,14 +948,15 @@ New:
 
 - **Option *Poll the Mobile Alerts cloud*** (Mobile Alerts → ⚙ **Configure**), on by default.
   - **Off:** Home Assistant reads the cloud only when it starts and when you add a device. After that only the gateways update the values.
-  - **Availability with polling off:** a device goes unavailable when its newest reading is older than 6 transmit periods of its sensor type. That's 42 min for most sensors, 21 min for MA10320/MA10250 (type 09/0E). Sensors that send only on events (contacts, buttons, and the rain sensor, which sends nothing while it's dry) never go unavailable. The periods come from python-mobilealerts.
+  - **Availability with polling off:** a device goes unavailable when its newest reading is older than 6 transmit periods of its sensor type. That's 42 min for most sensors, 21 min for MA10320/MA10250 (type 09/0E), 60 min for MA10230 (type 12). Sensors that send only on events (contacts, buttons, and the rain sensor, which sends nothing while it's dry) never go unavailable. The periods come from python-mobilealerts; for the types your gateway sent (02, 03, 07, 09, 0B, 12, 18) they're measured from its uploads.
   - **Needs a gateway:** you can turn polling off only once a gateway is added. While no gateway runs (removed, or its port taken), the cloud is polled anyway.
   - **Applies at once:** no reload. Turning polling back on reads the cloud right away.
 - **Starting without the cloud:** with a gateway, a failed cloud read at start no longer stops Mobile Alerts. Before, it showed *Retrying setup*, and the gateway's data was refused meanwhile. Now the entities wait for the gateway's next upload or the next poll. Without gateways nothing changes.
 - **Capture:** with debug logging on, every gateway upload is one log line *Upload {…}* (logger `custom_components.mobile_alerts.capture`). The line holds the gateway's headers and data and the answer it got. It replaces the debug line *Data server answered gateway …*.
   - `scripts/anonymise_capture.py` turns a log into test data. It invents new IDs for the gateway and the sensors; the sensor type stays.
+  - The cloud's readings in the same log follow, each once, with the same invented IDs: only sensors the gateway heard.
   - It writes nothing if a real ID would be left.
-- **Not yet:** the local answer stays python-mobilealerts' until a capture of the real cloud's answer exists.
+- **Local answer:** your gateway's capture showed that the real cloud answers exactly like python-mobilealerts' local answer, so Home Assistant answers that way.
 
 Setup:
 - Start with `bash scripts/start-ha.sh` → **Mock API**, poll interval 30 s.
@@ -966,7 +967,7 @@ Setup:
 
 1. `python -m pytest tests` → all pass.
    - New: `test_anonymise_capture.py`.
-   - New: `test_gateway_capture.py`, with real uploads of your gateway (`tests/fixtures/gateway_capture.jsonl`, anonymised: invented IDs, real values). It checks the decoded values, the transmit periods and the cloud's answers, and sends the uploads through the proxy into a hub.
+   - New: `test_gateway_capture.py`, with real uploads of your gateway (`tests/fixtures/gateway_capture.jsonl`, anonymised: invented IDs, real values). It checks the decoded values, the transmit periods and the cloud's answers, compares the decoded values with the cloud's readings of the same messages (all 7 sensor types), and sends the uploads through the proxy into a hub.
    - More tests in `test_coordinator.py`, `test_gateway_hub.py`, `test_gateway_proxy.py`, `test_translations.py`.
 2. **Off needs a gateway.** Do this before adding a gateway: Mobile Alerts → ⚙ **Configure** → turn off **Poll the Mobile Alerts cloud** → Submit. → *Add a gateway first (Add gateway) …*. Close the dialog.
 3. **Add gateway** `803D4E01`, as in Step 14a, step 3.
@@ -994,6 +995,7 @@ Setup:
       - *N uploads from 1 gateway(s), by code: 00 …, C0 …*
       - *1 sensors, types: 09*
       - *Answers: data_server HTTP 200 x…*
+      - *M cloud readings of sensors the gateway heard, 1 sensor(s) it didn't hear left out* (`090005AC99E3`)
    2. Run `grep -c "0A1B2C3D4E01\|090005AC99E2" /tmp/capture.jsonl`. → `0`: the file has `00CAFE000001` and `09CAFE000001` instead.
 
 **With your gateway**, once it reaches Home Assistant (Step 14a, step 9):
@@ -1003,7 +1005,7 @@ Setup:
        - **Test Home Assistant:** `config/home-assistant.log` has them already; wait for 2–3 uploads (up to 20 minutes).
        - **Another Home Assistant:** Mobile Alerts → ⋮ **Enable debug logging**, wait for 2–3 uploads, then ⋮ **Disable debug logging**. The browser downloads the log.
     2. Run `python3 scripts/anonymise_capture.py <log> -o capture.jsonl` and look at the summary.
-    3. Send me **capture.jsonl, never the log**. From it I decide the local answer and add real packets as test data.
+    3. Send me **capture.jsonl, never the log**. From it I add real packets and the cloud's readings as test data.
 11. **Polling off with your gateway (optional).** Values keep arriving every few minutes. Sensors the gateway doesn't hear go unavailable after 42 minutes (most types).
 
 ---

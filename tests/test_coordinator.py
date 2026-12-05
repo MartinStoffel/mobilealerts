@@ -659,6 +659,7 @@ async def test_polling_on_again_reads_at_once(hass: HomeAssistant):
     [
         (THERMO_HYGRO, timedelta(minutes=21)),  # type 09: 6 x 3.5 minutes
         ("030005AC99E2", timedelta(minutes=42)),  # type 03: 6 x 7 minutes
+        ("120005AC99E2", timedelta(minutes=60)),  # type 12: 6 x 10 minutes
     ],
 )
 async def test_polling_off_current_while_recent(
@@ -677,7 +678,7 @@ async def test_polling_off_current_while_recent(
 
 
 @pytest.mark.parametrize(
-    "device_id", [CONTACT, UNKNOWN, "100005AC99E2", "080005AC99E2"]
+    "device_id", [UNKNOWN, "100005AC99E2", "080005AC99E2", "150005AC99E2"]
 )
 async def test_polling_off_event_sensors_stay_current(
     hass: HomeAssistant, device_id: str

@@ -11,8 +11,15 @@ and writes the uploads as JSON lines with invented IDs:
   sensor type) stays, and the checksum is fixed (a wrong one stays wrong)
 
 Values, times, headers and the data server's answers are kept. IP addresses
-aren't part of the capture lines. At the end, the output is checked for the
-real IDs; if one is left, nothing is written.
+aren't part of the capture lines.
+
+The cloud's readings in the same log (debug lines "Device <ID>:
+measurement=..." of the cloud polls) follow, as {"cloud_device": <invented
+ID>, "measurement": {...}}, each once: only sensors the gateway heard, with
+the same invented IDs. Tests compare them with the decoded messages.
+
+At the end, the output is checked for the real IDs; if one is left, nothing
+is written.
 
 Share only the output, never the log: the log holds the real IDs.
 
@@ -25,6 +32,7 @@ Needs only Python 3, no Home Assistant.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -33,6 +41,10 @@ from collections.abc import Iterable
 from typing import Any
 
 CAPTURE_LINE = re.compile(r"\[custom_components\.mobile_alerts\.capture\] Upload (.*)$")
+CLOUD_LINE = re.compile(
+    r"\[custom_components\.mobile_alerts\.api\] Device ([0-9A-Fa-f]{12}): "
+    r"measurement=(.*)$"
+)
 IDENTIFY_HEADER = "HTTP_IDENTIFY"
 CODE_SENSORS = "C0"
 BLOCK_SIZE = 64
@@ -149,6 +161,41 @@ def anonymise(lines: Iterable[str]) -> tuple[list[dict[str, Any]], Anonymiser, i
     return uploads, anonymiser, skipped
 
 
+def cloud_readings(
+    lines: Iterable[str], anonymiser: Anonymiser
+) -> tuple[list[dict[str, Any]], int]:
+    """The cloud's readings of sensors the gateway heard, each once.
+
+    Run after anonymise(): the sensors keep their invented IDs. Returns the
+    readings and how many sensors' readings were left out (not heard).
+    """
+    readings = []
+    seen = set()
+    left_out = set()
+    for line in lines:
+        match = CLOUD_LINE.search(line)
+        if match is None:
+            continue
+        real = match.group(1).upper()
+        if real not in anonymiser.sensors:
+            left_out.add(real)
+            continue
+        try:
+            measurement = ast.literal_eval(match.group(2).strip())
+        except (ValueError, SyntaxError):
+            print("Skipped a cloud reading that can't be read", file=sys.stderr)
+            continue
+        if not isinstance(measurement, dict):
+            continue
+        key = (real, json.dumps(measurement, sort_keys=True))
+        if key not in seen:
+            seen.add(key)
+            readings.append(
+                {"cloud_device": anonymiser.sensors[real], "measurement": measurement}
+            )
+    return readings, len(left_out)
+
+
 def summary(uploads: list[dict[str, Any]], anonymiser: Anonymiser) -> str:
     """What the output holds, without any ID."""
     codes = Counter(upload["code"] for upload in uploads)
@@ -179,7 +226,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     with open(args.log, encoding="utf-8", errors="replace") as file:
-        uploads, anonymiser, skipped = anonymise(file)
+        lines = file.readlines()
+    uploads, anonymiser, skipped = anonymise(lines)
+    readings, left_out = cloud_readings(lines, anonymiser)
     if not uploads:
         print(
             "No captured uploads in this log. Turn on debug logging for Mobile "
@@ -187,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    text = "".join(json.dumps(upload) + "\n" for upload in uploads)
+    text = "".join(json.dumps(record) + "\n" for record in uploads + readings)
     if leaks := anonymiser.real_ids_in(text):
         print(
             f"{leaks} real ID(s) would still be in the output (in data this "
@@ -201,6 +250,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         sys.stdout.write(text)
     print(summary(uploads, anonymiser), file=sys.stderr)
+    print(
+        f"{len(readings)} cloud readings of sensors the gateway heard"
+        + (f", {left_out} sensor(s) it didn't hear left out" if left_out else ""),
+        file=sys.stderr,
+    )
     if skipped:
         print(f"{skipped} capture line(s) skipped", file=sys.stderr)
     return 0

@@ -31,6 +31,7 @@ SCRIPT = Path(__file__).parent.parent / "scripts" / "anonymise_capture.py"
 GATEWAY = "0A1B2C3D4E01"
 SENSOR = "090005AC99E2"  # type 09
 OTHER = "0300A1B2C3D4"  # type 03
+UNHEARD = "0B0000000003"  # the cloud knows it, the gateway doesn't
 T = 1_765_000_000
 REPLY = "000001A4000000006933B1C0000000001761D4800000000F"
 
@@ -78,6 +79,15 @@ def capture_line(
     return (
         "2026-12-05 21:31:06.068 DEBUG (MainThread) "
         f"[custom_components.mobile_alerts.capture] Upload {json.dumps(capture)}\n"
+    )
+
+
+def cloud_line(device_id: str, measurement: object) -> str:
+    """A cloud reading as Home Assistant's log has it (api.py, debug)."""
+    return (
+        "2026-12-05 21:32:00.000 DEBUG (MainThread) "
+        f"[custom_components.mobile_alerts.api] Device {device_id}: "
+        f"measurement={measurement}\n"
     )
 
 
@@ -195,6 +205,7 @@ def test_script_writes_anonymised_lines(tmp_path: Path) -> None:
             "Answers: home_assistant HTTP 200 x1, data_server HTTP 200 x1, "
             "data_server HTTP 500 x1"
         ),
+        "0 cloud readings of sensors the gateway heard",
     ]
     assert result.stdout == ""
 
@@ -216,8 +227,9 @@ def test_script_writes_to_standard_output(tmp_path: Path) -> None:
         capture_line("C1", b"\x01" + bytes.fromhex(SENSOR)),  # unknown data
         capture_line("C0", SECOND, headers={"X-Serial": f"80{GATEWAY[6:]}"}),
         capture_line("C0", SECOND, headers={"X-Note": OTHER.lower()}),
+        cloud_line(SENSOR, {"t1": 21.5, "note": OTHER}),
     ],
-    ids=["sensor ID", "gateway serial", "lower case"],
+    ids=["sensor ID", "gateway serial", "lower case", "cloud reading"],
 )
 def test_real_id_left_writes_nothing(tmp_path: Path, line: str) -> None:
     """A real ID in data the script doesn't know: nothing is written."""
@@ -233,6 +245,68 @@ def test_real_id_left_writes_nothing(tmp_path: Path, line: str) -> None:
     assert GATEWAY[6:] not in result.stderr
     assert not output.exists()
     assert result.stdout == ""
+
+
+READING = {"idx": 7, "ts": T, "c": T + 30, "lb": False, "t1": 21.5, "h": 55.0}
+
+
+def test_cloud_readings_get_the_same_ids() -> None:
+    """The cloud's readings get the sensors' invented IDs, each once."""
+    module = load_anonymiser()
+    lines = [
+        *LOG,
+        cloud_line(SENSOR.lower(), READING),
+        cloud_line(SENSOR, READING),  # the same reading again
+        cloud_line(SENSOR, {**READING, "idx": 8, "t1": 21.7}),
+        cloud_line(OTHER, None),  # no measurement
+        cloud_line("0B0000000001", READING),  # not heard by the gateway
+        cloud_line("0B0000000002", READING),
+        cloud_line("0B0000000002", READING),
+    ]
+    _, anonymiser, _ = module.anonymise(lines)
+
+    readings, left_out = module.cloud_readings(lines, anonymiser)
+
+    assert readings == [
+        {"cloud_device": "09CAFE000001", "measurement": READING},
+        {
+            "cloud_device": "09CAFE000001",
+            "measurement": {**READING, "idx": 8, "t1": 21.7},
+        },
+    ]
+    assert left_out == 2
+
+
+def test_unreadable_cloud_reading_skipped(capsys: pytest.CaptureFixture) -> None:
+    module = load_anonymiser()
+    lines = [*LOG, cloud_line(SENSOR, "{'t1': 21.5"), cloud_line(SENSOR, READING)]
+    _, anonymiser, _ = module.anonymise(lines)
+
+    readings, left_out = module.cloud_readings(lines, anonymiser)
+
+    assert [r["measurement"] for r in readings] == [READING]
+    assert left_out == 0
+    assert capsys.readouterr().err == "Skipped a cloud reading that can't be read\n"
+
+
+def test_script_writes_cloud_readings(tmp_path: Path) -> None:
+    """The cloud's readings follow the uploads; the summary counts them."""
+    log = tmp_path / "home-assistant.log"
+    log.write_text(
+        "".join(LOG) + cloud_line(SENSOR, READING) + cloud_line(UNHEARD, READING),
+        encoding="utf-8",
+    )
+
+    result = run_script(str(log))
+
+    assert result.returncode == 0, result.stderr
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert records[3:] == [{"cloud_device": "09CAFE000001", "measurement": READING}]
+    assert UNHEARD not in result.stdout
+    assert result.stderr.splitlines()[3] == (
+        "1 cloud readings of sensors the gateway heard, "
+        "1 sensor(s) it didn't hear left out"
+    )
 
 
 def test_log_without_captures(tmp_path: Path) -> None:

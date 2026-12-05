@@ -1,14 +1,16 @@
 """Real gateway data: uploads of an MA10000 through Home Assistant's proxy.
 
-tests/fixtures/gateway_capture.jsonl holds 22 uploads (the boot-up message
-and 21 sensor messages of 15 sensors, December 2026) as captured with debug
-logging and anonymised with scripts/anonymise_capture.py: the gateway's and
-the sensors' IDs are invented, the values and times are real. Every upload
-was forwarded and confirmed by the Mobile Alerts cloud; its answers are in
-the file too.
+tests/fixtures/gateway_capture.jsonl holds 56 uploads of 33 minutes in
+December 2026 (the boot-up message and 55 sensor messages of 15 sensors of
+7 types) as captured with debug logging, and the cloud's readings of these
+sensors from the same log, anonymised with scripts/anonymise_capture.py:
+the gateway's and the sensors' IDs are invented, the values and times are
+real. Every upload was forwarded and confirmed by the Mobile Alerts cloud;
+its answers are in the file too.
 
-The expected values are what local/decoder.py read from these messages:
-they keep it from changing unnoticed.
+14 messages, of all 7 types, are also among the cloud's readings: the
+decoder must read them as the cloud did. EXPECTED (the first 21 messages)
+keeps flags and tx counters from changing unnoticed.
 """
 
 import asyncio
@@ -40,8 +42,12 @@ from tests.setup_helpers import entity_id_for, hub_entry
 from tests.test_anonymise_capture import load_anonymiser
 
 FIXTURE = Path(__file__).parent / "fixtures" / "gateway_capture.jsonl"
-UPLOADS = [json.loads(line) for line in FIXTURE.read_text().splitlines()]
+RECORDS = [json.loads(line) for line in FIXTURE.read_text().splitlines()]
+UPLOADS = [record for record in RECORDS if "code" in record]
+CLOUD = [record for record in RECORDS if "cloud_device" in record]
 GATEWAY = "00CAFE000001"
+# The cloud's bookkeeping, not measured values
+CLOUD_ONLY = {"ts", "idx", "c", "lb"}
 
 # (device ID, received at (UTC, 2026-12-05), tx counter, flags, values)
 EXPECTED = [
@@ -138,25 +144,50 @@ def test_values() -> None:
         for packet in messages()
     ]
 
-    assert decoded == EXPECTED
+    assert decoded[: len(EXPECTED)] == EXPECTED
+    assert len(decoded) == 55
     assert all(packet.supported for packet in messages())
     assert {f"{packet.received_at:%Y-%m-%d}" for packet in messages()} == {"2026-12-05"}
 
 
+def test_decoder_reads_as_the_cloud() -> None:
+    """Messages the cloud also has: the same values (wind speeds come as text)."""
+    decoded = {
+        (packet.device_id, int(packet.received_at.timestamp())): packet
+        for packet in messages()
+    }
+    types = set()
+    for reading in CLOUD:
+        cloud = reading["measurement"]
+        packet = decoded.get((reading["cloud_device"], cloud["ts"]))
+        if packet is None:
+            continue  # sent before the capture began
+        types.add(packet.device_id[:2])
+        assert {key: float(cloud[key]) for key in packet.measurement} == dict(
+            packet.measurement
+        ), packet.device_id
+        # Pressure trends are the cloud's (kept from its reading), all else read
+        extra = set(cloud) - set(packet.measurement) - CLOUD_ONLY
+        assert all(re.fullmatch(r"apc[fr][1-6]", key) for key in extra)
+    assert types == {"02", "03", "07", "09", "0B", "12", "18"}
+    assert len(CLOUD) == 16
+
+
 def test_messages_one_period_apart() -> None:
-    """A sensor's next message: one transmit period later, the next tx counter."""
+    """A sensor's messages come one transmit period apart (some get lost)."""
     by_sensor: dict[str, list[GatewayPacket]] = defaultdict(list)
     for packet in messages():
         by_sensor[packet.device_id].append(packet)
-    pairs = 0
+    gaps = lost = 0
     for device_id, packets in by_sensor.items():
         period = transmit_period(device_id)
         for before, after in pairwise(packets):
-            assert after.tx_counter == before.tx_counter + 1
+            sent = after.tx_counter - before.tx_counter
             gap = after.received_at - before.received_at
-            assert abs(gap - period) <= period * 0.05, (device_id, gap)
-            pairs += 1
-    assert pairs == 6
+            assert abs(gap - sent * period) <= sent * period * 0.05, (device_id, gap)
+            gaps += 1
+            lost += sent - 1
+    assert (gaps, lost) == (40, 2)
 
 
 def test_cloud_answers_like_home_assistant() -> None:
@@ -186,16 +217,23 @@ def test_boot_message() -> None:
 
 def test_only_invented_ids() -> None:
     """The fixture is the anonymiser's output: running it again changes nothing."""
+    prefix = "2026-12-05 21:37:42.956 DEBUG (MainThread) [custom_components"
     lines = [
-        "2026-12-05 21:37:42.956 DEBUG (MainThread) "
-        f"[custom_components.mobile_alerts.capture] Upload {json.dumps(upload)}"
+        f"{prefix}.mobile_alerts.capture] Upload {json.dumps(upload)}"
         for upload in UPLOADS
+    ] + [
+        f"{prefix}.mobile_alerts.api] Device {reading['cloud_device']}: "
+        f"measurement={reading['measurement']!r}"
+        for reading in CLOUD
     ]
+    script = load_anonymiser()
 
-    uploads, anonymiser, skipped = load_anonymiser().anonymise(lines)
+    uploads, anonymiser, skipped = script.anonymise(lines)
+    cloud, left_out = script.cloud_readings(lines, anonymiser)
 
-    assert skipped == 0
+    assert (skipped, left_out) == (0, 0)
     assert uploads == UPLOADS
+    assert cloud == CLOUD
     assert set(anonymiser.gateways) == {GATEWAY}
     assert all(
         re.fullmatch(r"[0-9A-F]{2}CAFE[0-9A-F]{6}", s) for s in anonymiser.sensors
@@ -275,10 +313,12 @@ async def test_replay_updates_entities(
         assert len(reply) == 24
     await hass.async_block_till_done()
 
+    # The mock cloud keeps the last 50
     forwarded = list(mock_api.state.gateway_uploads)
-    assert [u["body"] for u in forwarded] == [u["body"] for u in UPLOADS]
+    assert len(forwarded) == 50
+    assert [u["body"] for u in forwarded] == [u["body"] for u in UPLOADS[-50:]]
     assert [u["identify"] for u in forwarded] == [
-        u["headers"]["HTTP_IDENTIFY"] for u in UPLOADS
+        u["headers"]["HTTP_IDENTIFY"] for u in UPLOADS[-50:]
     ]
     last = {packet.device_id: packet for packet in messages()}
     checked = 0

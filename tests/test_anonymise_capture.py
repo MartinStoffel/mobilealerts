@@ -85,7 +85,7 @@ FIRST = type09_block(SENSOR, T, 7, 21.5, 16.0, 55) + type03_block(OTHER, T + 5, 
 SECOND = type09_block(SENSOR, T + 210, 8, 21.7, 16.0, 54)
 LOG = [
     "2026-12-05 21:30:00.000 INFO (MainThread) [homeassistant.setup] Setting up http\n",
-    capture_line("00", boot_message(GATEWAY), answered_by="home_assistant"),
+    capture_line("00", boot_message(GATEWAY, T), answered_by="home_assistant"),
     capture_line("C0", FIRST),
     (
         "2026-12-05 21:31:07.000 DEBUG (MainThread) [custom_components.mobile_alerts"
@@ -108,7 +108,7 @@ def test_ids_replaced_values_kept() -> None:
     assert {u["gateway"] for u in uploads} == {"00CAFE000001"}
     assert uploads[1]["headers"]["HTTP_IDENTIFY"] == "80000001:00CAFE000001:C0"
     assert uploads[2]["headers"]["X-Id"] == "00CAFE000001"
-    assert bytes.fromhex(uploads[0]["body"]) == boot_message("00CAFE000001")
+    assert bytes.fromhex(uploads[0]["body"]) == boot_message("00CAFE000001", T)
     first = decode_upload(bytes.fromhex(uploads[1]["body"]))
     second = decode_upload(bytes.fromhex(uploads[2]["body"]))
     # The sensor type (first byte) stays; checksums are right

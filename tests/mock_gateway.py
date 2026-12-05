@@ -135,9 +135,14 @@ def type09_block(
     )
 
 
-def boot_message(gateway_id: str) -> bytes:
-    """The 15 bytes a gateway sends after starting."""
-    return struct.pack(">BI6sHH", 15, 7, bytes.fromhex(gateway_id), 1, 50)
+def boot_message(gateway_id: str, sent_at: int | None = None) -> bytes:
+    """The 15 bytes a gateway sends after starting.
+
+    Size, the gateway's clock (UNIX seconds, as a real gateway sent it), its
+    ID, then 1 and 50.
+    """
+    sent_at = int(time.time()) if sent_at is None else sent_at
+    return struct.pack(">BI6sHH", 15, sent_at, bytes.fromhex(gateway_id), 1, 50)
 
 
 async def http_put(

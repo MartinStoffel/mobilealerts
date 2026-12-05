@@ -966,6 +966,7 @@ Setup:
 
 1. `python -m pytest tests` → all pass.
    - New: `test_anonymise_capture.py`.
+   - New: `test_gateway_capture.py`, with real uploads of your gateway (`tests/fixtures/gateway_capture.jsonl`, anonymised: invented IDs, real values). It checks the decoded values, the transmit periods and the cloud's answers, and sends the uploads through the proxy into a hub.
    - More tests in `test_coordinator.py`, `test_gateway_hub.py`, `test_gateway_proxy.py`, `test_translations.py`.
 2. **Off needs a gateway.** Do this before adding a gateway: Mobile Alerts → ⚙ **Configure** → turn off **Poll the Mobile Alerts cloud** → Submit. → *Add a gateway first (Add gateway) …*. Close the dialog.
 3. **Add gateway** `803D4E01`, as in Step 14a, step 3.

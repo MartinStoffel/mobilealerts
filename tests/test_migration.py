@@ -505,3 +505,53 @@ async def test_interrupted_before_registries_were_saved(hass: HomeAssistant, moc
     for unique_id, entity_id in entity_ids.items():
         assert _entity(hass, unique_id).entity_id == entity_id
         assert hass.states.get(entity_id).state != "unavailable"
+
+
+async def test_repairs_what_entity_renames_leave(hass: HomeAssistant, mock_api):
+    """HA before 2026.1: changing an entity ID drops its subentry (core #157498).
+
+    The entity loses its subentry, and its device gets a link to the hub
+    without one, which keeps the device when its subentry is deleted. The
+    next start repairs both and removes a device kept only by that link.
+    """
+    dev_reg = dr.async_get(hass)
+    ent_reg = er.async_get(hass)
+    if migration._moves_devices(dev_reg):
+        pytest.skip("HA 2026.8+: a device has one config entry and subentry")
+    hub = await _start(
+        hass, _entry(THERMOMETER, "MA10100", 2), _entry(THERMO_HYGRO, "MA10300", 1)
+    )
+    # What the bug leaves for both devices...
+    for device_id in (THERMOMETER, THERMO_HYGRO):
+        dev_reg.async_update_device(
+            get_device(hass, device_id, hub.entry_id).id,
+            add_config_entry_id=hub.entry_id,
+            add_config_subentry_id=None,
+        )
+    ent_reg.async_update_entity(
+        _entity(hass, f"{THERMO_HYGRO}t1").entity_id, config_subentry_id=None
+    )
+    # ...then one is deleted: the device and the renamed entity stay
+    hass.config_entries.async_remove_subentry(
+        hub, subentry_for(hub, THERMO_HYGRO).subentry_id
+    )
+    await hass.async_block_till_done()
+    left_over = get_device(hass, THERMO_HYGRO, hub.entry_id)
+    assert left_over is not None
+    # (after the hub's reload: it would give the entity its subentry back)
+    ent_reg.async_update_entity(
+        _entity(hass, f"{THERMOMETER}t1").entity_id, config_subentry_id=None
+    )
+
+    migration.adopt_orphans(hass)  # at every start
+    await hass.async_block_till_done()
+
+    _assert_moved(hass, hub, THERMOMETER)
+    assert dev_reg.async_get(left_over.id) is None
+    assert ent_reg.async_get_entity_id("sensor", DOMAIN, f"{THERMO_HYGRO}t1") is None
+    # Deleting the repaired device removes it
+    hass.config_entries.async_remove_subentry(
+        hub, subentry_for(hub, THERMOMETER).subentry_id
+    )
+    await hass.async_block_till_done()
+    assert get_device(hass, THERMOMETER, hub.entry_id) is None

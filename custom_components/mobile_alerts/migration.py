@@ -224,7 +224,10 @@ def adopt_orphans(hass: HomeAssistant) -> None:
 
     Repairs a migration interrupted before the registries were saved: they
     then point at entries that no longer exist (or at the hub without the
-    subentry). Does nothing when everything is in place.
+    subentry). Also repairs what HA before 2026.1 does when an entity ID is
+    changed: the entity loses its subentry, its device gets a link to the hub
+    without one (removed again; a device kept only by that link is removed).
+    Does nothing when everything is in place.
     """
     hub = next(
         (entry for entry in hass.config_entries.async_entries(DOMAIN) if is_hub(entry)),
@@ -255,12 +258,28 @@ def adopt_orphans(hass: HomeAssistant) -> None:
             )
 
     dev_reg = dr.async_get(hass)
+    # A device's link to the hub without a subentry. HA before 2026.1 adds it
+    # when an entity ID is changed (core #157498); it keeps the device when
+    # its subentry is deleted.
+    stray_link = (hub.entry_id, None)
     for device in _all_devices(dev_reg):
         device_ids = [value for domain, value in device.identifiers if domain == DOMAIN]
-        subentry = subentries.get(device_ids[0]) if device_ids else None
-        if subentry is None:
+        if not device_ids:
             continue
         owners = _device_owners(device)
+        subentry = subentries.get(device_ids[0])
+        if subentry is None:
+            if owners == {stray_link}:
+                _LOGGER.info("Removing device %s, deleted from the hub", device_ids[0])
+                dev_reg.async_remove_device(device.id)
+            continue
+        if stray_link in owners and (hub.entry_id, subentry.subentry_id) in owners:
+            dev_reg.async_update_device(
+                device.id,
+                remove_config_entry_id=hub.entry_id,
+                remove_config_subentry_id=None,
+            )
+            continue
         if any(
             entry_id in existing and not needs_adopting(entry_id, subentry_id)
             for entry_id, subentry_id in owners

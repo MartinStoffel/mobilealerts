@@ -176,6 +176,23 @@ Each step of the current refactoring ends with a test card. Run the automated te
 7. `curl -s localhost:8888/requests | python3 -m json.tool` → one entry per poll, each with `"deviceids": ["090005AC99E3"]`, and `"mode": "http500"` for the failed ones.
 8. Restart without the override (`bash scripts/stop-services.sh`, `start-ha.sh`, press Enter at the interval prompt) → the log has **no** polling warning.
 
+### Step 2 — CI runs lint and tests
+
+Locally first (devcontainer or `.venv`):
+
+1. `ruff check .` → `All checks passed!`
+2. `python -m pytest tests` → all tests pass.
+
+Then on GitHub:
+
+1. Push the branch to your fork: `git push -u origin proxy`.
+2. Open **Actions** → workflow **Validate** for the push. It has six jobs:
+   - `validate-hassfest`, `validate-hacs` (unchanged)
+   - `Ruff`
+   - `Pytest (HA 2025.3)`, `Pytest (HA 2026.7.4)`, `Pytest (HA latest)`
+3. All six are green. In each pytest job, the step **Installed versions** shows the Home Assistant version that was tested: 2025.3.x, 2026.7.4, and 2026.8 or newer.
+4. If a single pytest job fails, the others still finish (`fail-fast: false`). Please send me the failing job's log.
+
 ---
 
 ## Test Device IDs (Mock API Only)

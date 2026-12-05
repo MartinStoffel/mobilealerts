@@ -49,14 +49,14 @@ Test Device IDs:
 
 import argparse
 import asyncio
-from collections import deque
 import copy
-from dataclasses import dataclass, field
 import json
 import logging
 import os
 import signal
 import sys
+from collections import deque
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -242,9 +242,7 @@ class MockState:
 class MockAPIServer:
     """Mock Mobile Alerts API Server."""
 
-    def __init__(
-        self, port: int = 8888, timeout_delay: float = DEFAULT_TIMEOUT_DELAY
-    ):
+    def __init__(self, port: int = 8888, timeout_delay: float = DEFAULT_TIMEOUT_DELAY):
         """Initialize the mock API server."""
         self.port = port
         self.timeout_delay = timeout_delay
@@ -450,7 +448,7 @@ class MockAPIServer:
         _LOGGER.info("")
         _LOGGER.info("Fault injection, e.g.:")
         _LOGGER.info(
-            "  curl -X POST localhost:%d/control -d '{\"mode\": \"http500\"}'",
+            '  curl -X POST localhost:%d/control -d \'{"mode": "http500"}\'',
             self.port,
         )
         _LOGGER.info("  curl localhost:%d/requests", self.port)

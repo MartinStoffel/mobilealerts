@@ -41,7 +41,10 @@ async def test_values_change_between_polls(client):
     _, first = await _poll(client, THERMO_HYGRO, WATER)
     _, second = await _poll(client, THERMO_HYGRO, WATER)
 
-    before, after = first["devices"][0]["measurement"], second["devices"][0]["measurement"]
+    before, after = (
+        first["devices"][0]["measurement"],
+        second["devices"][0]["measurement"],
+    )
     assert after["t1"] != before["t1"]
     assert after["h"] != before["h"]
     assert after["idx"] > before["idx"]

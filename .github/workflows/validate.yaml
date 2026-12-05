@@ -23,3 +23,56 @@ jobs:
         with:
           category: integration
           ignore: hacs
+
+  lint:
+    name: Ruff
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout the repository
+        uses: actions/checkout@v5
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: 📦 Install ruff (version pinned in requirements.txt)
+        run: python -m pip install "$(grep -E '^ruff==' requirements.txt)"
+      - name: 🔍 Ruff check
+        run: ruff check --output-format=github .
+
+  tests:
+    name: Pytest (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Planned minimum for 3.0 (config subentries need 2025.3)
+          - name: HA 2025.3
+            python: "3.13"
+            homeassistant: "homeassistant~=2025.3.0"
+          # Same version as the devcontainer (requirements.txt); old device registry API
+          - name: HA 2026.7.4
+            python: "3.14"
+            homeassistant: "homeassistant==2026.7.4"
+          # Newest release; new device registry API (2026.8+)
+          - name: HA latest
+            python: "3.14"
+            homeassistant: "homeassistant>=2026.8"
+    steps:
+      - name: 📥 Checkout the repository
+        uses: actions/checkout@v5
+      - name: 🐍 Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: 📦 Install Home Assistant and the matching test harness
+        # Every pytest-homeassistant-custom-component release pins one exact
+        # Home Assistant version (and pytest, pytest-cov, ...), so uv picks the
+        # newest harness built for a Home Assistant release that matches.
+        run: |
+          python -m pip install uv
+          uv pip install --system "${{ matrix.homeassistant }}" pytest-homeassistant-custom-component
+      - name: ℹ️ Installed versions
+        run: uv pip list --system | grep -i -E "^(homeassistant|pytest-homeassistant-custom-component|pytest) "
+      - name: 🧪 Pytest
+        run: python -m pytest tests

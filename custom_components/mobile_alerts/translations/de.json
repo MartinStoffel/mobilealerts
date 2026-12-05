@@ -258,6 +258,10 @@
     "newer_config_entries": {
       "title": "Mobile Alerts wurde auf eine ältere Version zurückgesetzt",
       "description": "Diese Mobile-Alerts-Einträge wurden von einer neueren Version von Mobile Alerts umgewandelt, und die installierte Version kann sie nicht lesen: {entries}.\n\nIhre Geräte bleiben nicht verfügbar, bis Sie entweder:\n- Mobile Alerts in HACS wieder aktualisieren und Home Assistant neu starten, oder\n- die Sicherung wiederherstellen, die Sie vor dem Update erstellt haben.\n\nLöschen Sie die Einträge nicht: Damit würden auch die Einstellungen ihrer Geräte und Entitäten gelöscht."
+    },
+    "migration_failed": {
+      "title": "Mobile Alerts konnte ein Gerät nicht umwandeln",
+      "description": "Mobile Alerts 3.0 führt alle Geräte in einem Eintrag, **Mobile Alerts**. Das Umwandeln des Geräteeintrags **{title}** ist fehlgeschlagen: {error}\n\nDer Eintrag bleibt, wie er war, und sein Gerät ist nicht verfügbar, bis das Umwandeln gelingt. Home Assistant versucht es bei jedem Start erneut. Erscheint dieser Hinweis nach einem Neustart wieder, öffnen Sie bitte ein Issue auf GitHub und fügen Sie die Mobile-Alerts-Zeilen des Protokolls hinzu.\n\nLöschen Sie den Eintrag nicht: Damit würden auch die Einstellungen seines Geräts und seiner Entitäten gelöscht."
     }
   }
 }

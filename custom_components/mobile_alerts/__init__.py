@@ -1,7 +1,6 @@
 """Mobile Alerts integration."""
 
 import asyncio
-import functools
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -10,26 +9,26 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_DEVICE_ID, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
-from .api import ApiError, MobileAlertsApi
-from .const import (
-    CONF_PHONE_ID,
-    CONFIG_ENTRY_VERSION,
-    DOMAIN,
-    MANUAL_URL,
-    UI_DEVICES_PHONE_ID,
-)
+from .api import MobileAlertsApi
+from .const import CONFIG_ENTRY_VERSION, DOMAIN, LEGACY_ENTRY_VERSION, MANUAL_URL
 from .coordinator import (
     MobileAlertsConfigEntry,
     MobileAlertsCoordinator,
     RuntimeData,
-    async_get_coordinator,
 )
 from .entries import device_subentries, is_hub
+from .migration import (
+    ISSUE_FOREIGN_ENTRY,
+    ISSUE_MIGRATION_FAILED,
+    adopt_orphans,
+    async_migrate_device_entries,
+    is_foreign_entry,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,9 +37,9 @@ PLATFORMS = [Platform.SENSOR]
 # Service schemas
 DUMP_RAW_RESPONSE_SCHEMA = vol.Schema({})
 
-# Repair issues (texts: "issues" in strings.json)
+# Repair issues (texts: "issues" in strings.json); more in migration.py
 ISSUE_NEWER_ENTRIES = "newer_config_entries"
-ISSUE_FOREIGN_ENTRY = "foreign_config_entry"
+__all__ = ["ISSUE_FOREIGN_ENTRY", "ISSUE_MIGRATION_FAILED", "ISSUE_NEWER_ENTRIES"]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -51,6 +50,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.data.setdefault(DOMAIN, {})
     # Runs before any entry is set up, so also when they all fail to load
     _async_check_newer_entries(hass)
+    # 2.x device entries become devices of the hub before anything loads
+    await async_migrate_device_entries(hass)
+    adopt_orphans(hass)
 
     # Store YAML config if present
     if DOMAIN in config:
@@ -67,68 +69,17 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up the hub, or one device of a 2.x device entry.
+    """Set up the hub.
 
-    Coordinators are set up here, before the platforms: errors raised inside
-    a platform are only logged by Home Assistant, so the entry would end up
-    loaded without entities and never be retried.
+    The coordinator is set up here, before the platforms: errors raised
+    inside a platform are only logged by Home Assistant, so the entry would
+    end up loaded without entities and never be retried.
     """
     _LOGGER.debug("Mobile Alerts: async_setup_entry called for %s", entry.entry_id)
-
-    if is_hub(entry):
-        await _async_setup_hub(hass, entry)
-        return True
-
-    # A 2.x device entry. All of them share one coordinator (one batched API
-    # call per poll). They keep working until the migration converts them.
-    device_id = entry.data.get(CONF_DEVICE_ID)
-    if not device_id:
-        # Not one of ours: e.g. a gateway entry of ha_mobilealerts, which uses
-        # the same domain. Explain in Repairs, leave the entry as it is.
-        ir.async_create_issue(
-            hass,
-            DOMAIN,
-            f"{ISSUE_FOREIGN_ENTRY}_{entry.entry_id}",
-            is_fixable=False,
-            severity=ir.IssueSeverity.WARNING,
-            translation_key=ISSUE_FOREIGN_ENTRY,
-            translation_placeholders={"title": entry.title or entry.entry_id},
-            learn_more_url=f"{MANUAL_URL}#repair-notices",
-        )
-        raise ConfigEntryError(
-            "Entry has no device id: not created by this integration "
-            "(see Settings > Repairs)"
-        )
-
-    domain_data = hass.data.setdefault(DOMAIN, {})
-
-    phone_id = entry.data.get(CONF_PHONE_ID) or UI_DEVICES_PHONE_ID
-    coordinator = await async_get_coordinator(hass, phone_id)
-    coordinator.add_device(device_id)
-    domain_data.setdefault("coordinators_by_entry", {})[entry.entry_id] = coordinator
-    # Registered before the first request: HA also runs it when setup fails
-    entry.async_on_unload(
-        functools.partial(
-            _async_release_device, hass, entry.entry_id, phone_id, device_id
-        )
-    )
-
-    try:
-        await coordinator.async_fetch_device(device_id)
-    except ApiError as err:
-        raise ConfigEntryNotReady(f"Mobile Alerts API: {err}") from err
-
-    # Forward to platforms
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    # Listen for config entry updates
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
-
-    # Register services (only once per integration)
-    if "services_registered" not in domain_data:
-        domain_data["services_registered"] = True
-        await _register_services(hass)
-
+    if not is_hub(entry):
+        # Version 1 entries never get here: async_migrate_entry refuses them
+        raise ConfigEntryError(f"Unexpected config entry version {entry.version}")
+    await _async_setup_hub(hass, entry)
     return True
 
 
@@ -153,27 +104,6 @@ async def _async_setup_hub(hass: HomeAssistant, entry: MobileAlertsConfigEntry) 
         await _register_services(hass)
 
 
-async def _async_release_device(
-    hass: HomeAssistant, entry_id: str, phone_id: str, device_id: str
-) -> None:
-    """Undo async_setup_entry for one device.
-
-    The device is no longer polled (unless YAML also configures it), and the
-    coordinator is shut down once no device uses it any more.
-    """
-    domain_data = hass.data[DOMAIN]
-    coordinator: MobileAlertsCoordinator = domain_data["coordinators_by_entry"].pop(
-        entry_id
-    )
-    if device_id not in domain_data.get("yaml_device_ids", {}).get(phone_id, set()):
-        coordinator.remove_device(device_id)
-    if coordinator.device_ids:
-        return
-    if domain_data.get("coordinators", {}).get(phone_id) is coordinator:
-        del domain_data["coordinators"][phone_id]
-    await coordinator.async_shutdown()
-
-
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     _LOGGER.debug("Mobile Alerts: async_unload_entry called for %s", entry.entry_id)
@@ -183,7 +113,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Remove the repair issues about a deleted entry."""
-    ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_FOREIGN_ENTRY}_{entry.entry_id}")
+    for issue in (ISSUE_FOREIGN_ENTRY, ISSUE_MIGRATION_FAILED):
+        ir.async_delete_issue(hass, DOMAIN, f"{issue}_{entry.entry_id}")
     if entry.version > CONFIG_ENTRY_VERSION:
         _async_check_newer_entries(hass, removed_entry_id=entry.entry_id)
 
@@ -240,17 +171,13 @@ async def _async_reload_hub(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload config entry."""
-    _LOGGER.debug("Mobile Alerts: async_reload_entry called for %s", entry.entry_id)
-    await hass.config_entries.async_reload(entry.entry_id)
-
-
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
-    """Refuse entries of a newer version; accept 2.x device entries as they are.
+    """Refuse entries of a newer version and 2.x entries left over.
 
-    2.x device entries (version 1) keep working as before, next to the hub.
-    Converting them into subentries of the hub comes with the migration.
+    2.x device entries (version 1) are converted into devices of the hub in
+    async_setup, before entries load. One still here couldn't be converted
+    (repair notice; tried again at the next start), or isn't ours (foreign
+    entry, repair notice).
     """
     _LOGGER.debug(
         "Mobile Alerts: async_migrate_entry called, version %s", config_entry.version
@@ -267,17 +194,31 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
             CONFIG_ENTRY_VERSION,
         )
         return False
+    if is_foreign_entry(config_entry):
+        _LOGGER.error(
+            "Config entry '%s' has no device id: not created by this integration "
+            "(see Settings > Repairs)",
+            config_entry.title,
+        )
+        return False
+    if config_entry.version == LEGACY_ENTRY_VERSION:
+        _LOGGER.error(
+            "Config entry '%s' (Mobile Alerts 2.x) was not converted into a "
+            "device of the hub (see Settings > Repairs)",
+            config_entry.title,
+        )
+        return False
     return True
 
 
 @callback
 def _loaded_coordinators(hass: HomeAssistant) -> dict[str, MobileAlertsCoordinator]:
-    """Return the coordinator of every loaded entry, by entry id."""
-    coordinators = dict(hass.data.get(DOMAIN, {}).get("coordinators_by_entry", {}))
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        if entry.state is ConfigEntryState.LOADED and is_hub(entry):
-            coordinators[entry.entry_id] = entry.runtime_data.coordinator
-    return coordinators
+    """Return the coordinator of the loaded hub, by entry id."""
+    return {
+        entry.entry_id: entry.runtime_data.coordinator
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.state is ConfigEntryState.LOADED and is_hub(entry)
+    }
 
 
 async def _register_services(hass: HomeAssistant) -> None:
@@ -296,8 +237,7 @@ async def _register_services(hass: HomeAssistant) -> None:
                 "error": "No Mobile Alerts entries found",
             }
 
-        # Entries share coordinators: refresh each one once (one API request)
-        for coordinator in dict.fromkeys(coordinators_by_entry.values()):
+        for coordinator in coordinators_by_entry.values():
             await coordinator.async_request_refresh()
         # Same shape as the API response: {"devices": [...]}
         results = {

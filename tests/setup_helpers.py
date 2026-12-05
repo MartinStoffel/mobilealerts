@@ -92,15 +92,23 @@ async def start_add_device(
     )
 
 
-async def setup_one_by_one(
-    hass: HomeAssistant, *entries: MockConfigEntry
-) -> list[MockConfigEntry]:
-    """Add and set up entries in order, so the first one creates the coordinator."""
+async def migrate(hass: HomeAssistant, *entries: MockConfigEntry) -> MockConfigEntry:
+    """Start with these 2.x entries: the migration converts them; return the hub.
+
+    All entries are added before the integration is set up, as at a start
+    of Home Assistant after the update.
+    """
     for entry in entries:
         entry.add_to_hass(hass)
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-    return list(entries)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    hubs = [
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.version == CONFIG_ENTRY_VERSION
+    ]
+    assert len(hubs) == 1, hubs
+    return hubs[0]
 
 
 async def setup_yaml(hass: HomeAssistant, devices: list[dict[str, str]]) -> None:
@@ -132,6 +140,15 @@ def entry_states(hass: HomeAssistant, entry: MockConfigEntry) -> dict[str, str]:
     return {
         entity.entity_id: hass.states.get(entity.entity_id).state
         for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+
+
+def device_states(hass: HomeAssistant, device_id: str) -> dict[str, str]:
+    """Current state of every entity of a Mobile Alerts device."""
+    return {
+        entity.entity_id: hass.states.get(entity.entity_id).state
+        for entity in er.async_get(hass).entities.values()
+        if entity.platform == DOMAIN and entity.unique_id.startswith(device_id)
     }
 
 

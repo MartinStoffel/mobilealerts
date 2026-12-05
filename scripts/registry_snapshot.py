@@ -13,8 +13,16 @@ delay, so a running instance may not have written its latest changes yet.
 Usage:
     python3 scripts/registry_snapshot.py [--config config] [-o before.json]
     python3 scripts/registry_snapshot.py --compare before.json after.json
+    python3 scripts/registry_snapshot.py --compare before.json after.json --to-hub
 
 The compare exits with 0 when nothing changed and 1 otherwise.
+
+--to-hub compares a 2.x installation (one config entry per device) with the
+same installation after the update to 3.0 (one hub, devices as subentries).
+Which config entry and subentry an entity or device belongs to may then
+change; instead the compare checks that every device of a 2.x entry is a
+device of the hub, and that its entities and its device belong to that
+device's subentry. Everything else must stay the same.
 """
 
 from __future__ import annotations
@@ -71,6 +79,14 @@ DEVICE_FIELDS = (
     "via_device_id",
 )
 SECTIONS = ("config_entries", "devices", "entities")
+
+# 3.0 moves devices into the hub: these fields change (checked by _check_hub)
+MOVED_FIELDS = {
+    "entities": {"config_entry_id", "config_subentry_id"},
+    "devices": {"config_entries", "config_entries_subentries"},
+}
+HUB_VERSION = 2
+DEVICE_ID_LENGTH = 12
 
 
 def _load_store(storage: Path, key: str) -> dict[str, Any]:
@@ -189,17 +205,25 @@ def _label(section: str, key: str, item: dict[str, Any]) -> str:
     return key
 
 
-def compare(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
-    """Return one line per difference between two snapshots."""
+def compare(
+    before: dict[str, Any], after: dict[str, Any], to_hub: bool = False
+) -> list[str]:
+    """Return one line per difference between two snapshots.
+
+    to_hub: the update from 2.x to 3.0, see the module docstring.
+    """
     lines = []
     for section in SECTIONS:
+        if to_hub and section == "config_entries":
+            continue
+        ignored = MOVED_FIELDS.get(section, set()) if to_hub else set()
         old, new = before.get(section, {}), after.get(section, {})
         for key in sorted(old.keys() - new.keys()):
             lines.append(f"{section}: - removed {_label(section, key, old[key])}")
         for key in sorted(new.keys() - old.keys()):
             lines.append(f"{section}: + added   {_label(section, key, new[key])}")
         for key in sorted(old.keys() & new.keys()):
-            for field in sorted(old[key].keys() | new[key].keys()):
+            for field in sorted((old[key].keys() | new[key].keys()) - ignored):
                 was, now = old[key].get(field), new[key].get(field)
                 if was != now:
                     label = _label(section, key, new[key])
@@ -211,6 +235,59 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     lines.extend(
         f"deleted_entities: + {key} (HA keeps it as deleted)" for key in newly_deleted
     )
+    if to_hub:
+        lines.extend(_check_hub(before, after))
+    return lines
+
+
+def _check_hub(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    """Problems with the move of the 2.x devices into the hub."""
+    entries = after.get("config_entries", {})
+    hubs = [
+        entry_id
+        for entry_id, entry in entries.items()
+        if entry.get("version") == HUB_VERSION
+    ]
+    if len(hubs) != 1:
+        return [f"config_entries: ! expected one hub, found {len(hubs)}"]
+    hub_id = hubs[0]
+    subentries = {
+        sub.get("unique_id"): subentry_id
+        for subentry_id, sub in entries[hub_id].get("subentries", {}).items()
+    }
+
+    lines = []
+    for entry_id, entry in before.get("config_entries", {}).items():
+        device_id = (entry.get("data") or {}).get("device_id")
+        if entry.get("version") != 1 or not device_id:
+            continue
+        if device_id not in subentries:
+            lines.append(
+                f"config_entries: ! {device_id} ({entry.get('title')}) "
+                "is not a device of the hub"
+            )
+        if entry_id != hub_id and entry_id in entries:
+            lines.append(f"config_entries: ! {entry.get('title')} is still there")
+
+    for key, entity in sorted(after.get("entities", {}).items()):
+        if entity.get("config_entry_id") is None:
+            continue  # YAML
+        device_id = key.split("/", 1)[1][:DEVICE_ID_LENGTH]
+        if entity.get("config_entry_id") != hub_id or entity.get(
+            "config_subentry_id"
+        ) != subentries.get(device_id):
+            lines.append(
+                f"entities: ! {_label('entities', key, entity)} is not in the "
+                f"hub's subentry for {device_id}"
+            )
+
+    prefix = f"{DOMAIN}:"
+    for key, device in sorted(after.get("devices", {}).items()):
+        device_id = key[len(prefix) :] if key.startswith(prefix) else None
+        if device.get("config_entries_subentries") != {
+            hub_id: [subentries.get(device_id)]
+        }:
+            lines.append(f"devices: ! {key} is not in the hub's subentry for it")
     return lines
 
 
@@ -231,14 +308,24 @@ def main(argv: list[str] | None = None) -> int:
         metavar=("BEFORE", "AFTER"),
         help="compare two snapshot files",
     )
+    parser.add_argument(
+        "--to-hub",
+        action="store_true",
+        help="with --compare: BEFORE is 2.x, AFTER 3.0 (devices moved to the hub)",
+    )
     args = parser.parse_args(argv)
 
     if args.compare:
         before, after = (json.loads(path.read_text()) for path in args.compare)
         print(f"before: HA {before.get('ha_version')}, {_counts(before)}")
         print(f"after:  HA {after.get('ha_version')}, {_counts(after)}")
-        differences = compare(before, after)
-        print("\n".join(differences) if differences else "No differences.")
+        differences = compare(before, after, to_hub=args.to_hub)
+        if differences:
+            print("\n".join(differences))
+        elif args.to_hub:
+            print("No differences besides the move into the hub.")
+        else:
+            print("No differences.")
         return 1 if differences else 0
 
     if (args.config / ".ha_run.lock").exists():

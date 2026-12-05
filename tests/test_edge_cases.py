@@ -1,11 +1,11 @@
 """Entries this version can't use, and devices configured twice.
 
 - Entries without a device id (e.g. ha_mobilealerts gateway entries, same
-  domain) fail to load with a repair notice; other devices keep working.
+  domain) are left as they are, with a repair notice; the devices are fine.
 - Entries from a newer version (after a downgrade) get a repair notice;
-  Home Assistant itself refuses to load them.
-- A device in YAML and in the UI: the UI wins, whatever is set up first, and
-  YAML never takes over the entities of a UI entry.
+  they don't load.
+- A device in YAML and in the hub: the hub wins, whatever is set up first,
+  and YAML never takes over the hub's entities.
 """
 
 import pytest
@@ -14,7 +14,6 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mobile_alerts import async_migrate_entry
@@ -25,12 +24,16 @@ from custom_components.mobile_alerts.const import (
 )
 from tests.setup_helpers import (
     entity_id_for,
+    hub_entry,
+    migrate,
     poll,
-    setup_one_by_one,
+    setup_hub,
     setup_yaml,
+    subentry_for,
     ui_entry,
 )
 
+THERMOMETER = "090005AC99E1"  # MA10100
 THERMO_HYGRO = "090005AC99E2"  # MA10300
 CONTACT = "1200099803A1"  # MA10800
 
@@ -43,8 +46,19 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     """Enable custom integrations defined in the test dir."""
 
 
+@pytest.fixture(autouse=True)
+def _unload(unload_all):
+    """Stop the hub's coordinator after each test."""
+
+
 def _issue(hass: HomeAssistant, issue_id: str) -> ir.IssueEntry | None:
     return ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+
+
+def _our_issues(hass: HomeAssistant) -> list[str]:
+    return [
+        issue_id for (domain, issue_id) in ir.async_get(hass).issues if domain == DOMAIN
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -52,75 +66,70 @@ def _issue(hass: HomeAssistant, issue_id: str) -> ir.IssueEntry | None:
 # ---------------------------------------------------------------------------
 
 
-async def test_entry_without_device_id(hass: HomeAssistant, mock_api, unload_all):
-    """A gateway entry of ha_mobilealerts: setup error and a notice, nothing else."""
+async def test_entry_without_device_id(hass: HomeAssistant, mock_api):
+    """A gateway entry of ha_mobilealerts: a notice, left as it is."""
     foreign = MockConfigEntry(
         domain=DOMAIN, version=1, title="Gateway 0123", unique_id="001D8C0E1234"
     )
-    foreign.add_to_hass(hass)
-    device = ui_entry(THERMO_HYGRO, "MA10300")
-    device.add_to_hass(hass)
+    hub = await migrate(hass, foreign, ui_entry(THERMO_HYGRO, "MA10300"))
 
-    assert await async_setup_component(hass, DOMAIN, {})
-    await hass.async_block_till_done()
-
-    assert foreign.state is ConfigEntryState.SETUP_ERROR
-    assert foreign.data == {}  # Left as it is
+    assert foreign.state is ConfigEntryState.MIGRATION_ERROR
+    assert foreign.version == 1
+    assert foreign.data == {}
     issue = _issue(hass, f"{FOREIGN_ISSUE}_{foreign.entry_id}")
     assert issue.translation_key == FOREIGN_ISSUE
     assert issue.translation_placeholders == {"title": "Gateway 0123"}
     assert issue.severity is ir.IssueSeverity.WARNING
-    assert device.state is ConfigEntryState.LOADED
+    assert hub.state is ConfigEntryState.LOADED
+    assert subentry_for(hub, THERMO_HYGRO)
 
     await hass.config_entries.async_remove(foreign.entry_id)
 
     assert _issue(hass, f"{FOREIGN_ISSUE}_{foreign.entry_id}") is None
 
 
-async def test_entry_from_newer_version(hass: HomeAssistant, mock_api, unload_all):
-    """After a downgrade from 3.0: a notice that says what to do."""
+async def test_entry_from_newer_version(hass: HomeAssistant, mock_api):
+    """After a downgrade from a newer version: a notice that says what to do."""
     newer = MockConfigEntry(
         domain=DOMAIN, version=CONFIG_ENTRY_VERSION + 1, title="Mobile Alerts"
     )
-    newer.add_to_hass(hass)
-    device = ui_entry(THERMO_HYGRO, "MA10300")
-    device.add_to_hass(hass)
-
-    assert await async_setup_component(hass, DOMAIN, {})
-    await hass.async_block_till_done()
+    hub = await migrate(hass, newer, ui_entry(THERMO_HYGRO, "MA10300"))
 
     assert newer.state is ConfigEntryState.MIGRATION_ERROR
-    # Not set up, so not mistaken for an entry of another integration
+    # Not mistaken for an entry of another integration, not converted
     assert _issue(hass, f"{FOREIGN_ISSUE}_{newer.entry_id}") is None
+    assert newer.version == CONFIG_ENTRY_VERSION + 1
     issue = _issue(hass, NEWER_ISSUE)
     assert issue.translation_key == NEWER_ISSUE
     assert issue.translation_placeholders == {"entries": "Mobile Alerts"}
     assert issue.severity is ir.IssueSeverity.ERROR
-    assert device.state is ConfigEntryState.LOADED
+    assert hub.state is ConfigEntryState.LOADED
 
     await hass.config_entries.async_remove(newer.entry_id)
 
     assert _issue(hass, NEWER_ISSUE) is None
 
 
-async def test_migration_refuses_newer_entries(hass: HomeAssistant):
-    """Home Assistant before 2026.7 leaves refusing newer entries to us."""
+async def test_migrate_entry_accepts_only_the_hub(hass: HomeAssistant):
+    """Newer entries and version 1 entries left over don't load.
+
+    Home Assistant before 2026.7 leaves refusing newer entries to us; 2.x
+    entries are converted at startup, one still here failed (or is foreign).
+    """
     newer = MockConfigEntry(domain=DOMAIN, version=CONFIG_ENTRY_VERSION + 1)
     assert await async_migrate_entry(hass, newer) is False
+    assert await async_migrate_entry(hass, ui_entry(THERMO_HYGRO, "MA10300")) is False
+    foreign = MockConfigEntry(domain=DOMAIN, version=LEGACY_ENTRY_VERSION)
+    assert await async_migrate_entry(hass, foreign) is False
 
-    for version in (LEGACY_ENTRY_VERSION, CONFIG_ENTRY_VERSION):
-        entry = MockConfigEntry(domain=DOMAIN, version=version)
-        assert await async_migrate_entry(hass, entry) is True
+    assert await async_migrate_entry(hass, hub_entry()) is True
 
 
-async def test_no_notices_for_normal_entries(hass: HomeAssistant, mock_api, unload_all):
-    """Normal device entries raise no notices."""
-    await setup_one_by_one(hass, ui_entry(THERMO_HYGRO, "MA10300"))
+async def test_no_notices_for_normal_entries(hass: HomeAssistant, mock_api):
+    """Converted device entries and the hub raise no notices."""
+    await migrate(hass, ui_entry(THERMO_HYGRO, "MA10300"))
 
-    issues = [
-        issue_id for (domain, issue_id) in ir.async_get(hass).issues if domain == DOMAIN
-    ]
-    assert issues == []
+    assert _our_issues(hass) == []
 
 
 # ---------------------------------------------------------------------------
@@ -133,20 +142,17 @@ YAML_DEVICES = [
 ]
 
 
-@pytest.mark.parametrize("ui_entry_loaded_first", [True, False])
-async def test_device_in_yaml_and_ui(
-    hass: HomeAssistant, mock_api, unload_all, caplog, ui_entry_loaded_first
+@pytest.mark.parametrize("hub_loaded_first", [True, False])
+async def test_device_in_yaml_and_hub(
+    hass: HomeAssistant, mock_api, caplog, hub_loaded_first
 ):
-    """The UI entry gets the device's entities in both start orders."""
-    # Another UI device loads the integration first, so the YAML platform
-    # doesn't set up the remaining entries on its own
-    await setup_one_by_one(hass, ui_entry("090005AC99E1", "MA10100"))
-    entry = ui_entry(THERMO_HYGRO, "MA10300")
-    if ui_entry_loaded_first:
-        await setup_one_by_one(hass, entry)
+    """The hub gets the device's entities in both start orders."""
+    entry = await setup_hub(hass, (THERMOMETER, "MA10100"), (THERMO_HYGRO, "MA10300"))
+    if hub_loaded_first:
         await setup_yaml(hass, YAML_DEVICES)
     else:
-        entry.add_to_hass(hass)  # Known, not loaded yet
+        # Known, not loaded yet when YAML is set up
+        await hass.config_entries.async_unload(entry.entry_id)
         await setup_yaml(hass, YAML_DEVICES)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -162,16 +168,18 @@ async def test_device_in_yaml_and_ui(
 
     assert "configured in both YAML" in caplog.text
     assert "does not generate unique IDs" not in caplog.text
-    assert sorted(await poll(hass, mock_api)) == sorted(
-        ["090005AC99E1", THERMO_HYGRO, CONTACT]
-    )
+    mock_api.state.requests.clear()
+    await poll(hass, mock_api)
+    # The hub's request and the YAML request
+    assert sorted(r["deviceids"] for r in mock_api.state.requests) == [
+        [THERMOMETER, THERMO_HYGRO],
+        [CONTACT],
+    ]
 
 
-async def test_yaml_leaves_disabled_ui_entry_alone(
-    hass: HomeAssistant, mock_api, unload_all
-):
-    """A disabled UI entry keeps its entities; YAML doesn't take them over."""
-    (entry,) = await setup_one_by_one(hass, ui_entry(THERMO_HYGRO, "MA10300"))
+async def test_yaml_leaves_disabled_hub_alone(hass: HomeAssistant, mock_api):
+    """A disabled hub keeps its entities; YAML doesn't take them over."""
+    entry = await setup_hub(hass, (THERMO_HYGRO, "MA10300"))
     t1 = entity_id_for(hass, f"{THERMO_HYGRO}t1")
     await hass.config_entries.async_set_disabled_by(
         entry.entry_id, ConfigEntryDisabler.USER

@@ -34,7 +34,6 @@ from tests.setup_helpers import (
     entity_id_for,
     hub_entry,
     setup_hub,
-    setup_one_by_one,
     setup_yaml,
     start_add_device,
     subentry_for,
@@ -163,21 +162,6 @@ async def test_only_one_hub(hass: HomeAssistant, mock_api):
     assert result["reason"] == "already_configured"
 
 
-async def test_hub_next_to_old_device_entries(hass: HomeAssistant, mock_api):
-    """2.x device entries keep working next to a new hub."""
-    (old,) = await setup_one_by_one(hass, ui_entry(PRESSURE, "MA10238"))
-
-    result = await _start_hub_flow(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE}
-    )
-    await hass.async_block_till_done()
-
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert old.state is ConfigEntryState.LOADED
-    assert hass.states.get(entity_id_for(hass, f"{PRESSURE}t1")).state != "unavailable"
-
-
 @pytest.mark.parametrize(
     ("device_id", "mode", "error"),
     [
@@ -235,12 +219,13 @@ async def test_device_without_values(hass: HomeAssistant, mock_api):
     assert result["errors"] == {"base": "device_offline_no_data"}
 
 
-async def test_device_in_old_entry(hass: HomeAssistant, mock_api):
-    """A device of a 2.x entry can't be added again."""
-    await setup_one_by_one(hass, ui_entry(ROOM_CLIMATE, "MA10230"))
-    result = await _start_hub_flow(hass)
+async def test_device_in_unconverted_old_entry(hass: HomeAssistant, mock_api):
+    """A 2.x entry that wasn't converted (yet) still owns its device."""
+    entry = await setup_hub(hass, (PRESSURE, "MA10238"))
+    ui_entry(ROOM_CLIMATE, "MA10230").add_to_hass(hass)  # after the migration ran
 
-    result = await hass.config_entries.flow.async_configure(
+    result = await start_add_device(hass, entry)
+    result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE}
     )
 

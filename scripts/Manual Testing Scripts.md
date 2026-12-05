@@ -251,7 +251,7 @@ python3 scripts/registry_snapshot.py -o config/upgrade-after.json
 python3 scripts/registry_snapshot.py --compare config/upgrade-before.json config/upgrade-after.json
 ```
 
-Expected: `No differences.` Each line otherwise names one changed field, for example `entities: ~ sensor/107EEEB46F02water (sensor.basement_water_alarm) entity_id: ...`. Send me the output if anything shows up. (From the 3.0 migration on, config entry fields are expected to change; that step's card lists exactly which.)
+Expected: `No differences.` Each line otherwise names one changed field, for example `entities: ~ sensor/107EEEB46F02water (sensor.basement_water_alarm) entity_id: ...`. Send me the output if anything shows up. From Step 10 on (3.0), the devices move into the hub: add `--to-hub` to the compare, see the Step 10 card.
 
 ---
 
@@ -473,6 +473,85 @@ curl -s -X POST localhost:8888/control -d '{"clear_requests": true}'; echo
 9. **Phone ID not kept:** `grep -c 123456789012 config/home-assistant.log` → `0`. `grep -rl 123456789012 config/.storage` → prints nothing.
 10. **German:** profile language Deutsch → Add device → *Geräte-ID eingeben* / *Aus meiner Phone ID auswählen*; the phone step and the list are in German.
 11. **Live, with your phone ID (optional):** `bash scripts/reset-ha.sh`, `bash scripts/start-ha.sh` with the **real API** (the website is then the real one too). Add integration → **Choose from my phone ID** → your phone ID → your sensors with their app names. Wohnung ALT (no data since 2021) is either listed but not checked, or named under *no data*. Cancel, or add a few. The Mobile Alerts app's action log shows a dashboard query at that time.
+
+### Step 10 — Automatic migration to the hub
+
+At the first start of this version, Home Assistant turns the 2.x device entries (one entry per device) into devices of one hub entry, **Mobile Alerts**, before any of them loads:
+
+- **The hub:** the oldest enabled 2.x entry becomes the hub; the other entries disappear once their device has moved. If a hub exists already (e.g. from testing Step 9), the devices move into it.
+- **Kept:** each device keeps its device page, entities, entity IDs, unique IDs, names, area, labels, disabled and hidden flags, history and statistics. Automations keep working. The device is listed under the hub with the name it was added with.
+- **Disabled entries:** the device of a disabled 2.x entry stays disabled in the hub (now as *disabled by the user*), so you can enable it on its own. Only if all entries were disabled is the hub disabled too.
+- **Failure:** an entry that can't be converted stays as it was and shows a migration error. Settings → Repairs shows **Mobile Alerts couldn't convert a device** (German: *Mobile Alerts konnte ein Gerät nicht umwandeln*) with the error. The next start tries again. If the hub's own entry fails, nothing is converted that time.
+- **Interrupted:** Home Assistant saves the entity and device registries up to 3 minutes after the config entries while it is starting. If it stops in between, the next start attaches the entities and devices to the hub again.
+- 2.x entries no longer load next to the hub; their code is gone. Entries of another integration (ha_mobilealerts) are left alone, with the notice from Step 7.
+- `scripts/registry_snapshot.py --compare BEFORE AFTER --to-hub` checks the move: every device of a 2.x entry is a device of the hub, its entities and device belong to it, and nothing else changed.
+
+1. `python -m pytest tests` → all pass. New: `test_migration.py`. Removed: `test_coordinator_lifecycle.py` (it tested 2.x entries side by side, which no longer load). Adapted to the hub: `test_edge_cases.py`, `test_entity_availability.py`, `test_service_dump_raw_response.py`, `test_upgrade_contract.py`, `test_registry_snapshot.py`.
+2. **Upgrade from 2.3.3:** the [Upgrade test procedure](#upgrade-test-procedure) with `BASE=0996066` (2.3.3). In its step 2, also disable the entry **Front Door** (⋮ next to it → Disable). Step 3 still prints `5 config entries, 5 devices, 22 entities`. In step 4, before stopping:
+   - The Mobile Alerts page shows one entry, **Mobile Alerts**, with the 5 devices under it. `grep "Converting 5 Mobile Alerts" config/home-assistant.log` prints one line.
+   - All devices show values except Front Door (disabled). The automation and the history work as the procedure says.
+   - Settings → Repairs: no Mobile Alerts notice.
+
+   Compare with `--to-hub`:
+
+   ```bash
+   python3 scripts/registry_snapshot.py --compare config/upgrade-before.json config/upgrade-after.json --to-hub
+   ```
+
+   Expected: `after:  HA …, 1 config entries, 5 devices, 22 entities`, then exactly these four lines (Front Door's device and entities, disabled before and after):
+
+   ```
+   devices: ~ mobile_alerts:1200099803A1 disabled_by: 'config_entry' -> 'user'
+   entities: ~ sensor/1200099803A1_battery (sensor.front_door_battery) disabled_by: 'config_entry' -> 'device'
+   entities: ~ sensor/1200099803A1_last_seen (sensor.front_door_last_seen) disabled_by: 'config_entry' -> 'device'
+   entities: ~ sensor/1200099803A1w (sensor.front_door) disabled_by: 'config_entry' -> 'device'
+   ```
+
+   A line with `!` means a device didn't move completely. Send me the output if it differs.
+3. **Second start changes nothing:** `bash scripts/start-ha.sh`, then `bash scripts/stop-services.sh`, `python3 scripts/registry_snapshot.py -o config/upgrade-again.json`, `python3 scripts/registry_snapshot.py --compare config/upgrade-after.json config/upgrade-again.json` → `No differences.` The log of this start has no `Converting` and no `Attaching` lines.
+4. **Enable the disabled device:** start HA. Front Door's device page → ✏️ (device settings) → **Enabled** on → Update. → Its three entities are enabled again and show values within about a minute (Home Assistant reloads the hub 30 s after entities are enabled).
+5. **Entry from another integration:** stop, `python3 scripts/fake_config_entry.py foreign`, start. → Settings → Repairs shows **Mobile Alerts entry from another integration**. The fake entry stays as it is and shows a migration error; the log has `has no device id: not created by this integration`. The hub and its devices work. Delete the fake entry → the notice is gone.
+6. **Interrupted conversion (optional, about 10 minutes):** a fresh 2.3.3 with two devices.
+
+   ```bash
+   bash scripts/reset-ha.sh   # option 2
+   git restore --source=0996066 -- custom_components/mobile_alerts
+   bash scripts/start-ha.sh   # 1 (Mock API)
+   ```
+
+   Add `090005AC99E3` (Living Room) and `1200099803A1` (Front Door). Wait a minute, then:
+
+   ```bash
+   bash scripts/stop-services.sh
+   python3 scripts/registry_snapshot.py -o config/crash-before.json
+   git restore -- custom_components/mobile_alerts
+   ```
+
+   In a **second terminal**, in the repository, start this watcher. It kills Home Assistant 3 s after the conversion, after the config entries were saved but before the registries were:
+
+   ```bash
+   until grep -qs "Converting 2 Mobile Alerts device entries" config/home-assistant.log; do sleep 0.5; done; sleep 3; kill -9 "$(cat /tmp/ha_server.pid)"; echo "HA killed"
+   ```
+
+   In the first terminal `bash scripts/start-ha.sh` (1, Mock API). The watcher prints `HA killed`; start-ha.sh then waits in vain (Ctrl+C is fine). Check the state the kill left:
+
+   ```bash
+   python3 scripts/registry_snapshot.py -o config/crash-killed.json   # warns: not stopped cleanly (expected)
+   python3 scripts/registry_snapshot.py --compare config/crash-before.json config/crash-killed.json --to-hub
+   ```
+
+   → Lines `entities: ! … is not in the hub's subentry for …` and `devices: ! …`: the registries still point at the old entries, as intended. (`expected one hub, found 0`: killed too early, nothing was saved; `No differences besides the move into the hub.`: killed too late. In both cases repeat from the reset.)
+
+   Now start normally: `bash scripts/stop-services.sh`, `bash scripts/start-ha.sh`. → The log has `Attaching sensor.… to the Mobile Alerts hub` for each entity and `Attaching device … to the Mobile Alerts hub` for both devices; both devices show values under the hub. Stop, `python3 scripts/registry_snapshot.py -o config/crash-after.json`, compare `config/crash-before.json config/crash-after.json --to-hub` → `No differences besides the move into the hub.`
+7. **Newer Home Assistant (optional):** from 2026.8 on, a device belongs to exactly one config entry and the migration moves it with a different call. CI runs the automated tests on the newest HA; to see it for real, repeat item 2 with it:
+
+   ```bash
+   python3 -m venv ~/ha-latest && ~/ha-latest/bin/pip install homeassistant   # needs Python 3.14
+   export PATH=~/ha-latest/bin:$PATH   # start-ha.sh runs the first hass on the PATH
+   hass --version                      # 2026.8 or later
+   ```
+
+   Then item 2 in this shell; the expected output is the same. The newer HA converts the stored registries to its format: afterwards run `bash scripts/reset-ha.sh` before starting the devcontainer's HA (2026.7.4) again.
 
 ---
 

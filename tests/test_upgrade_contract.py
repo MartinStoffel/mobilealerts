@@ -10,8 +10,9 @@ to make a test pass: a difference means users lose entities, history,
 automations or customizations. (Entries are created in 2.3.2's format and
 set up with the current code, which is exactly what an upgrade does.)
 
-When 3.0 moves devices into one hub entry, config_entry_id is the only field
-that may change; that test then checks the hub instead.
+3.0 moves the devices into one hub entry (migration.py): which config entry
+and subentry an entity or device belongs to is the only thing that changes,
+and the tests check that it's the hub and the device's subentry.
 """
 
 from typing import Any
@@ -26,8 +27,14 @@ from homeassistant.helpers import label_registry as lr
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.mobile_alerts.const import DOMAIN
-from tests.registry_helpers import all_devices, device_config_entries, get_device
+from custom_components.mobile_alerts.const import CONFIG_ENTRY_VERSION, DOMAIN
+from tests.registry_helpers import (
+    all_devices,
+    device_config_entries,
+    device_subentries,
+    get_device,
+)
+from tests.setup_helpers import subentry_for
 
 CELSIUS = "°C"
 PERCENT = "%"
@@ -164,11 +171,31 @@ async def entries(hass: HomeAssistant, mock_api):
             await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def _setup_integration(hass: HomeAssistant) -> None:
+async def _setup_integration(hass: HomeAssistant) -> MockConfigEntry:
+    """Start the current code: the migration, then the hub; return the hub."""
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        assert entry.state is ConfigEntryState.LOADED, entry.title
+    (hub,) = hass.config_entries.async_entries(DOMAIN)
+    assert hub.version == CONFIG_ENTRY_VERSION
+    assert hub.state is ConfigEntryState.LOADED
+    return hub
+
+
+def _assert_in_hub(hass: HomeAssistant, hub: MockConfigEntry) -> None:
+    """Every entity and device belongs to the hub's subentry for its device."""
+    ent_reg = er.async_get(hass)
+    for device_id, spec in CONTRACT.items():
+        subentry = subentry_for(hub, device_id)
+        assert subentry.title == spec["title"]
+        device = get_device(hass, device_id, hub.entry_id)
+        assert device_config_entries(device) == {hub.entry_id}, device_id
+        assert device_subentries(device, hub.entry_id) == {subentry.subentry_id}
+        for unique_id in spec["entities"]:
+            entity = ent_reg.async_get(
+                ent_reg.async_get_entity_id("sensor", DOMAIN, unique_id)
+            )
+            assert entity.config_entry_id == hub.entry_id, unique_id
+            assert entity.config_subentry_id == subentry.subentry_id, unique_id
 
 
 def _registry_view(hass: HomeAssistant) -> tuple[dict, dict]:
@@ -178,7 +205,7 @@ def _registry_view(hass: HomeAssistant) -> tuple[dict, dict]:
         entry.unique_id: {
             "id": entry.id,
             "entity_id": entry.entity_id,
-            "config_entry_id": entry.config_entry_id,
+            # config_entry_id: the hub after the update, see _assert_in_hub
             "device_id": entry.device_id,
             "name": entry.name,
             "icon": entry.icon,
@@ -202,7 +229,7 @@ def _registry_view(hass: HomeAssistant) -> tuple[dict, dict]:
             "area_id": device.area_id,
             "disabled_by": device.disabled_by,
             "labels": set(device.labels),
-            "config_entries": device_config_entries(device),
+            # config entries: the hub after the update, see _assert_in_hub
         }
         for device in all_devices(hass)
         if any(domain == DOMAIN for domain, _ in device.identifiers)
@@ -212,7 +239,7 @@ def _registry_view(hass: HomeAssistant) -> tuple[dict, dict]:
 
 async def test_fresh_setup_creates_contract_entities(hass: HomeAssistant, entries):
     """2.3.2-style entries produce exactly the contract entities and devices."""
-    await _setup_integration(hass)
+    hub = await _setup_integration(hass)
 
     ent_reg = er.async_get(hass)
     actual = {
@@ -231,17 +258,15 @@ async def test_fresh_setup_creates_contract_entities(hass: HomeAssistant, entrie
     }
 
     for device_id, spec in CONTRACT.items():
-        config_entry = entries[device_id]
-        device = get_device(hass, device_id, config_entry.entry_id)
+        device = get_device(hass, device_id, hub.entry_id)
         assert device is not None, device_id
         assert device.identifiers == {(DOMAIN, device_id)}
         assert device.name == spec["title"]
-        assert device_config_entries(device) == {config_entry.entry_id}
         for unique_id in spec["entities"]:
             entity = ent_reg.async_get(actual[unique_id][0])
-            assert entity.config_entry_id == config_entry.entry_id, unique_id
             assert entity.device_id == device.id, unique_id
             assert hass.states.get(entity.entity_id) is not None, unique_id
+    _assert_in_hub(hass, hub)
 
 
 async def test_existing_registry_and_customizations_are_kept(
@@ -299,9 +324,10 @@ async def test_existing_registry_and_customizations_are_kept(
     )
 
     before = _registry_view(hass)
-    await _setup_integration(hass)
+    hub = await _setup_integration(hass)
     after = _registry_view(hass)
 
     assert after == before
+    _assert_in_hub(hass, hub)
     assert hass.states.get("sensor.basement_water_alarm") is not None
     assert hass.states.get(entity_id(DISABLED)) is None

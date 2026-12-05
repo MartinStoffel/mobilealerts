@@ -12,8 +12,13 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry, flush_store
 
-from custom_components.mobile_alerts.const import DOMAIN
+from custom_components.mobile_alerts.const import (
+    CONFIG_ENTRY_VERSION,
+    DOMAIN,
+    HUB_UNIQUE_ID,
+)
 from tests.registry_helpers import get_device
+from tests.setup_helpers import subentry_for, ui_entry
 
 SCRIPT = Path(__file__).parent.parent / "scripts" / "registry_snapshot.py"
 STORES = ("core.config_entries", "core.entity_registry", "core.device_registry")
@@ -34,29 +39,36 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     """Enable custom integrations defined in the test dir."""
 
 
+DEVICES = (
+    ("090005AC99E1", "Attic", "MA10100"),
+    ("1200099803A1", "Front Door", "MA10800"),
+)
+
+
 @pytest.fixture
 async def loaded(hass: HomeAssistant, mock_api):
-    """Two devices set up like a 2.3.2 installation, plus a foreign entity."""
-    entries = []
-    for device_id, title, model in (
-        ("090005AC99E1", "Attic", "MA10100"),
-        ("1200099803A1", "Front Door", "MA10800"),
-    ):
-        entry = MockConfigEntry(
-            domain=DOMAIN,
-            version=1,
-            unique_id=device_id,
-            title=title,
-            data={"device_id": device_id, "name": title, "model_id": model},
-        )
-        entry.add_to_hass(hass)
-        entries.append(entry)
+    """The hub with two devices, plus an entity of another integration."""
+    hub = MockConfigEntry(
+        domain=DOMAIN,
+        version=CONFIG_ENTRY_VERSION,
+        unique_id=HUB_UNIQUE_ID,
+        title="Mobile Alerts",
+        subentries_data=[
+            {
+                "subentry_type": "device",
+                "title": title,
+                "unique_id": device_id,
+                "data": {"device_id": device_id, "model_id": model},
+            }
+            for device_id, title, model in DEVICES
+        ],
+    )
+    hub.add_to_hass(hass)
     er.async_get(hass).async_get_or_create("sensor", "other", "foreign")
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
-    yield entries
-    for entry in entries:
-        await hass.config_entries.async_unload(entry.entry_id)
+    yield hub
+    await hass.config_entries.async_unload(hub.entry_id)
 
 
 async def _write_storage(hass: HomeAssistant, hass_storage, config_dir: Path) -> Path:
@@ -80,7 +92,7 @@ async def test_snapshot_contains_only_mobile_alerts(
 
     snapshot = registry_snapshot.take_snapshot(config_dir)
 
-    assert set(snapshot["config_entries"]) == {entry.entry_id for entry in loaded}
+    assert set(snapshot["config_entries"]) == {loaded.entry_id}
     assert set(snapshot["devices"]) == {
         "mobile_alerts:090005AC99E1",
         "mobile_alerts:1200099803A1",
@@ -93,16 +105,17 @@ async def test_snapshot_contains_only_mobile_alerts(
         "sensor/1200099803A1_battery",
         "sensor/1200099803A1_last_seen",
     }
+    subentry_id = subentry_for(loaded, "090005AC99E1").subentry_id
     device = snapshot["devices"]["mobile_alerts:090005AC99E1"]
-    assert device["config_entries"] == [loaded[0].entry_id]
-    assert device["config_entries_subentries"] == {loaded[0].entry_id: [None]}
+    assert device["config_entries"] == [loaded.entry_id]
+    assert device["config_entries_subentries"] == {loaded.entry_id: [subentry_id]}
     temperature = snapshot["entities"]["sensor/090005AC99E1t1"]
     assert temperature["entity_id"] == "sensor.attic_temperature_t1"
     assert temperature["unit_of_measurement"] == "°C"
     assert temperature["state_class"] == "measurement"
-    assert snapshot["config_entries"][loaded[0].entry_id]["data"]["model_id"] == (
-        "MA10100"
-    )
+    subentry = snapshot["config_entries"][loaded.entry_id]["subentries"][subentry_id]
+    assert subentry["data"]["model_id"] == "MA10100"
+    assert subentry["title"] == "Attic"
     assert snapshot["deleted_entities"] == []
 
 
@@ -125,7 +138,7 @@ async def test_compare_reports_each_change(
     )
     ent_reg.async_remove("sensor.front_door_battery")
     area = ar.async_get(hass).async_create("Attic")
-    device = get_device(hass, "090005AC99E1", loaded[0].entry_id)
+    device = get_device(hass, "090005AC99E1", loaded.entry_id)
     dev_reg.async_update_device(device.id, area_id=area.id)
     await _write_storage(hass, hass_storage, config_dir)
     assert (
@@ -153,6 +166,63 @@ async def test_compare_reports_each_change(
         registry_snapshot.main(["--compare", str(before_file), str(before_file)]) == 0
     )
     assert capsys.readouterr().out.endswith("No differences.\n")
+
+
+async def test_compare_to_hub(hass: HomeAssistant, hass_storage, mock_api, tmp_path):
+    """2.x before, 3.0 after: only the move into the hub; problems are named."""
+    entries = [ui_entry(device_id, model) for device_id, _, model in DEVICES]
+    ent_reg = er.async_get(hass)
+    dev_reg = dr.async_get(hass)
+    for entry in entries:  # The registry as 2.3.x left it
+        entry.add_to_hass(hass)
+        device_id = entry.data["device_id"]
+        device = dev_reg.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, device_id)},
+            name=entry.title,
+        )
+        ent_reg.async_get_or_create(
+            "sensor",
+            DOMAIN,
+            f"{device_id}_battery",
+            config_entry=entry,
+            device_id=device.id,
+        )
+    config_dir = await _write_storage(hass, hass_storage, tmp_path / "config")
+    before = registry_snapshot.take_snapshot(config_dir)
+
+    # Only the migration: the hub can't load, so it adds nothing of its own
+    mock_api.state.mode = "http500"
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    await _write_storage(hass, hass_storage, config_dir)
+    after = registry_snapshot.take_snapshot(config_dir)
+
+    assert registry_snapshot.compare(before, after) != []
+    assert registry_snapshot.compare(before, after, to_hub=True) == []
+
+    # A device that didn't make it into the hub
+    broken = json.loads(json.dumps(after))
+    (hub,) = broken["config_entries"].values()
+    hub["subentries"] = {
+        subentry_id: sub
+        for subentry_id, sub in hub["subentries"].items()
+        if sub["unique_id"] != "1200099803A1"
+    }
+    problems = registry_snapshot.compare(before, broken, to_hub=True)
+    assert (
+        "config_entries: ! 1200099803A1 (Dev 1200099803A1) is not a device of the hub"
+        in problems
+    )
+    assert any(
+        line.startswith("entities: ! sensor/1200099803A1_battery") for line in problems
+    )
+    assert (
+        "devices: ! mobile_alerts:1200099803A1 is not in the hub's subentry for it"
+        in problems
+    )
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        await hass.config_entries.async_unload(entry.entry_id)
 
 
 @pytest.mark.parametrize(

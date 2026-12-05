@@ -18,13 +18,12 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.mobile_alerts.const import DOMAIN
 from tests.setup_helpers import (
+    device_states,
     entity_id_for,
     entry_states,
     poll,
     setup_hub,
-    setup_one_by_one,
     start_add_device,
-    ui_entry,
 )
 
 THERMOMETER = "090005AC99E1"  # MA10100, reports t1 only
@@ -45,28 +44,26 @@ def _unavailable(states: dict[str, str]) -> list[str]:
 
 async def test_device_missing_from_response(hass: HomeAssistant, mock_api, unload_all):
     """Only the missing device's entities go unavailable, and come back (bug 5)."""
-    room, other = await setup_one_by_one(
-        hass, ui_entry(ROOM_CLIMATE, "MA10230"), ui_entry(THERMO_HYGRO, "MA10300")
-    )
-    assert not _unavailable(entry_states(hass, room) | entry_states(hass, other))
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"), (THERMO_HYGRO, "MA10300"))
+    assert not _unavailable(entry_states(hass, entry))
 
     mock_api.state.dropped.add(ROOM_CLIMATE)
     await poll(hass, mock_api)
 
-    room_states = entry_states(hass, room)
+    room_states = device_states(hass, ROOM_CLIMATE)
     assert room_states  # temperature, humidity, battery, last seen
     assert _unavailable(room_states) == list(room_states)
-    assert not _unavailable(entry_states(hass, other))
+    assert not _unavailable(device_states(hass, THERMO_HYGRO))
 
     mock_api.state.dropped.discard(ROOM_CLIMATE)
     await poll(hass, mock_api)
 
-    assert not _unavailable(entry_states(hass, room))
+    assert not _unavailable(entry_states(hass, entry))
 
 
 async def test_failed_poll_and_recovery(hass: HomeAssistant, mock_api, unload_all):
     """A failed poll makes all entities unavailable; the next good one fixes it."""
-    (entry,) = await setup_one_by_one(hass, ui_entry(THERMO_HYGRO, "MA10300"))
+    entry = await setup_hub(hass, (THERMO_HYGRO, "MA10300"))
 
     mock_api.state.mode = "success_false"
     await poll(hass, mock_api)
@@ -80,7 +77,7 @@ async def test_failed_poll_and_recovery(hass: HomeAssistant, mock_api, unload_al
 
 async def test_low_battery(hass: HomeAssistant, mock_api, unload_all):
     """The battery sensor follows the API's low-battery flag (bug 8)."""
-    await setup_one_by_one(hass, ui_entry(ROOM_CLIMATE, "MA10230"))
+    await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
     battery = entity_id_for(hass, f"{ROOM_CLIMATE}_battery")
     assert hass.states.get(battery).state == "OK"
 

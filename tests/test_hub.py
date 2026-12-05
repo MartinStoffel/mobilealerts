@@ -15,10 +15,8 @@ from tests.setup_helpers import (
     hub_entry,
     poll,
     setup_hub,
-    setup_one_by_one,
     setup_yaml,
     subentry_for,
-    ui_entry,
 )
 
 ROOM_CLIMATE = "090005AC99E3"  # MA10230
@@ -148,15 +146,14 @@ async def test_unload_stops_polling(hass: HomeAssistant, mock_api):
     assert await poll(hass, mock_api) is None
 
 
-async def test_old_device_entries_next_to_hub(hass: HomeAssistant, mock_api):
-    """2.x device entries keep their own coordinator until the migration."""
-    (old,) = await setup_one_by_one(hass, ui_entry(PRESSURE, "MA10238"))
-    hub = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+async def test_yaml_polls_on_without_the_hub(hass: HomeAssistant, mock_api):
+    """YAML devices have their own coordinator: unloading the hub doesn't stop it."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    await setup_yaml(hass, [{"device_id": PRESSURE, "name": "Yaml", "type": "ap"}])
 
-    assert old.state is ConfigEntryState.LOADED
-    assert hub.state is ConfigEntryState.LOADED
-    for unique_id in (f"{PRESSURE}t1", f"{ROOM_CLIMATE}t1"):
-        assert hass.states.get(entity_id_for(hass, unique_id)).state != "unavailable"
+    await hass.config_entries.async_unload(entry.entry_id)
+
+    assert await poll(hass, mock_api) == [PRESSURE]
 
 
 async def test_yaml_skips_hub_devices(hass: HomeAssistant, mock_api, caplog):

@@ -24,7 +24,7 @@ from .const import (
 )
 from .coordinator import MobileAlertsCoordinator, async_get_coordinator
 from .device import DEVICE_MODELS, get_sensor_type_override
-from .entries import device_subentries, is_hub, ui_device_ids
+from .entries import device_subentries, ui_device_ids
 from .models import DeviceConfig
 from .sensor_classes import (
     MobileAlertsACPowerSensor,
@@ -166,7 +166,7 @@ async def async_setup_platform(
 
     phone_id = config.get(CONF_PHONE_ID, "")
 
-    # Treat empty phone_id same as "ui_devices" (UI-configured devices)
+    # YAML devices without phone_id share one coordinator
     if not phone_id:
         phone_id = UI_DEVICES_PHONE_ID
 
@@ -263,38 +263,17 @@ async def async_setup_entry(
     config_entry: ConfigEntry,
     add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up the entities of the hub's devices, or of a 2.x device entry."""
-    if is_hub(config_entry):
-        coordinator = config_entry.runtime_data.coordinator
-        for subentry in device_subentries(config_entry):
-            cfg = DeviceConfig.from_subentry(subentry.data, subentry.title)
-            entities = build_entities(coordinator, cfg, device_info(cfg))
-            # Ties the entities and their device to the subentry: removing
-            # the subentry removes them
-            add_entities(entities, config_subentry_id=subentry.subentry_id)
-            _LOGGER.debug(
-                "Added %d entities for device %s (model %s)",
-                len(entities),
-                cfg.device_id,
-                cfg.model_id,
-            )
-        return
-
-    cfg = DeviceConfig.from_entry_data(config_entry.data)
-    _LOGGER.info(
-        "Setting up Mobile Alerts device from config entry: device_id=%s, name=%s, model=%s",
-        cfg.device_id,
-        cfg.name,
-        cfg.model_id,
-    )
-    # Set up (and the device fetched) by async_setup_entry in __init__.py
-    coordinator = hass.data[DOMAIN]["coordinators_by_entry"][config_entry.entry_id]
-    entities = build_entities(coordinator, cfg, device_info(cfg))
-    add_entities(entities)
-    _LOGGER.info(
-        "Added %d sensor entities for device %s (model %s) from config entry %s",
-        len(entities),
-        cfg.device_id,
-        cfg.model_id,
-        config_entry.entry_id,
-    )
+    """Set up the entities of the hub's devices."""
+    coordinator = config_entry.runtime_data.coordinator
+    for subentry in device_subentries(config_entry):
+        cfg = DeviceConfig.from_subentry(subentry.data, subentry.title)
+        entities = build_entities(coordinator, cfg, device_info(cfg))
+        # Ties the entities and their device to the subentry: removing the
+        # subentry removes them
+        add_entities(entities, config_subentry_id=subentry.subentry_id)
+        _LOGGER.debug(
+            "Added %d entities for device %s (model %s)",
+            len(entities),
+            cfg.device_id,
+            cfg.model_id,
+        )

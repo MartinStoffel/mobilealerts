@@ -258,6 +258,10 @@
     "newer_config_entries": {
       "title": "Mobile Alerts was downgraded",
       "description": "These Mobile Alerts entries were converted by a newer version of Mobile Alerts, and the installed version can't read them: {entries}.\n\nTheir devices stay unavailable until you either:\n- update Mobile Alerts again in HACS and restart Home Assistant, or\n- restore the backup you made before the update.\n\nDon't delete the entries: that would also delete the settings of their devices and entities."
+    },
+    "migration_failed": {
+      "title": "Mobile Alerts couldn't convert a device",
+      "description": "Mobile Alerts 3.0 keeps all devices in one entry, **Mobile Alerts**. Converting the device entry **{title}** failed: {error}\n\nThe entry stays as it was, and its device is unavailable until the conversion works. Home Assistant tries again at every start. If this notice comes back after a restart, please open an issue on GitHub and include the Mobile Alerts lines of the log.\n\nDon't delete the entry: that would also delete the settings of its device and entities."
     }
   }
 }

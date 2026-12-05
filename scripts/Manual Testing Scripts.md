@@ -305,6 +305,8 @@ curl -s localhost:8888/requests | python3 -c 'import json, sys; [print(r["time"]
 
 Every line has a time after the `date` output: requests that came in after clearing. With poll interval 30 you get two or three lines.
 
+With the default mock config, every poll also contains `090005AC99E1` and `090005AC99E2`: the YAML sensors in `config/configuration.yaml` share the coordinator with the UI devices. The lists below leave them out.
+
 1. `python -m pytest tests` → all pass (new: `test_coordinator_lifecycle.py`).
 2. **Rename A** (Settings → Devices & services → Mobile Alerts → A's ⋮ → Rename). → The requests still contain B and C every 30 s, and B's temperature keeps changing.
 3. **Disable B** (⋮ → Disable) → the requests contain only A and C. **Enable B** again → B is back in the requests and shows values.

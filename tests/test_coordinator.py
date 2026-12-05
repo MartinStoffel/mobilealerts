@@ -5,6 +5,7 @@ Requests go over real HTTP to tests/mock_api_server.py (fixture ``mock_api``).
 
 import logging
 from collections.abc import AsyncGenerator
+from datetime import timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -12,7 +13,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from custom_components.mobile_alerts.api import ApiError, MobileAlertsApi
-from custom_components.mobile_alerts.coordinator import MobileAlertsCoordinator
+from custom_components.mobile_alerts.coordinator import (
+    MobileAlertsCoordinator,
+    async_keep_pending_readings,
+    async_take_pending_readings,
+)
 from custom_components.mobile_alerts.models import Reading
 
 THERMO_HYGRO = "090005AC99E2"
@@ -106,43 +111,107 @@ async def test_remove_device_drops_its_reading(hass: HomeAssistant):
 
 
 # ---------------------------------------------------------------------------
-# Fetching one device (setup of a device entry)
+# Fetching devices added to the hub
 # ---------------------------------------------------------------------------
 
 
-async def test_fetch_device_keeps_reading(coordinator, mock_api):
-    """async_fetch_device stores the reading without adding it to polling."""
-    await coordinator.async_fetch_device(THERMOMETER)
+async def test_fetch_devices_keeps_readings(coordinator, mock_api):
+    """async_fetch_devices reads the devices in one request and keeps them."""
+    await coordinator.async_fetch_devices([THERMOMETER, CONTACT])
 
     assert coordinator.get_reading(THERMOMETER).measurement["t1"] is not None
-    assert coordinator.device_ids == []
-    assert [r["deviceids"] for r in mock_api.state.requests] == [[THERMOMETER]]
+    assert coordinator.get_reading(CONTACT) is not None
+    assert coordinator.device_ids == []  # polling is add_device's business
+    assert [r["deviceids"] for r in mock_api.state.requests] == [[THERMOMETER, CONTACT]]
 
 
-async def test_fetch_device_keeps_other_readings(coordinator):
-    """Fetching one device doesn't drop readings of other devices."""
-    await coordinator.async_fetch_device(THERMOMETER)
-    await coordinator.async_fetch_device(THERMO_HYGRO)
-    await coordinator.async_fetch_device(THERMOMETER)
+async def test_fetch_devices_keeps_other_readings(coordinator):
+    """Fetching some devices doesn't drop readings of other devices."""
+    await coordinator.async_fetch_devices([THERMOMETER])
+    await coordinator.async_fetch_devices([THERMO_HYGRO])
 
     assert coordinator.get_reading(THERMOMETER) is not None
     assert coordinator.get_reading(THERMO_HYGRO) is not None
 
 
-async def test_fetch_device_unknown_device(coordinator, caplog):
+async def test_fetch_devices_unknown_device(coordinator, caplog):
     """An id the API doesn't know: no reading, a warning, no exception."""
-    await coordinator.async_fetch_device(UNKNOWN)
+    await coordinator.async_fetch_devices([UNKNOWN, THERMOMETER])
 
     assert coordinator.get_reading(UNKNOWN) is None
+    assert coordinator.get_reading(THERMOMETER) is not None
     assert f"No data returned for device {UNKNOWN}" in caplog.text
 
 
-async def test_fetch_device_failure_raises(coordinator, mock_api):
-    """A failed request reaches the caller (entry setup: retry later)."""
+async def test_fetch_devices_failure_raises(coordinator, mock_api):
+    """A failed request reaches the caller."""
     mock_api.state.mode = "http500"
 
     with pytest.raises(ApiError, match="HTTP 500"):
-        await coordinator.async_fetch_device(THERMOMETER)
+        await coordinator.async_fetch_devices([THERMOMETER])
+
+
+async def test_add_readings(hass: HomeAssistant):
+    """Readings are added to the others, no listener is told."""
+    coordinator = _offline_coordinator(hass)
+    coordinator.data = {THERMOMETER: _reading(THERMOMETER)}
+    told = []
+    coordinator.async_add_listener(lambda: told.append(True))
+
+    coordinator.add_readings({CONTACT: _reading(CONTACT)})
+    coordinator.add_readings({})
+
+    assert set(coordinator.data) == {THERMOMETER, CONTACT}
+    assert told == []
+    await coordinator.async_shutdown()
+
+
+async def test_device_added_during_a_poll_keeps_its_reading(hass: HomeAssistant):
+    """A poll that started before a device was added doesn't drop its reading,
+    and drops the reading of a device removed meanwhile."""
+    api = MagicMock()
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(THERMOMETER)
+    coordinator.add_device(CONTACT)
+
+    async def fetch(device_ids):
+        # Meanwhile, the hub adds a device and removes another
+        coordinator.add_device(THERMO_HYGRO)
+        coordinator.add_readings({THERMO_HYGRO: _reading(THERMO_HYGRO)})
+        coordinator.remove_device(CONTACT)
+        return {device_id: _reading(device_id) for device_id in device_ids}
+
+    api.async_fetch = fetch
+    await coordinator.async_refresh()
+
+    assert set(coordinator.data) == {THERMOMETER, THERMO_HYGRO}
+
+
+# ---------------------------------------------------------------------------
+# Readings handed over by the add dialog
+# ---------------------------------------------------------------------------
+
+
+async def test_pending_readings_taken_once(hass: HomeAssistant):
+    """Handed readings are taken once, only those asked for."""
+    async_keep_pending_readings(hass, [_reading(THERMOMETER), _reading(CONTACT)])
+
+    taken = async_take_pending_readings(hass, [THERMOMETER, UNKNOWN])
+
+    assert list(taken) == [THERMOMETER]
+    assert async_take_pending_readings(hass, [THERMOMETER]) == {}
+    assert list(async_take_pending_readings(hass, [CONTACT])) == [CONTACT]
+
+
+async def test_old_pending_readings_dropped(hass: HomeAssistant, freezer):
+    """Readings older than one poll interval are dropped, not used."""
+    async_keep_pending_readings(hass, [_reading(THERMOMETER), _reading(CONTACT)])
+    freezer.tick(timedelta(minutes=9))
+    async_keep_pending_readings(hass, [_reading(CONTACT)])
+    freezer.tick(timedelta(minutes=1, seconds=1))
+
+    assert list(async_take_pending_readings(hass, [THERMOMETER, CONTACT])) == [CONTACT]
+    assert async_take_pending_readings(hass, [THERMOMETER]) == {}
 
 
 # ---------------------------------------------------------------------------

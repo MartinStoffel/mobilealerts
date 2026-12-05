@@ -161,7 +161,7 @@ async def _async_migrate_entry(
             )
             hass.config_entries.async_add_subentry(hub, subentry)
 
-        device = _get_device(dev_reg, device_id, entry.entry_id)
+        device = get_device(dev_reg, device_id, entry.entry_id)
         for entity in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
             disabled_by = entity.disabled_by
             if (
@@ -324,9 +324,10 @@ def _moves_devices(dev_reg: dr.DeviceRegistry) -> bool:
     )
 
 
-def _get_device(
+def get_device(
     dev_reg: dr.DeviceRegistry, device_id: str, config_entry_id: str
 ) -> dr.DeviceEntry | None:
+    """The device of a Mobile Alerts device ID, of this config entry (2026.8+)."""
     identifier = (DOMAIN, device_id)
     if hasattr(dev_reg, "async_get_device_by_identifier"):  # HA 2026.8+
         return dev_reg.async_get_device_by_identifier(identifier, config_entry_id)

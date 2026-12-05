@@ -10,7 +10,8 @@ CONF_PHONE_ID = "phone_id"
 CONF_TYPE = "type"
 CONF_MODEL_ID = "model_id"  # Device model ID (e.g., "MA10300") for config entries
 
-# phone_id of the shared coordinator for devices without a phone id (UI devices)
+# The phone_id 2.x device entries stored; now the key of the coordinator
+# shared by YAML devices without a phone id
 UI_DEVICES_PHONE_ID = "ui_devices"
 
 ATTRIBUTION = "Data from MobileAlerts"

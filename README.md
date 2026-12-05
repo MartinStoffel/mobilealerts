@@ -4,7 +4,7 @@ Reads your Mobile Alerts sensors (also TFA Dostmann WEATHERHUB and KLIMA@HOME) f
 
 ## Documentation
 
-- **[User manual](docs/manual.md)**: installation, adding devices, entities, rain per period, YAML, updating, troubleshooting, removal
+- **[User manual](docs/manual.md)**: installation, adding devices, entities, rain per period, YAML, updating (also [upgrading to 3.0](docs/manual.md#upgrading-to-30)), troubleshooting, removal
 - **[Supported devices](docs/supported_devices.md)**: all supported models and their values
 - **[Version history](CHANGELOG.md)**
 
@@ -14,13 +14,15 @@ You need the [Home Assistant Community Store (HACS)](https://www.hacs.xyz/docs/u
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=CestLaGalere&repository=mobilealerts&category=integration)
 
-Or in HACS add `https://github.com/cestlagalere/mobilealerts` as a custom repository of type **Integration**. Download **Mobile Alerts** and restart Home Assistant.
+Or in HACS add `https://github.com/cestlagalere/mobilealerts` as a custom repository of type **Integration**. Download **Mobile Alerts** and restart Home Assistant. Needs Home Assistant 2025.3 or newer.
+
+**Updating from 2.x:** make a backup first. Version 3.0 converts your device entries into one entry, **Mobile Alerts**, and keeps your entities, entity IDs and history; going back to 2.x means restoring the backup. See [Upgrading to 3.0](docs/manual.md#upgrading-to-30).
 
 ## Quick start
 
 1. **Settings → Devices & services → Add integration → Mobile Alerts**.
-2. Enter the sensor's device ID (12 characters, shown in the Mobile Alerts app, e.g. `090005AC99E2`) and optionally a name.
-3. Repeat for each sensor (**Add entry** on the Mobile Alerts integration page).
+2. Choose **Enter a device ID** (12 characters, shown in the Mobile Alerts app, e.g. `090005AC99E2`), or **Choose from my phone ID** to pick your sensors from a list with their names from the app.
+3. More sensors later: **Add device** on the Mobile Alerts integration page.
 
 Values are updated every 10 minutes. Sensors configured in YAML still work; see [YAML configuration](docs/manual.md#yaml-configuration-deprecated) for moving them to the UI.
 
@@ -30,7 +32,7 @@ See [Troubleshooting](docs/manual.md#troubleshooting). If your device isn't supp
 
 ## Development
 
-The integration uses Home Assistant's [DataUpdateCoordinator](https://developers.home-assistant.io/docs/integration_fetching_data/): one coordinator polls all devices in one request.
+One config entry, the hub, holds the devices as config subentries. Its [DataUpdateCoordinator](https://developers.home-assistant.io/docs/integration_fetching_data/) polls all devices in one request; devices added or removed are applied without a reload.
 
 - Dev container: see [.devcontainer](.devcontainer/readme.md).
 - Tests: `python -m pytest tests`; CI also runs `ruff check`.

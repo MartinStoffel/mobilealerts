@@ -2,6 +2,22 @@
 
 [Back](./README.md)
 
+## v3.0.0 (Dec 05 2026)
+
+All sensors are now in one entry, **Mobile Alerts**, each as a device under it. Updating converts your device entries automatically and keeps your devices, entities, entity IDs, names, areas, disabled settings and history. **Make a backup before updating**: going back to 2.x means restoring it. See [Upgrading to 3.0](docs/manual.md#upgrading-to-30). Needs Home Assistant 2025.3 or newer.
+
+- **feat**: One entry, **Mobile Alerts**, holds all sensors. Add more with **Add device** on it, change a device's name or model with **Change device**, delete a device on its own.
+- **feat**: **Choose from my phone ID**: Home Assistant reads the list of your sensors from the Mobile Alerts website, with the names from the app, and you check the ones to add. The phone ID is used once and not stored. The website may stop answering at any time; entering the device ID always works. See [Choose from your phone ID](docs/manual.md#choose-from-your-phone-id).
+- **feat**: Adding, renaming or deleting a device doesn't interrupt the other devices, and a new device shows values right away without an extra request to the cloud.
+- **feat**: Your 2.x device entries are converted at the first start, before they load. If converting an entry fails, a repair notice says so, the entry stays as it was, and Home Assistant tries again at the next start.
+- **change**: A sensor that is in `configuration.yaml` can't be added in the UI until it's removed there; the dialog says so. Its entity IDs are kept ([Moving a sensor from YAML to the UI](docs/manual.md#moving-a-sensor-from-yaml-to-the-ui)).
+- **fix**: The model question was missing its label in Spanish, French, Portuguese and Chinese.
+
+For developers:
+
+- **feat**: `scripts/registry_snapshot.py --compare BEFORE AFTER --to-hub` checks the conversion into the hub. `scripts/fake_config_entry.py` adds unusable entries (another integration's, a newer version's) for manual tests.
+- **feat**: The mock API server also plays the Mobile Alerts website for **Choose from my phone ID**, with faults (`{"web": "blocked" | "down" | "changed"}`) and stale devices (`{"stale": id}`).
+
 ## v2.3.3 (Dec 05 2026)
 
 Bug fixes. Updating keeps your devices, entities, entity IDs and history. New: a [user manual](docs/manual.md).
@@ -29,9 +45,6 @@ For developers:
 - **chore**: CI runs ruff and pytest on Home Assistant 2025.3, 2026.7.4 and the latest release.
 - **feat**: The mock API server can simulate API errors, timeouts, missing devices and low battery, and logs the requests (see [Manual Testing Scripts](scripts/Manual%20Testing%20Scripts.md)). `MOBILE_ALERTS_SCAN_INTERVAL_SECONDS` polls faster for manual tests.
 - **feat**: `scripts/registry_snapshot.py` compares what Home Assistant stores about Mobile Alerts before and after an update; an upgrade-contract test keeps unique IDs and entity IDs stable.
-
-- **fix**: Air pressure (`ap`) and CO2 / air quality (`ppm`) sensors now report units (`hPa` and `ppm`), device classes (`ATMOSPHERIC_PRESSURE`, `CO2`) and state class `MEASUREMENT`. Previously they used the generic sensor class without a unit, so Home Assistant showed bare numbers and recorded no long-term statistics.
-- **fix**: Use `UnitOfRatio.PARTS_PER_MILLION` instead of the deprecated `CONCENTRATION_PARTS_PER_MILLION` (removed in Home Assistant 2027.8). Older Home Assistant versions without `UnitOfRatio` fall back to the old constant.
 
 ## v2.3.2 (Aug 02 2026)
 

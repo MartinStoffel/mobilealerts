@@ -117,6 +117,8 @@ async def test_hub_with_first_device(hass: HomeAssistant, mock_api):
     assert (
         hass.states.get(entity_id_for(hass, f"{ROOM_CLIMATE}t1")).state != "unavailable"
     )
+    # The dialog's: the hub's setup uses its reading
+    assert [r["deviceids"] for r in mock_api.state.requests] == [[ROOM_CLIMATE]]
 
 
 async def test_device_name_defaults_to_model(hass: HomeAssistant, mock_api):
@@ -250,8 +252,12 @@ async def test_device_in_yaml(hass: HomeAssistant, mock_api):
 
 
 async def test_add_device(hass: HomeAssistant, mock_api):
-    """Add device creates a subentry; its entities appear."""
+    """Add device creates a subentry; its entities appear.
+
+    One request, the dialog's: the hub adds the device with its reading.
+    """
     entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    mock_api.state.requests.clear()
 
     result = await start_add_device(hass, entry)
     assert result["type"] is FlowResultType.FORM
@@ -269,11 +275,13 @@ async def test_add_device(hass: HomeAssistant, mock_api):
     assert (
         hass.states.get(entity_id_for(hass, f"{ROOM_CLIMATE}t1")).state != "unavailable"
     )
+    assert [r["deviceids"] for r in mock_api.state.requests] == [[PRESSURE]]
 
 
 async def test_add_device_asks_for_ambiguous_model(hass: HomeAssistant, mock_api):
     """Add device asks for the model like the first device."""
     entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    mock_api.state.requests.clear()
 
     result = await start_add_device(hass, entry)
     result = await hass.config_entries.subentries.async_configure(
@@ -288,7 +296,8 @@ async def test_add_device_asks_for_ambiguous_model(hass: HomeAssistant, mock_api
     subentry = subentry_for(entry, WATER)
     assert subentry.title == DEVICE_MODELS["MA10300"]["display_name"]
     assert subentry.data[CONF_MODEL_ID] == "MA10300"
-    entity_id_for(hass, f"{WATER}t2")
+    assert hass.states.get(entity_id_for(hass, f"{WATER}t2")).state != "unavailable"
+    assert [r["deviceids"] for r in mock_api.state.requests] == [[WATER]]
 
 
 @pytest.mark.parametrize(

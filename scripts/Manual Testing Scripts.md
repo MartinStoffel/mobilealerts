@@ -430,7 +430,7 @@ Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML s
    - Add device `090005AC99E1` (a YAML sensor) → *This device is configured in configuration.yaml …*.
    - Add device `090005AC99` → *Device ID must be 12 characters long*.
 6. **Change device:** ⋮ next to `107EEEB46F02` → **Change device**. The model list has MA10300 (selected) and MA10350. Choose **MA10350**, name `Basement` → Submit. → The device is called **Basement** and has **Moisture** instead of Temperature T2. The old Temperature T2 entity stays as *no longer provided*; delete it in its settings.
-7. **One request per poll:** clear the request log and print it after 65 s (commands in Step 5). → Each poll has one line `090005AC99E3,107EEEB46F02` for the hub, and one line `090005AC99E1,090005AC99E2` for the YAML sensors (they keep their own request until Step 11).
+7. **One request per poll:** clear the request log and print it after 65 s (commands in Step 5). → Each poll has one line `090005AC99E3,107EEEB46F02` for the hub, and one line `090005AC99E1,090005AC99E2` for the YAML sensors (they keep their own request).
 8. **Remove a device:** ⋮ next to Basement → **Delete**. → The device and its entities are gone (Settings → Entities, search `107EEEB46F02`), and the next requests contain only `090005AC99E3`.
 9. **Setup error:** `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, then reload the hub (its ⋮ → Reload). → **Retrying setup**. `{"mode": "ok"}` → it recovers by itself within a couple of minutes.
 10. **Old entries untouched:** run the [Upgrade test procedure](#upgrade-test-procedure) with `BASE=main` → `No differences.` The 2.x entries keep working as they are; the migration comes in Step 10.
@@ -553,6 +553,33 @@ At the first start of this version, Home Assistant turns the 2.x device entries 
    ```
 
    Then item 2 in this shell; the expected output is the same. The newer HA converts the stored registries to its format: afterwards run `bash scripts/reset-ha.sh` before starting the devcontainer's HA (2026.7.4) again.
+
+### Step 11 — Device changes without a reload, release 3.0.0
+
+Since Step 9, every change of a device reloaded the hub: all devices were read again and were unavailable for a moment. Now:
+
+- **Add device** doesn't reload the hub. The new devices are polled from then on, and their entities start with the values the add dialog read, so adding makes no request of its own. The other devices aren't interrupted. (If the dialog's values are older than one poll interval, one request reads only the new devices; if that fails, their entities are unavailable until the next poll. The automated tests cover both.)
+- **Delete** a device: no reload, no request; polls leave it out.
+- **Change device**, name only: the device and its entities are renamed at once; entity IDs stay; no reload, no request.
+- **Change device**, another model: the hub still reloads, because the entities differ.
+- **A new hub** starts with the values the dialog read: one request fewer than in Steps 9 and 9b.
+- **YAML sensors** keep their own request, as before. (The Step 9 card said this would change in Step 11; the plan keeps them apart, so I corrected that card.)
+- Version **3.0.0**: CHANGELOG, user manual v2 (adding from the phone ID, changing and deleting devices, **Upgrading to 3.0**, the new repair notice), README.
+- **Fixed:** two bullets were listed twice in the 2.3.3 changelog (my mistake in Step 7).
+
+Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML sensors for `090005AC99E1` and `090005AC99E2`), `bash scripts/start-ha.sh` with Mock API and the **default poll interval** (press Enter at the question). Polls then come only every 10 minutes, so the request log shows the requests your actions cause. Clear and print it with the commands under [Request log](#request-log-requests). Lines `090005AC99E1,090005AC99E2` are the YAML sensors' polls; ignore them.
+
+1. `python -m pytest tests` → all pass. New in `test_hub.py`: adding one and several devices, adding while the cloud fails, deleting, renaming, a model change, deleting and adding again. New in `test_coordinator.py`: the readings handed over by the dialog, and a poll that runs while a device is added.
+2. **New hub, one request:** clear the log. Add integration → **Mobile Alerts** → **Enter a device ID** → `090005AC99E3`, name `Living Room` → Submit. → Living Room shows values. The log has **one** line, `090005AC99E3` (the dialog reading the device). Before this step, the hub's setup made a second one.
+3. **Add a device:** clear the log. **Add device** → **Enter a device ID** → `090005AC99E4`, name `Office` → Submit. → Office shows values at once. The log has one line, `090005AC99E4`, and no other.
+4. **Add several from the phone ID:** clear the log. **Add device** → **Choose from my phone ID** → `123456789012` → uncheck all, check **Dach Wind**, **Haustür** and **Garten Regen** → Submit → *3 devices added: …*. → All three show values. The log has one line with the 10 listed devices that aren't set up yet (the list), and no other.
+5. **Nothing interrupted:** open the **Logbook** (sidebar) and choose the entity **Living Room Battery**. → Since the start, only its first value; no *became unavailable* (before this step, each of items 3 and 4 caused one).
+6. **Rename:** clear the log. ⋮ next to **Office** → **Change device** → name `Workshop`, model unchanged → Submit. → The device is called **Workshop**, and its entities at once too (e.g. *Workshop Air Pressure*); their entity IDs stay `sensor.office_…`. The log stays empty.
+7. **Delete:** clear the log. ⋮ next to **Haustür** → **Delete**. → The device and its entities are gone; the log stays empty. Then **Developer tools → Actions → Mobile Alerts: Dump Raw API Response → Perform action**. → The response lists 4 devices, without `1200099803A1`, and the log has one line with the same 4.
+8. **A model change still reloads:** **Add device** → **Enter a device ID** → `107EEEB46F02` → model **MA10300**. Then ⋮ next to it → **Change device** → model **MA10350** → Submit. → It has **Moisture** instead of Temperature T2. The Logbook of **Living Room Battery** now shows *became unavailable*, then its value again: the hub reloaded, as expected for a model change.
+9. **Upgrade from 2.3.3 still works:** the [Upgrade test procedure](#upgrade-test-procedure) with `BASE=0996066`, as in Step 10 item 2 but without disabling Front Door. Compare with `--to-hub` → `No differences besides the move into the hub.`
+10. **Downgrade (optional):** stop HA, `git restore --source=0996066 -- custom_components/mobile_alerts`, start. → **Settings → Repairs** shows **Mobile Alerts was downgraded**; the Mobile Alerts entry shows **Migration error**; the YAML sensors work. Stop, `git restore -- custom_components/mobile_alerts`, start. → Everything works again: 2.3.3 didn't change the entry. (A real user restores the backup instead; the manual says so.)
+11. **Read:** `docs/manual.md` (chapters *Adding devices*, *Changing and deleting devices*, *Upgrading to 3.0*, *Repair notices*), the v3.0.0 section of `CHANGELOG.md`, and the README. The release date in the changelog is today's; change it when you release.
 
 ---
 

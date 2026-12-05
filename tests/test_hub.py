@@ -5,7 +5,9 @@ from types import MappingProxyType
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_STATE_CHANGED, STATE_UNAVAILABLE
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.mobile_alerts.const import DOMAIN, SUBENTRY_DEVICE
@@ -22,6 +24,7 @@ from tests.setup_helpers import (
 ROOM_CLIMATE = "090005AC99E3"  # MA10230
 PRESSURE = "090005AC99E4"  # MA10238
 WIND = "0B0005AC99E6"  # MA10660
+WATER = "107EEEB46F02"  # MA10300 or MA10350
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +35,33 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 @pytest.fixture(autouse=True)
 def _unload(unload_all):
     """Stop the hub's coordinator after each test."""
+
+
+def _track_unavailable(hass: HomeAssistant) -> list[str]:
+    """Entities that become unavailable from now on (a reload does that too)."""
+    unavailable: list[str] = []
+
+    @callback
+    def _changed(event: Event) -> None:
+        new_state = event.data["new_state"]
+        if new_state is not None and new_state.state == STATE_UNAVAILABLE:
+            unavailable.append(new_state.entity_id)
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, _changed)
+    return unavailable
+
+
+def _device(device_id: str, model_id: str) -> ConfigSubentry:
+    return ConfigSubentry(
+        data=MappingProxyType({"device_id": device_id, "model_id": model_id}),
+        subentry_type=SUBENTRY_DEVICE,
+        title=f"Dev {device_id}",
+        unique_id=device_id,
+    )
+
+
+def _requests_since(mock_api, before: int) -> list[list[str]]:
+    return [r["deviceids"] for r in list(mock_api.state.requests)[before:]]
 
 
 async def test_entities_belong_to_their_subentry(hass: HomeAssistant, mock_api):
@@ -74,52 +104,194 @@ async def test_hub_without_devices(hass: HomeAssistant, mock_api):
 
 
 async def test_remove_device(hass: HomeAssistant, mock_api):
-    """Removing a subentry removes its entities and device; it's not polled."""
+    """Removing a subentry removes its entities and device; it's not polled.
+
+    No reload, no request.
+    """
     entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"), (WIND, "MA10660"))
+    coordinator = entry.runtime_data.coordinator
     entity_id = entity_id_for(hass, f"{WIND}ws")
+    unavailable = _track_unavailable(hass)
+    before = len(mock_api.state.requests)
 
     hass.config_entries.async_remove_subentry(
         entry, subentry_for(entry, WIND).subentry_id
     )
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert er.async_get(hass).async_get(entity_id) is None
+    assert hass.states.get(entity_id) is None
     assert get_device(hass, WIND, entry.entry_id) is None
+    assert _requests_since(mock_api, before) == []
+    assert entry.runtime_data.coordinator is coordinator
+    assert unavailable == []
     assert await poll(hass, mock_api) == [ROOM_CLIMATE]
     assert hass.states.get(entity_id_for(hass, f"{ROOM_CLIMATE}t1")).state != (
         "unavailable"
     )
 
 
-async def test_burst_of_changes_reloads_once(hass: HomeAssistant, mock_api):
-    """Devices added one right after the other: one reload reads them all."""
+async def test_add_device_without_reload(hass: HomeAssistant, mock_api):
+    """A device added without the dialog's reading: one request for it alone.
+
+    The other devices keep their values, and from then on all are polled.
+    """
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    coordinator = entry.runtime_data.coordinator
+    unavailable = _track_unavailable(hass)
+    before = len(mock_api.state.requests)
+
+    hass.config_entries.async_add_subentry(entry, _device(WIND, "MA10660"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert _requests_since(mock_api, before) == [[WIND]]
+    entity = er.async_get(hass).async_get(entity_id_for(hass, f"{WIND}ws"))
+    assert entity.config_subentry_id == subentry_for(entry, WIND).subentry_id
+    assert hass.states.get(entity.entity_id).state != "unavailable"
+    assert entry.runtime_data.coordinator is coordinator
+    assert unavailable == []
+    assert await poll(hass, mock_api) == [ROOM_CLIMATE, WIND]
+
+
+async def test_add_several_devices_at_once(hass: HomeAssistant, mock_api):
+    """Devices added one right after the other: one request reads them."""
     entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
     before = len(mock_api.state.requests)
 
-    for device_id, model_id in ((PRESSURE, "MA10238"), (WIND, "MA10660")):
-        hass.config_entries.async_add_subentry(
-            entry,
-            ConfigSubentry(
-                data=MappingProxyType({"device_id": device_id, "model_id": model_id}),
-                subentry_type=SUBENTRY_DEVICE,
-                title=f"Dev {device_id}",
-                unique_id=device_id,
-            ),
-        )
+    hass.config_entries.async_add_subentry(entry, _device(PRESSURE, "MA10238"))
+    hass.config_entries.async_add_subentry(entry, _device(WIND, "MA10660"))
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert [r["deviceids"] for r in list(mock_api.state.requests)[before:]] == [
-        [ROOM_CLIMATE, PRESSURE, WIND]
-    ]
-    assert hass.states.get(entity_id_for(hass, f"{WIND}ws")).state != "unavailable"
+    assert _requests_since(mock_api, before) == [[PRESSURE, WIND]]
+    for unique_id in (f"{PRESSURE}ap", f"{WIND}ws"):
+        assert hass.states.get(entity_id_for(hass, unique_id)).state != "unavailable"
 
-    # A later change gets its own reload
-    hass.config_entries.async_remove_subentry(
-        entry, subentry_for(entry, PRESSURE).subentry_id
+
+async def test_add_device_when_cloud_fails(hass: HomeAssistant, mock_api, caplog):
+    """The new device can't be read: its entities are there, unavailable
+    until the next poll; the other devices keep their values."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    mock_api.state.mode = "http500"
+
+    hass.config_entries.async_add_subentry(entry, _device(WIND, "MA10660"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert f"Could not read the new devices {WIND} now" in caplog.text
+    wind = entity_id_for(hass, f"{WIND}ws")
+    assert hass.states.get(wind).state == "unavailable"
+    assert (
+        hass.states.get(entity_id_for(hass, f"{ROOM_CLIMATE}t1")).state != "unavailable"
+    )
+    mock_api.state.mode = "ok"
+    assert await poll(hass, mock_api) == [ROOM_CLIMATE, WIND]
+    assert hass.states.get(wind).state != "unavailable"
+
+
+async def test_rename_device(hass: HomeAssistant, mock_api):
+    """A new name renames the device and its entities; no request, no reload."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    coordinator = entry.runtime_data.coordinator
+    entity_id = entity_id_for(hass, f"{ROOM_CLIMATE}t1")
+    before = len(mock_api.state.requests)
+
+    hass.config_entries.async_update_subentry(
+        entry, subentry_for(entry, ROOM_CLIMATE), title="Kitchen"
     )
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert mock_api.state.requests[-1]["deviceids"] == [ROOM_CLIMATE, WIND]
-    assert len(mock_api.state.requests) == before + 2
+
+    assert get_device(hass, ROOM_CLIMATE, entry.entry_id).name == "Kitchen"
+    assert hass.states.get(entity_id).name.startswith("Kitchen ")
+    assert entity_id == entity_id_for(hass, f"{ROOM_CLIMATE}t1")  # kept
+    assert _requests_since(mock_api, before) == []
+    assert entry.runtime_data.coordinator is coordinator
+
+
+async def test_rename_keeps_name_given_in_device_settings(
+    hass: HomeAssistant, mock_api
+):
+    """A name the user gave the device in its settings stays in front."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    device = get_device(hass, ROOM_CLIMATE, entry.entry_id)
+    dr.async_get(hass).async_update_device(device.id, name_by_user="Mine")
+
+    hass.config_entries.async_update_subentry(
+        entry, subentry_for(entry, ROOM_CLIMATE), title="Kitchen"
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    device = get_device(hass, ROOM_CLIMATE, entry.entry_id)
+    assert (device.name_by_user, device.name) == ("Mine", "Kitchen")
+    state = hass.states.get(entity_id_for(hass, f"{ROOM_CLIMATE}t1"))
+    assert state.name.startswith("Mine ")
+
+
+async def test_model_change_reloads(hass: HomeAssistant, mock_api):
+    """Another model means other entities: the hub reloads."""
+    entry = await setup_hub(hass, (WATER, "MA10300"))
+    coordinator = entry.runtime_data.coordinator
+
+    hass.config_entries.async_update_subentry(
+        entry,
+        subentry_for(entry, WATER),
+        data={"device_id": WATER, "model_id": "MA10350"},
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.coordinator is not coordinator
+    assert hass.states.get(entity_id_for(hass, f"{WATER}water")).state != (
+        "unavailable"
+    )
+
+
+async def test_device_removed_and_added_again_at_once(hass: HomeAssistant, mock_api):
+    """Removed and added again in one go: the hub reloads, the device works."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"), (WIND, "MA10660"))
+    coordinator = entry.runtime_data.coordinator
+
+    hass.config_entries.async_remove_subentry(
+        entry, subentry_for(entry, WIND).subentry_id
+    )
+    hass.config_entries.async_add_subentry(entry, _device(WIND, "MA10660"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.runtime_data.coordinator is not coordinator
+    entity = er.async_get(hass).async_get(entity_id_for(hass, f"{WIND}ws"))
+    assert entity.config_subentry_id == subentry_for(entry, WIND).subentry_id
+    assert hass.states.get(entity.entity_id).state != "unavailable"
+
+
+async def test_device_removed_then_added_again(hass: HomeAssistant, mock_api):
+    """Removed, and later added again: back with its entity IDs, no reload."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"), (WIND, "MA10660"))
+    coordinator = entry.runtime_data.coordinator
+    entity_id = entity_id_for(hass, f"{WIND}ws")
+    hass.config_entries.async_remove_subentry(
+        entry, subentry_for(entry, WIND).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    hass.config_entries.async_add_subentry(entry, _device(WIND, "MA10660"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entity_id_for(hass, f"{WIND}ws") == entity_id
+    entity = er.async_get(hass).async_get(entity_id)
+    assert entity.config_subentry_id == subentry_for(entry, WIND).subentry_id
+    assert hass.states.get(entity_id).state != "unavailable"
+    assert entry.runtime_data.coordinator is coordinator
+
+
+async def test_other_hub_changes_change_nothing(hass: HomeAssistant, mock_api):
+    """Changes that aren't about devices (e.g. the hub's title): nothing."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    coordinator = entry.runtime_data.coordinator
+    before = len(mock_api.state.requests)
+
+    hass.config_entries.async_update_entry(entry, title="My sensors")
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert _requests_since(mock_api, before) == []
+    assert entry.runtime_data.coordinator is coordinator
 
 
 async def test_setup_retried_when_cloud_fails(hass: HomeAssistant, mock_api):

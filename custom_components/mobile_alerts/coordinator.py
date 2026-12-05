@@ -1,17 +1,19 @@
 """Data update coordinator for Mobile Alerts."""
 
 import logging
-from dataclasses import dataclass
-from datetime import timedelta
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Final
 
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
+from homeassistant.util import dt as dt_util
 
 from .api import ApiError, MobileAlertsApi, RateLimitError
 from .const import (
@@ -20,7 +22,7 @@ from .const import (
     SCAN_INTERVAL_OVERRIDE_ENV,
     scan_interval_seconds,
 )
-from .models import Reading
+from .models import DeviceConfig, Reading
 
 _LOGGER: Final = logging.getLogger(__name__)
 
@@ -33,7 +35,7 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
 
     Polls all its devices in one API request and keeps their readings
     (``data``: readings by device id). The hub has one for its devices;
-    2.x device entries and YAML devices share one per phone id.
+    YAML devices share one per phone id.
     """
 
     def __init__(
@@ -47,11 +49,10 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         Args:
             hass: Home Assistant instance
             api: Mobile Alerts API instance
-            config_entry: The hub entry, or None for the coordinators shared
-                by 2.x device entries and YAML. Passing None explicitly
-                matters: without it, HA binds the coordinator to whichever
-                entry is being set up and shuts it down when that entry
-                unloads, freezing all other devices.
+            config_entry: The hub entry, or None for the coordinators of
+                YAML devices. Passing None explicitly matters: without it,
+                HA binds the coordinator to whichever entry is being set up
+                and shuts it down when that entry unloads.
         """
         update_interval = timedelta(seconds=scan_interval_seconds())
         if update_interval != SCAN_INTERVAL:
@@ -98,20 +99,26 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             _LOGGER.debug("No reading for device %s", device_id)
         return reading
 
-    async def async_fetch_device(self, device_id: str) -> None:
-        """Fetch one device now and keep its reading.
+    def add_readings(self, readings: Mapping[str, Reading]) -> None:
+        """Keep readings of devices just added; other entities aren't updated."""
+        if readings:
+            self.data = {**(self.data or {}), **readings}
 
-        Used while a device is being set up, so its entities have data right
-        away without re-fetching all other devices.
+    async def async_fetch_devices(self, device_ids: Iterable[str]) -> None:
+        """Fetch some devices now, in one request, and keep their readings.
+
+        Used for devices added to the hub, so their entities have data right
+        away without reading all other devices again.
 
         Raises:
             ApiError: If the request fails or the API reports an error
         """
-        readings = await self._api.async_fetch([device_id])
-        if device_id not in readings:
-            _LOGGER.warning("No data returned for device %s", device_id)
-            return
-        self.data = {**(self.data or {}), **readings}
+        device_ids = list(device_ids)
+        readings = await self._api.async_fetch(device_ids)
+        for device_id in device_ids:
+            if device_id not in readings:
+                _LOGGER.warning("No data returned for device %s", device_id)
+        self.add_readings(readings)
 
     async def _async_update_data(self) -> dict[str, Reading]:
         """Fetch all devices in one request.
@@ -119,8 +126,9 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         Raises:
             UpdateFailed: If communication with the API fails
         """
+        requested = list(self._device_ids)
         try:
-            return await self._api.async_fetch(self._device_ids)
+            readings = await self._api.async_fetch(requested)
         except RateLimitError as err:
             raise UpdateFailed(
                 "Mobile Alerts API rate limit reached (HTTP 429); "
@@ -128,13 +136,33 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             ) from err
         except ApiError as err:
             raise UpdateFailed(f"Error communicating with API: {err}") from err
+        # Devices added while the request ran keep the reading they were
+        # added with; devices removed meanwhile are dropped
+        added = {
+            device_id: reading
+            for device_id, reading in (self.data or {}).items()
+            if device_id in self._device_ids and device_id not in requested
+        }
+        return {
+            device_id: reading
+            for device_id, reading in {**readings, **added}.items()
+            if device_id in self._device_ids
+        }
 
 
 @dataclass
 class RuntimeData:
-    """What a loaded hub entry holds (``entry.runtime_data``)."""
+    """What a loaded hub entry holds (``entry.runtime_data``).
+
+    devices: the devices set up, by subentry id; the update listener
+    compares them with the subentries to find what changed.
+    add_device_entities: set by the sensor platform; adds the entities of a
+    device added to the hub.
+    """
 
     coordinator: MobileAlertsCoordinator
+    devices: dict[str, DeviceConfig] = field(default_factory=dict)
+    add_device_entities: Callable[[ConfigSubentry], None] | None = None
 
 
 type MobileAlertsConfigEntry = ConfigEntry[RuntimeData]
@@ -143,10 +171,10 @@ type MobileAlertsConfigEntry = ConfigEntry[RuntimeData]
 async def async_get_coordinator(
     hass: HomeAssistant, phone_id: str
 ) -> MobileAlertsCoordinator:
-    """Return the shared coordinator for a phone id, creating it if needed.
+    """Return the coordinator of YAML devices with a phone id, creating it.
 
-    The lookup and the store happen without an await in between, so entries
-    that are set up in parallel always share one coordinator.
+    The lookup and the store happen without an await in between, so YAML
+    platforms that are set up in parallel always share one coordinator.
     """
     coordinators = hass.data.setdefault(DOMAIN, {}).setdefault("coordinators", {})
     if (coordinator := coordinators.get(phone_id)) is not None:
@@ -156,3 +184,44 @@ async def async_get_coordinator(
     coordinators[phone_id] = coordinator
     await coordinator.async_register_shutdown()
     return coordinator
+
+
+# Readings the add dialog fetched to recognize the models, by device id:
+# the hub uses them for the devices it adds, instead of a request of its own
+# (rate limit: 3 requests per sensor and minute).
+PENDING_READINGS: Final = "pending_readings"
+
+
+@callback
+def async_keep_pending_readings(
+    hass: HomeAssistant, readings: Iterable[Reading]
+) -> None:
+    """Hand readings of devices about to be added to the hub."""
+    pending: dict[str, tuple[datetime, Reading]] = hass.data.setdefault(
+        DOMAIN, {}
+    ).setdefault(PENDING_READINGS, {})
+    now = dt_util.utcnow()
+    for reading in readings:
+        pending[reading.device_id] = (now, reading)
+
+
+@callback
+def async_take_pending_readings(
+    hass: HomeAssistant, device_ids: Iterable[str]
+) -> dict[str, Reading]:
+    """Take the handed readings of these devices, if fresh enough.
+
+    A reading at most one poll interval old is as good as a poll: entities
+    show readings that old between polls anyway. Older ones (e.g. the hub
+    was not loaded when the device was added) are dropped.
+    """
+    pending: dict[str, tuple[datetime, Reading]] = hass.data.get(DOMAIN, {}).get(
+        PENDING_READINGS, {}
+    )
+    oldest = dt_util.utcnow() - timedelta(seconds=scan_interval_seconds())
+    taken: dict[str, Reading] = {}
+    for device_id in device_ids:
+        handed = pending.pop(device_id, None)
+        if handed is not None and handed[0] >= oldest:
+            taken[device_id] = handed[1]
+    return taken

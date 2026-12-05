@@ -55,6 +55,7 @@ from .const import (
     HUB_UNIQUE_ID,
     SUBENTRY_DEVICE,
 )
+from .coordinator import async_keep_pending_readings
 from .device import DEVICE_MODELS, find_all_matching_models
 from .entries import is_hub, ui_device_ids, yaml_device_ids
 from .models import DeviceConfig, Reading
@@ -92,6 +93,7 @@ class _Detection:
 
     error: str | None = None
     candidates: ModelCandidates = field(default_factory=list)
+    reading: Reading | None = None
 
 
 @dataclass
@@ -101,8 +103,13 @@ class _NewDevice:
     device_id: str
     name: str  # from the user or the app; empty: the model's name
     candidates: ModelCandidates
+    # Read to recognize the model; the hub uses it instead of a request
+    reading: Reading | None = None
     model_id: str | None = None  # once known
-    last_seen: datetime | None = None
+
+    @property
+    def last_seen(self) -> datetime | None:
+        return self.reading.last_seen if self.reading else None
 
     @property
     def title(self) -> str:
@@ -156,7 +163,7 @@ async def _async_detect_model(hass: HomeAssistant, device_id: str) -> _Detection
     if not candidates:
         return _Detection(error="device_not_supported")
     _LOGGER.debug("Device %s matches models %s", device_id, [m for m, _ in candidates])
-    return _Detection(candidates=candidates)
+    return _Detection(candidates=candidates, reading=reading)
 
 
 def _matching_models(reading: Reading) -> ModelCandidates:
@@ -234,7 +241,9 @@ class _DeviceSteps:
                 if detection.error:
                     errors["base"] = detection.error
                 else:
-                    device = _NewDevice(device_id, device_name, detection.candidates)
+                    device = _NewDevice(
+                        device_id, device_name, detection.candidates, detection.reading
+                    )
                     self._chosen = [device]
                     self._prepare_models()
                     return await self._async_next_device()
@@ -309,7 +318,7 @@ class _DeviceSteps:
                 self._no_data.append(sensor)
             elif candidates := _matching_models(reading):
                 self._offered[sensor.device_id] = _NewDevice(
-                    sensor.device_id, sensor.name, candidates, None, reading.last_seen
+                    sensor.device_id, sensor.name, candidates, reading
                 )
             else:
                 self._unsupported.append(sensor)
@@ -393,6 +402,9 @@ class _DeviceSteps:
         """Ask for the next ambiguous model, or create the devices."""
         if self._to_ask:
             return await self.async_step_select_model()
+        async_keep_pending_readings(
+            self.hass, (device.reading for device in self._chosen if device.reading)
+        )
         return self._async_create_devices(self._chosen)
 
     async def async_step_select_model(
@@ -497,7 +509,7 @@ class DeviceSubentryFlow(_DeviceSteps, ConfigSubentryFlow):
                 unique_id=device.device_id,
             )
         # Several: a flow creates one subentry, so add them here. No await in
-        # between: the hub reloads once for all of them.
+        # between: the hub adds them together.
         entry = self.hass.config_entries.async_get_entry(self.handler[0])
         assert entry is not None
         for device in devices:

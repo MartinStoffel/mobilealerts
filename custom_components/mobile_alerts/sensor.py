@@ -8,9 +8,9 @@ import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.components.sensor import SensorEntity
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import CONF_DEVICE_ID, CONF_NAME, CONF_TYPE
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
@@ -22,7 +22,11 @@ from .const import (
     SCAN_INTERVAL_MINUTES,
     UI_DEVICES_PHONE_ID,
 )
-from .coordinator import MobileAlertsCoordinator, async_get_coordinator
+from .coordinator import (
+    MobileAlertsConfigEntry,
+    MobileAlertsCoordinator,
+    async_get_coordinator,
+)
 from .device import DEVICE_MODELS, get_sensor_type_override
 from .entries import device_subentries, ui_device_ids
 from .models import DeviceConfig
@@ -166,11 +170,11 @@ async def async_setup_platform(
 
     phone_id = config.get(CONF_PHONE_ID, "")
 
-    # YAML devices without phone_id share one coordinator
+    # YAML devices without phone_id share one coordinator; the hub has its own
     if not phone_id:
         phone_id = UI_DEVICES_PHONE_ID
 
-    # Devices that also have a config entry (UI) are skipped: the UI wins.
+    # Devices that are also in the hub (UI) are skipped: the UI wins.
     # All entries count, loaded or not: at startup this can run before the
     # entries are set up, and a disabled entry still owns its entities.
     configured_in_ui = ui_device_ids(hass)
@@ -208,7 +212,7 @@ async def async_setup_platform(
         _LOGGER.warning("No devices configured in YAML")
         return
 
-    # Shared with UI devices of the same phone id; created if needed
+    # Shared by the YAML devices of the same phone id; created if needed
     coordinator = await async_get_coordinator(hass, phone_id)
     yaml_device_ids = (
         hass.data[DOMAIN].setdefault("yaml_device_ids", {}).setdefault(phone_id, set())
@@ -246,7 +250,7 @@ async def async_setup_platform(
 
 
 def device_info(cfg: DeviceConfig) -> DeviceInfo:
-    """Return the device of a UI-configured device (hub or 2.x entry)."""
+    """Return the device of a device of the hub."""
     model_id = cfg.model_id or ""
     model_info = DEVICE_MODELS.get(model_id, {})
     return DeviceInfo(
@@ -260,12 +264,14 @@ def device_info(cfg: DeviceConfig) -> DeviceInfo:
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    config_entry: ConfigEntry,
+    config_entry: MobileAlertsConfigEntry,
     add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up the entities of the hub's devices."""
+    """Set up the entities of the hub's devices, now and when one is added."""
     coordinator = config_entry.runtime_data.coordinator
-    for subentry in device_subentries(config_entry):
+
+    @callback
+    def add_device_entities(subentry: ConfigSubentry) -> None:
         cfg = DeviceConfig.from_subentry(subentry.data, subentry.title)
         entities = build_entities(coordinator, cfg, device_info(cfg))
         # Ties the entities and their device to the subentry: removing the
@@ -277,3 +283,7 @@ async def async_setup_entry(
             cfg.device_id,
             cfg.model_id,
         )
+
+    config_entry.runtime_data.add_device_entities = add_device_entities
+    for subentry in device_subentries(config_entry):
+        add_device_entities(subentry)

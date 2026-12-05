@@ -83,7 +83,7 @@ async def test_hub_from_phone_id(hass: HomeAssistant, mock_api):
     """Choose 3 of the list: the hub with 3 devices named as in the app.
 
     One web viewer fetch and one API request for the list; the hub's setup
-    reads its devices once more.
+    uses the readings of that request.
     """
     result = await _hub_flow_phone_step(hass)
     assert result["type"] is FlowResultType.FORM
@@ -135,7 +135,7 @@ async def test_hub_from_phone_id(hass: HomeAssistant, mock_api):
         (WIND, "Dach Wind", {CONF_DEVICE_ID: WIND, CONF_MODEL_ID: "MA10660"}),
     ]
     assert len(mock_api.state.web_requests) == 2
-    assert len(mock_api.state.requests) == 2  # the list, the setup
+    assert len(mock_api.state.requests) == 1  # the list's
     for unique_id in (f"{ROOM_CLIMATE}t1", f"{PRESSURE}ap", f"{WIND}ws"):
         assert hass.states.get(entity_id_for(hass, unique_id)).state != "unavailable"
 
@@ -321,9 +321,10 @@ async def test_add_offers_only_new_devices(hass: HomeAssistant, mock_api):
     assert PRESSURE not in request["deviceids"]
 
 
-async def test_add_several_devices_reloads_once(hass: HomeAssistant, mock_api):
-    """Several devices at once: added together, the hub reloads once."""
+async def test_add_several_devices(hass: HomeAssistant, mock_api):
+    """Several devices at once: added with the list's readings, no reload."""
     entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    coordinator = entry.runtime_data.coordinator
     before = len(mock_api.state.requests)
 
     result = await start_add_device(hass, entry, way="phone")
@@ -347,9 +348,8 @@ async def test_add_several_devices_reloads_once(hass: HomeAssistant, mock_api):
     }
     assert subentry_for(entry, WATER).data[CONF_MODEL_ID] == "MA10350"
     assert subentry_for(entry, WIND).title == "Dach Wind"
-    # The list, then one reload (not one per device)
-    assert len(mock_api.state.requests) == before + 2
-    assert entry.state is ConfigEntryState.LOADED
+    assert len(mock_api.state.requests) == before + 1  # the list's
+    assert entry.runtime_data.coordinator is coordinator
     for unique_id in (f"{ROOM_CLIMATE}t1", f"{PRESSURE}ap", f"{WIND}ws"):
         assert hass.states.get(entity_id_for(hass, unique_id)).state != "unavailable"
 

@@ -1,25 +1,28 @@
 """Mobile Alerts integration."""
 
 import asyncio
+import dataclasses
 import logging
 from datetime import UTC, datetime
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import CONF_DEVICE_ID, Platform
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import ConfigEntryError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
-from .api import MobileAlertsApi
+from .api import ApiError, MobileAlertsApi
 from .const import CONFIG_ENTRY_VERSION, DOMAIN, LEGACY_ENTRY_VERSION, MANUAL_URL
 from .coordinator import (
     MobileAlertsConfigEntry,
     MobileAlertsCoordinator,
     RuntimeData,
+    async_take_pending_readings,
 )
 from .entries import device_subentries, is_hub
 from .migration import (
@@ -27,8 +30,10 @@ from .migration import (
     ISSUE_MIGRATION_FAILED,
     adopt_orphans,
     async_migrate_device_entries,
+    get_device,
     is_foreign_entry,
 )
+from .models import DeviceConfig
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -88,20 +93,34 @@ async def _async_setup_hub(hass: HomeAssistant, entry: MobileAlertsConfigEntry) 
     coordinator = MobileAlertsCoordinator(
         hass, MobileAlertsApi(async_get_clientsession(hass)), config_entry=entry
     )
-    for subentry in device_subentries(entry):
-        coordinator.add_device(subentry.data[CONF_DEVICE_ID])
-    # Raises ConfigEntryNotReady if the API fails: HA retries the setup
-    await coordinator.async_config_entry_first_refresh()
-    entry.runtime_data = RuntimeData(coordinator=coordinator)
+    devices = _configured_devices(entry)
+    for cfg in devices.values():
+        coordinator.add_device(cfg.device_id)
+    pending = async_take_pending_readings(hass, coordinator.device_ids)
+    if pending and pending.keys() == set(coordinator.device_ids):
+        # A new hub: the add dialog has just read all its devices
+        coordinator.async_set_updated_data(pending)
+    else:
+        # Raises ConfigEntryNotReady if the API fails: HA retries the setup
+        await coordinator.async_config_entry_first_refresh()
+    entry.runtime_data = RuntimeData(coordinator=coordinator, devices=devices)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    # Devices added, removed or changed: set up again
-    entry.async_on_unload(entry.add_update_listener(_async_reload_hub))
+    # Devices added, removed or changed
+    entry.async_on_unload(entry.add_update_listener(_async_hub_changed))
 
     domain_data = hass.data.setdefault(DOMAIN, {})
     if "services_registered" not in domain_data:
         domain_data["services_registered"] = True
         await _register_services(hass)
+
+
+def _configured_devices(entry: ConfigEntry) -> dict[str, DeviceConfig]:
+    """The hub's devices, by subentry id."""
+    return {
+        subentry.subentry_id: DeviceConfig.from_subentry(subentry.data, subentry.title)
+        for subentry in device_subentries(entry)
+    }
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -148,27 +167,100 @@ def _async_check_newer_entries(
     )
 
 
-async def _async_reload_hub(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload the hub after its devices changed: once for a burst of changes.
+async def _async_hub_changed(
+    hass: HomeAssistant, entry: MobileAlertsConfigEntry
+) -> None:
+    """Apply changes of the hub's devices, without a reload where possible.
 
-    Adding several devices at once (from the phone ID) changes the hub once
-    per device, and each change calls this. One reload is enough, and each
-    reload reads all devices from the API (rate limit).
+    A reload reads all devices from the API again (rate limit: 3 requests per
+    sensor and minute), and their entities are unavailable meanwhile. So:
+
+    - added: polled from now on; their entities are added with the readings
+      the add dialog fetched, else with one request for the new devices
+    - removed: no longer polled (Home Assistant removes their entities)
+    - renamed: the device is renamed
+    - another model or device ID: reload, the entities differ
+
+    Adding several devices at once changes the hub once per device; each
+    change calls this, and the first call sees all of them.
     """
-    pending: set[str] = hass.data.setdefault(DOMAIN, {}).setdefault(
-        "hub_reload_pending", set()
-    )
-    if entry.entry_id in pending:
+    # Home Assistant starts this right away, within the change (eager task).
+    # The changes of a burst are made without a pause: wait for the rest.
+    await asyncio.sleep(0)
+    if entry.state is not ConfigEntryState.LOADED:
         return
-    pending.add(entry.entry_id)
-    try:
-        # The burst's changes are made without a pause (no await): their
-        # calls return above. Changes after this get a reload of their own.
-        await asyncio.sleep(0)
-    finally:
-        pending.discard(entry.entry_id)
-    _LOGGER.debug("Reloading the hub, its devices changed")
-    await hass.config_entries.async_reload(entry.entry_id)
+    runtime = entry.runtime_data
+    before = runtime.devices
+    after = _configured_devices(entry)
+    if after == before:
+        return  # nothing about devices, or done by an earlier call
+    runtime.devices = after
+
+    added = {sid: cfg for sid, cfg in after.items() if sid not in before}
+    removed = [cfg for sid, cfg in before.items() if sid not in after]
+    kept = [(before[sid], cfg) for sid, cfg in after.items() if sid in before]
+    replaced = {cfg.device_id for cfg in removed} & {
+        cfg.device_id for cfg in added.values()
+    }
+    if (
+        replaced
+        or runtime.add_device_entities is None
+        or any(dataclasses.replace(old, name=new.name) != new for old, new in kept)
+    ):
+        _LOGGER.debug("Reloading the hub: the entities of a device change")
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+        return
+
+    for old, new in kept:
+        if old.name != new.name:
+            _rename_device(hass, entry, new)
+    for cfg in removed:
+        _LOGGER.debug("Device %s removed from the hub", cfg.device_id)
+        runtime.coordinator.remove_device(cfg.device_id)
+    if added:
+        await _async_add_devices(hass, entry, runtime, added)
+
+
+async def _async_add_devices(
+    hass: HomeAssistant,
+    entry: MobileAlertsConfigEntry,
+    runtime: RuntimeData,
+    added: dict[str, DeviceConfig],
+) -> None:
+    """Poll devices added to the hub and add their entities."""
+    coordinator = runtime.coordinator
+    device_ids = [cfg.device_id for cfg in added.values()]
+    for device_id in device_ids:
+        coordinator.add_device(device_id)
+    readings = async_take_pending_readings(hass, device_ids)
+    if missing := [device_id for device_id in device_ids if device_id not in readings]:
+        try:
+            await coordinator.async_fetch_devices(missing)
+        except ApiError as err:
+            _LOGGER.warning(
+                "Could not read the new devices %s now (%s); their entities are "
+                "unavailable until the next update",
+                ", ".join(missing),
+                err,
+            )
+    coordinator.add_readings(readings)
+
+    # The hub may have been reloaded, or a device removed, meanwhile
+    if entry.state is not ConfigEntryState.LOADED or entry.runtime_data is not runtime:
+        return
+    assert runtime.add_device_entities is not None
+    for subentry_id, cfg in added.items():
+        if (subentry := entry.subentries.get(subentry_id)) is not None:
+            _LOGGER.debug("Device %s added to the hub", cfg.device_id)
+            runtime.add_device_entities(subentry)
+
+
+@callback
+def _rename_device(hass: HomeAssistant, entry: ConfigEntry, cfg: DeviceConfig) -> None:
+    """Give a device its new name; entity names follow."""
+    dev_reg = dr.async_get(hass)
+    if (device := get_device(dev_reg, cfg.device_id, entry.entry_id)) is not None:
+        dev_reg.async_update_device(device.id, name=cfg.name)
 
 
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:

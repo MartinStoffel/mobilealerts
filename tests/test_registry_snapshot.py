@@ -93,6 +93,9 @@ async def test_snapshot_contains_only_mobile_alerts(
         "sensor/1200099803A1_battery",
         "sensor/1200099803A1_last_seen",
     }
+    device = snapshot["devices"]["mobile_alerts:090005AC99E1"]
+    assert device["config_entries"] == [loaded[0].entry_id]
+    assert device["config_entries_subentries"] == {loaded[0].entry_id: [None]}
     temperature = snapshot["entities"]["sensor/090005AC99E1t1"]
     assert temperature["entity_id"] == "sensor.attic_temperature_t1"
     assert temperature["unit_of_measurement"] == "°C"
@@ -150,3 +153,30 @@ async def test_compare_reports_each_change(
         registry_snapshot.main(["--compare", str(before_file), str(before_file)]) == 0
     )
     assert capsys.readouterr().out.endswith("No differences.\n")
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        # HA before 2026.8: several config entries per device
+        {"config_entries": ["E1"], "config_entries_subentries": {"E1": [None]}},
+        # HA 2026.8+: exactly one config entry per device
+        {"config_entry_id": "E1", "config_subentry_id": None},
+    ],
+)
+def test_device_config_entries_same_shape_on_all_versions(tmp_path, stored):
+    """Snapshots compare equal across HA's two device storage formats."""
+    storage = tmp_path / ".storage"
+    storage.mkdir()
+    entries = {"data": {"entries": [{"entry_id": "E1", "domain": DOMAIN}]}}
+    device = {"id": "D1", "identifiers": [[DOMAIN, "090005AC99E1"]], **stored}
+    (storage / "core.config_entries").write_text(json.dumps(entries))
+    (storage / "core.device_registry").write_text(
+        json.dumps({"data": {"devices": [device]}})
+    )
+
+    snapshot = registry_snapshot.take_snapshot(tmp_path)
+
+    stored_device = snapshot["devices"]["mobile_alerts:090005AC99E1"]
+    assert stored_device["config_entries"] == ["E1"]
+    assert stored_device["config_entries_subentries"] == {"E1": [None]}

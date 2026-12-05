@@ -65,9 +65,6 @@ DEVICE_FIELDS = (
     "area_id",
     "disabled_by",
     "labels",
-    "config_entries",
-    "config_entries_subentries",
-    "primary_config_entry",
     "manufacturer",
     "model",
     "serial_number",
@@ -101,6 +98,27 @@ def _entity_key(entity: dict[str, Any]) -> str:
     return f"{entity['entity_id'].split('.', 1)[0]}/{entity['unique_id']}"
 
 
+def _device_config_entries(device: dict[str, Any]) -> dict[str, list]:
+    """Config entry fields in one shape for every HA version.
+
+    Before HA 2026.8 a device lists several config entries; since then it
+    stores exactly one (config_entry_id / config_subentry_id).
+    """
+    if "config_entry_id" in device:
+        entry_id = device["config_entry_id"]
+        return {
+            "config_entries": [entry_id],
+            "config_entries_subentries": {entry_id: [device.get("config_subentry_id")]},
+        }
+    subentries = device.get("config_entries_subentries") or {}
+    return {
+        "config_entries": sorted(device.get("config_entries") or []),
+        "config_entries_subentries": {
+            entry_id: sorted(ids, key=str) for entry_id, ids in subentries.items()
+        },
+    }
+
+
 def _device_key(device: dict[str, Any]) -> str:
     identifiers = sorted(f"{domain}:{value}" for domain, value in device["identifiers"])
     return ",".join(identifiers) or f"id:{device['id']}"
@@ -129,12 +147,12 @@ def take_snapshot(config_dir: Path) -> dict[str, Any]:
         config_entries[entry["entry_id"]] = item
 
     device_store = _load_store(storage, "core.device_registry")
-    devices = {
-        _device_key(device): _pick(device, DEVICE_FIELDS)
-        for device in device_store.get("devices", [])
-        if any(domain == DOMAIN for domain, _ in device.get("identifiers", []))
-        or entry_ids.intersection(device.get("config_entries", []))
-    }
+    devices = {}
+    for device in device_store.get("devices", []):
+        device_entries = _device_config_entries(device)
+        ours = any(domain == DOMAIN for domain, _ in device.get("identifiers", []))
+        if ours or entry_ids.intersection(device_entries["config_entries"]):
+            devices[_device_key(device)] = _pick(device, DEVICE_FIELDS) | device_entries
 
     entity_store = _load_store(storage, "core.entity_registry")
     entities = {}

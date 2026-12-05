@@ -27,7 +27,7 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mobile_alerts.const import DOMAIN
-from tests.registry_helpers import get_device
+from tests.registry_helpers import all_devices, device_config_entries, get_device
 
 CELSIUS = "°C"
 PERCENT = "%"
@@ -174,7 +174,6 @@ async def _setup_integration(hass: HomeAssistant) -> None:
 def _registry_view(hass: HomeAssistant) -> tuple[dict, dict]:
     """Return every user-relevant registry field of our entities and devices."""
     ent_reg = er.async_get(hass)
-    dev_reg = dr.async_get(hass)
     entities = {
         entry.unique_id: {
             "id": entry.id,
@@ -203,9 +202,9 @@ def _registry_view(hass: HomeAssistant) -> tuple[dict, dict]:
             "area_id": device.area_id,
             "disabled_by": device.disabled_by,
             "labels": set(device.labels),
-            "config_entries": set(device.config_entries),
+            "config_entries": device_config_entries(device),
         }
-        for device in dev_reg.devices.values()
+        for device in all_devices(hass)
         if any(domain == DOMAIN for domain, _ in device.identifiers)
     }
     return entities, devices
@@ -237,7 +236,7 @@ async def test_fresh_setup_creates_contract_entities(hass: HomeAssistant, entrie
         assert device is not None, device_id
         assert device.identifiers == {(DOMAIN, device_id)}
         assert device.name == spec["title"]
-        assert set(device.config_entries) == {config_entry.entry_id}
+        assert device_config_entries(device) == {config_entry.entry_id}
         for unique_id in spec["entities"]:
             entity = ent_reg.async_get(actual[unique_id][0])
             assert entity.config_entry_id == config_entry.entry_id, unique_id

@@ -220,6 +220,8 @@ async def test_spaces_in_phone_id(hass: HomeAssistant, mock_api):
     ("phone_id", "web", "mode", "error"),
     [
         ("12345678901a", "ok", "ok", "invalid_phone_id"),
+        ("12345678901", "ok", "ok", "invalid_phone_id"),
+        ("1234567890123", "ok", "ok", "invalid_phone_id"),
         ("", "ok", "ok", "invalid_phone_id"),
         ("999999999999", "ok", "ok", "phone_unknown"),
         (VIEWER_PHONE_ID, "blocked", "ok", "web_viewer_error"),

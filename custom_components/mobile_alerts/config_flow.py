@@ -74,6 +74,8 @@ DEVICE_SCHEMA = vol.Schema(
     }
 )
 PHONE_SCHEMA = vol.Schema({vol.Required(CONF_PHONE_ID): cv.string})
+# The phone ID: 12 digits (the web viewer's form, the API documentation)
+PHONE_ID_PATTERN = re.compile(r"[0-9]{12}")
 
 # The menu in front of both flows
 ADD_MENU = ["device", "phone"]
@@ -251,7 +253,7 @@ class _DeviceSteps:
         errors: dict[str, str] = {}
         if user_input is not None:
             phone_id = "".join(user_input.get(CONF_PHONE_ID, "").split())
-            if not re.fullmatch(r"[0-9]+", phone_id):
+            if not PHONE_ID_PATTERN.fullmatch(phone_id):
                 errors["base"] = "invalid_phone_id"
             else:
                 await self._async_read_phone(phone_id, errors)

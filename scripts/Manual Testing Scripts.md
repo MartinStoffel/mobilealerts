@@ -466,7 +466,7 @@ curl -s -X POST localhost:8888/control -d '{"clear_requests": true}'; echo
 6. **Add several:** clear the log. Hub → **Add device** → **Choose from my phone ID** → `123456789012`. → Only the remaining 6 devices are listed. Check only **Dach Wind** and **Haustür** → Submit → *2 devices added: Dach Wind, Haustür*. Both appear under the hub with values. The log has one `api` line for the list and **one** for the hub's reload, with all 6 hub devices (not one reload per device).
 7. **Add one:** Add device → phone ID → check only **Garten Regen** → the usual *Created* dialog; the device is called **Garten Regen**.
 8. **Errors** (Add device → Choose from my phone ID):
-   - `12345678901a` → *The phone ID consists of digits only.*
+   - `12345678901a`, `12345678901` (11 digits) and `1234567890123` (13 digits) → *The phone ID consists of 12 digits.*
    - `999999999999` → *No devices found for this phone ID …*
    - `curl -X POST localhost:8888/control -d '{"web": "blocked"}'`, phone ID `123456789012` → *Couldn't read the device list from the Mobile Alerts website … **Enter a device ID** instead.* The HA log has `Could not read the device list from the Mobile Alerts website: HTTP 403: the website refused the request`. The same with `{"web": "down"}` (`HTTP 503`) and `{"web": "changed"}` (`unexpected page`).
    - Still with `{"web": "changed"}`: close the dialog, Add device → **Enter a device ID** → `030005AC99E8` → works (model question). Then `{"web": "ok"}`.

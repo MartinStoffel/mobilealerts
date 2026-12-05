@@ -24,7 +24,8 @@ the gateway reboots, as MMMMobileAlerts' tools do.
 
 python-mobilealerts and ha_mobilealerts keep the gateway's original proxy
 setting in the unused bytes after the data server's name, marked 0x19 0x74.
-:attr:`GatewayConfig.saved_proxy` reads it; writing keeps those bytes.
+:attr:`GatewayConfig.saved_proxy` reads it; writing keeps those bytes unless
+told to save another setting there or to clear it.
 
 Protocol from MMMMobileAlerts' notes (sarnau); the saved-setting format from
 python-mobilealerts (MIT, Copyright (c) 2021 PlusPlus-ua).
@@ -36,6 +37,8 @@ can use it on its own.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import enum
 import logging
 import struct
 import time
@@ -85,6 +88,14 @@ _RESEND_SECONDS = 1.0
 _SETTLE_SECONDS = 1.0
 
 
+class _Unchanged(enum.Enum):
+    UNCHANGED = enum.auto()
+
+
+# set_proxy_packet(saved=UNCHANGED): keep the bytes of a saved setting as they are
+UNCHANGED: Final = _Unchanged.UNCHANGED
+
+
 class GatewayError(Exception):
     """The gateway didn't answer, or didn't take the new setting."""
 
@@ -119,6 +130,8 @@ class GatewayConfig:
     # Original setting kept by python-mobilealerts / ha_mobilealerts
     saved_proxy: ProxySetting | None
     raw: bytes = field(repr=False)
+    # The address the answer came from (None: built from bytes alone)
+    source_ip: str | None = field(default=None, compare=False)
 
     @classmethod
     def from_bytes(cls, packet: bytes) -> GatewayConfig:
@@ -154,26 +167,36 @@ class GatewayConfig:
 
     @property
     def ip_address(self) -> IPv4Address:
-        """The gateway's current address."""
+        """The gateway's current address, by its settings."""
         return self.dhcp_ip if self.use_dhcp else self.fixed_ip
+
+    @property
+    def address(self) -> str:
+        """Where to reach the gateway: where its answer came from, if known."""
+        return self.source_ip or str(self.ip_address)
 
     @property
     def serial(self) -> str:
         """The serial number, as in the gateway's upload header: 80 + ID end."""
         return "80" + self.gateway_id[6:]
 
-    def set_proxy_packet(self, proxy: ProxySetting) -> bytes:
+    def set_proxy_packet(
+        self,
+        proxy: ProxySetting,
+        *,
+        saved: ProxySetting | None | _Unchanged = UNCHANGED,
+    ) -> bytes:
         """Build the "Set config" packet that changes only the proxy setting.
+
+        saved: an original setting to keep in the gateway the way
+        python-mobilealerts does, None to clear a kept one, UNCHANGED to
+        leave those bytes as they are.
 
         Raises:
             ValueError: host empty, longer than 64 bytes or not ASCII; port
-                out of range
+                out of range; saved setting too long for the free bytes
         """
-        host = proxy.host.encode("ascii")
-        if not 0 < len(host) <= _PROXY_HOST_MAX:
-            raise ValueError(f"proxy host must have 1-{_PROXY_HOST_MAX} characters")
-        if not 0 < proxy.port < 0x10000:
-            raise ValueError(f"proxy port {proxy.port} out of range")
+        host = _check_proxy(proxy)
         packet = bytearray(SET_CONFIG_SIZE)
         packet[0:10] = struct.pack(
             ">H6sH", CMD_SET_CONFIG, bytes.fromhex(self.gateway_id), SET_CONFIG_SIZE
@@ -186,7 +209,51 @@ class GatewayConfig:
         packet[_PROXY_PORT.start - shift : _PROXY_PORT.stop - shift] = (
             proxy.port.to_bytes(2, "big")
         )
+        if saved is not UNCHANGED:
+            _write_saved_proxy(packet, saved)
         return bytes(packet)
+
+
+def _check_proxy(proxy: ProxySetting) -> bytes:
+    """The proxy host as bytes, after checking the setting fits the gateway."""
+    host = proxy.host.encode("ascii")
+    if not 0 < len(host) <= _PROXY_HOST_MAX:
+        raise ValueError(f"proxy host must have 1-{_PROXY_HOST_MAX} characters")
+    if not 0 < proxy.port < 0x10000:
+        raise ValueError(f"proxy port {proxy.port} out of range")
+    return host
+
+
+def _write_saved_proxy(packet: bytearray, saved: ProxySetting | None) -> None:
+    """Write (or clear) the saved original setting into a "Set config" packet.
+
+    As python-mobilealerts does: behind the data server name's terminating
+    zero, the mark and the data (enabled, port, host); what doesn't fit
+    continues behind the proxy host's zero, after the mark again. The host
+    ends with a zero here, so readers never cut its last character.
+    """
+    data = b""
+    if saved is not None:
+        data = (
+            bytes([saved.enabled])
+            + saved.port.to_bytes(2, "big")
+            + _check_proxy(saved)
+            + b"\0"
+        )
+    for field_slice in (_SERVER, _PROXY_HOST):
+        start = field_slice.start - _SET_CONFIG_SHIFT
+        stop = field_slice.stop - _SET_CONFIG_SHIFT
+        end = packet.find(0, start, stop)
+        if end < 0:
+            continue  # the string fills the field: no room
+        tail = bytearray(stop - end - 1)
+        if data and len(tail) > len(_SAVED_MARK):
+            part = data[: len(tail) - len(_SAVED_MARK)]
+            tail[: len(_SAVED_MARK) + len(part)] = _SAVED_MARK + part
+            data = data[len(part) :]
+        packet[end + 1 : stop] = tail
+    if data:
+        raise ValueError("original proxy setting too long to keep in the gateway")
 
 
 def _word(data: bytes, offset: int) -> int:
@@ -226,13 +293,13 @@ def _command(command: int, gateway_id: str | None = None) -> bytes:
 
 
 class _Replies(asyncio.DatagramProtocol):
-    """Collects the datagrams an endpoint receives."""
+    """Collects the datagrams an endpoint receives, with their sender."""
 
     def __init__(self) -> None:
-        self.queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self.queue: asyncio.Queue[tuple[bytes, str]] = asyncio.Queue()
 
     def datagram_received(self, data: bytes, addr: tuple[str | int, ...]) -> None:
-        self.queue.put_nowait(data)
+        self.queue.put_nowait((data, str(addr[0])))
 
     def error_received(self, exc: Exception) -> None:
         _LOGGER.debug("UDP error: %s", exc)
@@ -278,7 +345,7 @@ async def _exchange(
                 next_send = now + _RESEND_SECONDS
             try:
                 async with asyncio.timeout(min(deadline, next_send) - now):
-                    data = await replies.queue.get()
+                    data, sender = await replies.queue.get()
             except TimeoutError:
                 continue
             try:
@@ -286,6 +353,7 @@ async def _exchange(
             except GatewayError as err:
                 _LOGGER.debug("Ignoring a datagram: %s", err)
                 continue
+            config = dataclasses.replace(config, source_ip=sender)
             configs[config.gateway_id] = config
             if done(config):
                 break
@@ -347,11 +415,12 @@ async def async_set_proxy(
     bind_host: str = "0.0.0.0",
     reboot: bool = True,
     timeout: float = 30.0,
+    saved: ProxySetting | None | _Unchanged = UNCHANGED,
 ) -> GatewayConfig:
     """Change the gateway's proxy setting, reboot it, and check the result.
 
     config is the gateway's current config; all its other settings are
-    written back unchanged.
+    written back unchanged. saved: see GatewayConfig.set_proxy_packet.
 
     Returns:
         The gateway's config after the change
@@ -361,7 +430,7 @@ async def async_set_proxy(
             timeout seconds
         ValueError: invalid proxy setting
     """
-    packet = config.set_proxy_packet(proxy)
+    packet = config.set_proxy_packet(proxy, saved=saved)
     async with _endpoint(bind_host) as (transport, _):
         transport.sendto(packet, (target, port))
         if reboot:
@@ -380,7 +449,7 @@ async def async_set_proxy(
             )
         except GatewayError:
             break
-        if new.proxy == proxy:
+        if new.proxy == proxy and (saved is UNCHANGED or new.saved_proxy == saved):
             return new
         await asyncio.sleep(min(_RESEND_SECONDS, remaining))
     raise GatewayError(

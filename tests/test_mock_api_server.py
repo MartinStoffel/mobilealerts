@@ -164,8 +164,14 @@ async def test_reset(client):
     """Reset restores all defaults."""
     await client.post(
         "/control",
-        json={"mode": "http429", "drop": THERMOMETER, "low_battery": THERMO_HYGRO},
+        json={
+            "mode": "http429",
+            "drop": THERMOMETER,
+            "low_battery": THERMO_HYGRO,
+            "gateway": "http500",
+        },
     )
+    await client.put("/gateway/put", data=b"x")
 
     response = await client.post("/control", json={"reset": True})
 
@@ -176,6 +182,8 @@ async def test_reset(client):
         "stale": [],
         "poll_count": 0,
         "web": "ok",
+        "gateway": "ok",
+        "logged_gateway_uploads": 0,
         "logged_requests": 0,
         "logged_web_requests": 0,
     }
@@ -269,3 +277,37 @@ async def test_unknown_web_mode(client):
 
     assert response.status == 400
     assert (await response.json())["web"] == "ok"
+
+
+async def test_gateway_upload(client):
+    """An upload is logged and confirmed in the cloud's format (not ours)."""
+    response = await client.put(
+        "/gateway/put",
+        data=bytes(64),
+        headers={
+            "HTTP_IDENTIFY": "80123456:0A1B2C123456:C0",
+            "Content-Type": "application/octet-stream",
+        },
+    )
+
+    assert response.status == 200
+    body = await response.read()
+    assert len(body) == 24
+    assert int.from_bytes(body[:4], "big") == 420
+    log = (await (await client.get("/requests")).json())["gateway_uploads"]
+    assert [(u["identify"], u["bytes"], u["mode"]) for u in log] == [
+        ("80123456:0A1B2C123456:C0", 64, "ok")
+    ]
+    assert log[0]["content_type"] == "application/octet-stream"
+
+
+async def test_gateway_upload_fails(client):
+    """Control "gateway": "http500" refuses uploads; unknown modes are errors."""
+    response = await client.post("/control", json={"gateway": "http500"})
+    assert (await response.json())["gateway"] == "http500"
+
+    assert (await client.put("/gateway/put", data=b"")).status == 500
+
+    response = await client.post("/control", json={"gateway": "broken"})
+    assert response.status == 400
+    assert (await response.json())["gateway"] == "http500"

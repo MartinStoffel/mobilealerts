@@ -141,6 +141,70 @@
         "reconfigure_successful": "The device was changed.",
         "devices_added": "{count} devices added: {devices}"
       }
+    },
+    "gateway": {
+      "initiate_flow": {
+        "user": "Add gateway"
+      },
+      "entry_type": "Gateway",
+      "step": {
+        "user": {
+          "title": "Add a Mobile Alerts gateway",
+          "description": "The gateway then sends its sensor data to Home Assistant directly, within seconds of a change. Home Assistant becomes its HTTP proxy and can pass the data on to the Mobile Alerts cloud. Removing the gateway here gives it back its original setting.\n\nHow do you want to find the gateway?",
+          "menu_options": {
+            "discover": "Search the network",
+            "manual": "Enter its IP address"
+          }
+        },
+        "discover": {
+          "title": "Choose the gateway",
+          "description": "Gateways already added are not listed.",
+          "data": {
+            "gateway": "Gateway"
+          }
+        },
+        "manual": {
+          "title": "Gateway address",
+          "description": "Enter the gateway's IP address. Your router's list of devices shows it.",
+          "data": {
+            "host": "IP address"
+          }
+        },
+        "settings": {
+          "title": "Gateway settings",
+          "description": "Gateway: {gateway}\nIts proxy setting now: {proxy}\nGiven back when you remove the gateway: {original}\n\nThe gateway sends its data to Home Assistant at this address and port. If Home Assistant runs in Docker without host networking, enter the host's address and forward the port to the container with the same number.\n\nThe gateway restarts once.",
+          "data": {
+            "proxy_host": "Home Assistant's address",
+            "proxy_port": "Port",
+            "forward": "Pass the data on to the Mobile Alerts cloud"
+          },
+          "data_description": {
+            "forward": "Keeps the Mobile Alerts app and its alarms working. If turned off, only Home Assistant gets the data."
+          }
+        },
+        "confirm_no_forward": {
+          "title": "Stop passing the data on to the cloud?",
+          "description": "Without forwarding, the Mobile Alerts cloud gets no more data from this gateway: the app shows no new values and sends no alarms, and reading the cloud gets no new values either.\n\nSubmit to continue, or close this dialog."
+        }
+      },
+      "progress": {
+        "configure": "Setting up the gateway: it restarts and then sends its first message to Home Assistant. This takes up to 2 minutes."
+      },
+      "error": {
+        "none_found": "No gateway answered the search. Enter its IP address.",
+        "no_answer": "No gateway answered at this address. The gateway must be in the same network as Home Assistant (UDP port 8003).",
+        "invalid_proxy_host": "Enter an IP address or a host name (up to 64 characters).",
+        "port_in_use": "This port is in use on Home Assistant's host. Choose another one.",
+        "not_taken": "The gateway didn't take the setting. Its original setting was written back. Try again.",
+        "no_upload": "The gateway took the setting but sent nothing to Home Assistant. Check the address, the port and the firewall (Docker: host networking or port forwarding). Its original setting was written back.",
+        "put_back_failed": "Setting up the gateway failed, and writing its original setting back failed too (details in the log). Until it has a working setting again, its data reaches neither Home Assistant nor the cloud. Try again.",
+        "hub_not_loaded": "Mobile Alerts isn't running (disabled or failed to start).",
+        "unknown_error": "An unexpected error occurred (details in the log)."
+      },
+      "abort": {
+        "hub_not_loaded": "Mobile Alerts isn't running (disabled or failed to start). Gateways can be added while it runs.",
+        "already_configured": "This gateway is already added."
+      }
     }
   },
   "entity": {

@@ -110,3 +110,52 @@ def test_repair_notices(path: Path):
     for key in (ISSUE_FOREIGN_ENTRY, ISSUE_NEWER_ENTRIES):
         assert issues[key]["title"]
         assert issues[key]["description"]
+
+
+GATEWAY_FLOW = (PACKAGE / "gateway_flow.py").read_text(encoding="utf-8")
+GATEWAY_ERRORS = set(
+    re.findall(r'(?:errors\[[^\]]+\]|self\._error) = "(\w+)"', GATEWAY_FLOW)
+)
+GATEWAY_ABORTS = set(re.findall(r'async_abort\(reason="(\w+)"\)', GATEWAY_FLOW))
+
+
+def test_gateway_reasons_found():
+    """The regexes still find the reasons in gateway_flow.py."""
+    assert {"no_answer", "no_upload", "port_in_use", "put_back_failed"} <= (
+        GATEWAY_ERRORS
+    )
+    assert {"already_configured", "hub_not_loaded"} <= GATEWAY_ABORTS
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        PACKAGE / "strings.json",
+        PACKAGE / "translations" / "en.json",
+        PACKAGE / "translations" / "de.json",
+    ],
+    ids=lambda path: path.name,
+)
+def test_add_gateway_messages(path: Path):
+    """Add gateway (3.1; other languages fall back to English)."""
+    texts = _load(path)["config_subentries"]["gateway"]
+    assert texts["initiate_flow"]["user"]
+    assert texts["entry_type"]
+    assert set(texts["step"]) == {
+        "user",
+        "discover",
+        "manual",
+        "settings",
+        "confirm_no_forward",
+    }
+    assert set(texts["step"]["user"]["menu_options"]) == {"discover", "manual"}
+    assert set(texts["step"]["settings"]["data"]) == {
+        "proxy_host",
+        "proxy_port",
+        "forward",
+    }
+    assert set(texts["progress"]) == {"configure"}
+    assert GATEWAY_ERRORS - set(texts["error"]) == set()
+    assert GATEWAY_ABORTS - set(texts["abort"]) == set()
+    placeholders = set(re.findall(r"{(\w+)}", texts["step"]["settings"]["description"]))
+    assert placeholders == {"gateway", "proxy", "original"}

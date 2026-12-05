@@ -59,6 +59,8 @@ async def lan(socket_enabled: None) -> AsyncIterator[MockGateways]:
             proxy_host="192.168.1.10",
             saved=saved_proxy(False, "192.168.1.1", 8080),
         ),
+        # The proxies set here don't exist (test_gateway_proxy.py has uploads)
+        boot_message=False,
     )
     await _start(mock)
     yield mock
@@ -336,6 +338,139 @@ async def test_restore_gives_original_bytes(lan: MockGateways) -> None:
     restored = await async_set_proxy(changed, ORIGINAL, target=LOCAL, **_where(lan))
 
     assert restored.raw == original.raw
+
+
+# --- Keeping the original setting in the gateway (python-mobilealerts) --
+
+
+def _with_set(config: GatewayConfig, packet: bytes) -> GatewayConfig:
+    """The config a gateway answers after taking a "Set config"."""
+    raw = bytearray(config.raw)
+    raw[15:186] = packet[10:181]
+    return GatewayConfig.from_bytes(bytes(raw))
+
+
+def test_save_original() -> None:
+    """The original is written the way python-mobilealerts reads it."""
+    config = GatewayConfig.from_bytes(build_config(GW1))
+
+    packet = config.set_proxy_packet(HOME_ASSISTANT, saved=ORIGINAL)
+
+    after = _with_set(config, packet)
+    assert after.proxy == HOME_ASSISTANT
+    assert after.saved_proxy == ORIGINAL
+    assert after.server == "www.data199.com"
+    # Behind the server name: zero, mark, enabled, port, host, zero
+    assert after.raw[49:84] == (
+        b"www.data199.com\0\x19\x74\x00\x1f\x90192.168.1.1\0"
+    ).ljust(35, b"\0")
+
+
+def test_save_original_continues_in_proxy_field() -> None:
+    """A host too long for the server field continues behind the proxy host."""
+    config = GatewayConfig.from_bytes(build_config(GW1, server="s" * 40))
+    original = ProxySetting(enabled=True, host="proxy-" + "x" * 30, port=3128)
+
+    after = _with_set(config, config.set_proxy_packet(HOME_ASSISTANT, saved=original))
+
+    assert after.saved_proxy == original
+    assert after.server == "s" * 40
+    assert after.proxy == HOME_ASSISTANT
+    # The proxy host field holds the rest, after its own zero and the mark
+    host_end = 115 + len(HOME_ASSISTANT.host)
+    assert after.raw[host_end : host_end + 3] == b"\0\x19\x74"
+
+
+def _read_like_python_mobilealerts(config: bytes) -> ProxySetting | None:
+    """The original setting as python-mobilealerts reads it (its algorithm).
+
+    The data behind each field's zero and mark, joined; the host ends at the
+    first zero in it, and without one the reader drops its last character.
+    """
+    data = bytearray()
+    for start, stop in ((49, 114), (115, 180)):
+        end = config.find(0, start, stop)
+        if config[end + 1 : end + 3] == b"\x19\x74":
+            data += config[end + 3 : stop]
+    if len(data) <= 3:
+        return None
+    return ProxySetting(
+        enabled=data[0] != 0,
+        host=data[3 : data.find(0, 3)].decode(),
+        port=int.from_bytes(data[1:3], "big"),
+    )
+
+
+@pytest.mark.parametrize("server_length", range(40, 64))
+def test_saved_original_readable_by_python_mobilealerts(server_length: int) -> None:
+    """Also when the data just fills the room behind the server name.
+
+    With a server name of 51 characters the 11 bytes of "off, 10.0.0.1:3128"
+    fill it exactly; the terminating zero then goes behind the proxy host.
+    """
+    config = GatewayConfig.from_bytes(build_config(GW1, server="s" * server_length))
+    original = ProxySetting(enabled=False, host="10.0.0.1", port=3128)
+
+    after = _with_set(config, config.set_proxy_packet(HOME_ASSISTANT, saved=original))
+
+    assert _read_like_python_mobilealerts(after.raw) == original
+    assert after.saved_proxy == original
+
+
+def test_save_original_too_long() -> None:
+    """No room for the original: ValueError, nothing is sent."""
+    config = GatewayConfig.from_bytes(build_config(GW1, server="s" * 64))
+    original = ProxySetting(enabled=True, host="h" * 64, port=3128)
+
+    with pytest.raises(ValueError, match="too long"):
+        config.set_proxy_packet(HOME_ASSISTANT, saved=original)
+
+
+def test_clear_saved_original() -> None:
+    """saved=None removes a kept original; the server name stays."""
+    config = GatewayConfig.from_bytes(
+        build_config(GW2, saved=saved_proxy(True, "10.0.0.1", 3128))
+    )
+    assert config.saved_proxy is not None
+
+    after = _with_set(config, config.set_proxy_packet(ORIGINAL, saved=None))
+
+    assert after.saved_proxy is None
+    assert after.proxy == ORIGINAL
+    assert after.raw[49:114] == b"www.data199.com".ljust(65, b"\0")
+
+
+def test_unchanged_keeps_saved_bytes() -> None:
+    """By default the bytes after the server name are copied as they are."""
+    config = GatewayConfig.from_bytes(
+        build_config(GW2, saved=saved_proxy(True, "10.0.0.1", 3128))
+    )
+
+    after = _with_set(config, config.set_proxy_packet(HOME_ASSISTANT))
+
+    assert after.raw[49:114] == config.raw[49:114]
+
+
+async def test_set_proxy_saves_original(lan: MockGateways) -> None:
+    """async_set_proxy(saved=...) writes it and waits until it shows."""
+    before = await async_get_config(GW1, target=LOCAL, **_where(lan))
+
+    after = await async_set_proxy(
+        before, HOME_ASSISTANT, target=LOCAL, saved=ORIGINAL, **_where(lan)
+    )
+
+    assert after.saved_proxy == ORIGINAL
+    # "www.data199.com" ends at 63, its zero is byte 64
+    assert lan.gateway(GW1).config[64:67] == b"\0\x19\x74"
+
+
+async def test_answer_address(lan: MockGateways) -> None:
+    """Configs read over the network know where the answer came from."""
+    config = await async_get_config(GW1, target=LOCAL, **_where(lan))
+
+    assert config.source_ip == LOCAL
+    assert config.address == LOCAL
+    assert GatewayConfig.from_bytes(config.raw).address == "192.168.1.50"
 
 
 async def test_set_proxy_without_reboot(lan: MockGateways) -> None:

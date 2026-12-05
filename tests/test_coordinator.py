@@ -16,12 +16,13 @@ from homeassistant.util import dt as dt_util
 from custom_components.mobile_alerts.api import ApiError, MobileAlertsApi
 from custom_components.mobile_alerts.const import DOMAIN
 from custom_components.mobile_alerts.coordinator import (
+    GATEWAY_FRESH,
     PENDING_READINGS,
     MobileAlertsCoordinator,
     async_keep_pending_readings,
     async_take_pending_readings,
 )
-from custom_components.mobile_alerts.models import Reading
+from custom_components.mobile_alerts.models import SOURCE_GATEWAY, Reading
 
 THERMO_HYGRO = "090005AC99E2"
 THERMOMETER = "090005AC99E1"
@@ -367,3 +368,225 @@ async def test_poll_failure_keeps_last_reading(
     mock_api.state.mode = "ok"
     await coordinator.async_refresh()
     assert coordinator.last_update_success
+
+
+# ---------------------------------------------------------------------------
+# Readings from a gateway (3.1)
+# ---------------------------------------------------------------------------
+
+T0 = dt_util.utcnow().replace(microsecond=0)
+
+
+def _cloud(device_id: str, seconds: int, **values) -> Reading:
+    """A cloud reading received seconds after T0."""
+    last_seen = T0 + timedelta(seconds=seconds)
+    measurement = {"idx": 7, "ts": int(last_seen.timestamp()), "lb": False, **values}
+    return Reading(
+        device_id=device_id,
+        measurement=measurement,
+        last_seen=last_seen,
+        attributes={"deviceid": device_id, "measurement": measurement},
+    )
+
+
+def _local(device_id: str, seconds: int, **values) -> Reading:
+    """A gateway reading received seconds after T0."""
+    last_seen = T0 + timedelta(seconds=seconds)
+    measurement = {"ts": int(last_seen.timestamp()), **values}
+    return Reading(
+        device_id=device_id,
+        measurement=measurement,
+        last_seen=last_seen,
+        source=SOURCE_GATEWAY,
+        attributes={"deviceid": device_id, "measurement": measurement},
+    )
+
+
+@pytest.fixture
+async def gateway_coordinator(hass: HomeAssistant):
+    """Make a coordinator with THERMO_HYGRO polled and listener calls counted.
+
+    A listener schedules polls: the coordinators are shut down afterwards.
+    """
+    made: list[MobileAlertsCoordinator] = []
+
+    def make(*readings: Reading):
+        coordinator = _offline_coordinator(hass)
+        coordinator.add_device(THERMO_HYGRO)
+        coordinator.add_readings({r.device_id: r for r in readings})
+        calls = []
+        coordinator.async_add_listener(lambda: calls.append(1))
+        made.append(coordinator)
+        return coordinator, calls
+
+    yield make
+    for coordinator in made:
+        await coordinator.async_shutdown()
+
+
+async def test_newer_gateway_reading_wins(gateway_coordinator):
+    """A newer gateway reading replaces the cloud's; entities hear of it."""
+    coordinator, calls = gateway_coordinator(_cloud(THERMO_HYGRO, 0, t1=20.0))
+
+    coordinator.add_gateway_readings([_local(THERMO_HYGRO, 60, t1=21.0)])
+
+    reading = coordinator.get_reading(THERMO_HYGRO)
+    assert reading.measurement["t1"] == 21.0
+    assert reading.source == SOURCE_GATEWAY
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("seconds", [0, -60])
+async def test_older_gateway_reading_ignored(gateway_coordinator, seconds: int):
+    """Same time (sent again, or the cloud had it) or older: ignored."""
+    coordinator, calls = gateway_coordinator(_cloud(THERMO_HYGRO, 0, t1=20.0))
+
+    coordinator.add_gateway_readings([_local(THERMO_HYGRO, seconds, t1=99.0)])
+
+    assert coordinator.get_reading(THERMO_HYGRO).measurement["t1"] == 20.0
+    assert calls == []
+
+
+async def test_gateway_reading_without_previous(gateway_coordinator):
+    """A device without a reading yet takes the gateway's."""
+    coordinator, calls = gateway_coordinator()
+
+    coordinator.add_gateway_readings([_local(THERMO_HYGRO, 0, t1=21.0)])
+
+    assert coordinator.get_reading(THERMO_HYGRO).measurement["t1"] == 21.0
+    assert calls == [1]
+
+
+async def test_gateway_readings_in_order(gateway_coordinator):
+    """Several messages of a device in one upload: the newest stays."""
+    coordinator, calls = gateway_coordinator()
+
+    coordinator.add_gateway_readings(
+        [
+            _local(THERMO_HYGRO, 0, t1=20.0),
+            _local(THERMO_HYGRO, 120, t1=22.0),
+            _local(THERMO_HYGRO, 60, t1=21.0),
+        ]
+    )
+
+    assert coordinator.get_reading(THERMO_HYGRO).measurement["t1"] == 22.0
+    assert calls == [1]
+
+
+async def test_gateway_reading_keeps_values_it_lacks(gateway_coordinator):
+    """Values only the cloud has stay; the cloud's bookkeeping doesn't."""
+    coordinator, _ = gateway_coordinator(_cloud(THERMO_HYGRO, 0, kp1t=1, kp1c=5))
+
+    coordinator.add_gateway_readings([_local(THERMO_HYGRO, 60, kp1t=2)])
+
+    reading = coordinator.get_reading(THERMO_HYGRO)
+    assert reading.measurement == {
+        "ts": int((T0 + timedelta(seconds=60)).timestamp()),
+        "kp1t": 2,
+        "kp1c": 5,
+    }
+    assert reading.attributes["measurement"] == reading.measurement
+
+
+async def test_gateway_reading_of_device_not_polled(gateway_coordinator):
+    """Sensors the gateway hears but the hub doesn't have: ignored."""
+    coordinator, calls = gateway_coordinator()
+
+    coordinator.add_gateway_readings([_local(THERMOMETER, 0, t1=21.0)])
+
+    assert THERMOMETER not in (coordinator.data or {})
+    assert calls == []
+
+
+async def test_poll_keeps_newer_gateway_reading(hass: HomeAssistant):
+    """A poll returning an older reading doesn't undo the gateway's."""
+    api = MagicMock()
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(THERMO_HYGRO)
+    coordinator.add_device(THERMOMETER)
+    coordinator.add_gateway_readings(
+        [_local(THERMO_HYGRO, 60, t1=21.0), _local(THERMOMETER, 60, t1=5.0)]
+    )
+
+    async def fetch(device_ids):
+        # THERMOMETER not in the answer (the cloud has nothing recent)
+        return {THERMO_HYGRO: _cloud(THERMO_HYGRO, 0, t1=20.0)}
+
+    api.async_fetch = fetch
+    await coordinator.async_refresh()
+
+    assert coordinator.data[THERMO_HYGRO].measurement["t1"] == 21.0
+    assert coordinator.data[THERMOMETER].measurement["t1"] == 5.0
+
+
+async def test_poll_with_same_reading_takes_the_cloud(hass: HomeAssistant):
+    """The cloud's reading of the same message has all values: it wins."""
+    api = MagicMock()
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(THERMO_HYGRO)
+    coordinator.add_gateway_readings([_local(THERMO_HYGRO, 60, t1=21.0)])
+
+    async def fetch(device_ids):
+        return {THERMO_HYGRO: _cloud(THERMO_HYGRO, 60, t1=21.0, h=50)}
+
+    api.async_fetch = fetch
+    await coordinator.async_refresh()
+
+    assert coordinator.data[THERMO_HYGRO].source != SOURCE_GATEWAY
+
+
+async def test_poll_drops_old_gateway_reading(hass: HomeAssistant, freezer):
+    """A gateway reading not renewed for GATEWAY_FRESH doesn't outlive polls."""
+    api = MagicMock()
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(THERMO_HYGRO)
+    coordinator.add_gateway_readings([_local(THERMO_HYGRO, 60, t1=21.0)])
+    freezer.tick(GATEWAY_FRESH)
+
+    async def fetch(device_ids):
+        return {}
+
+    api.async_fetch = fetch
+    await coordinator.async_refresh()
+
+    assert THERMO_HYGRO not in coordinator.data
+
+
+async def test_heard_device_current_after_failed_poll(hass: HomeAssistant, freezer):
+    """A device a gateway heard lately stays available when polls fail."""
+    api = MagicMock()
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(THERMO_HYGRO)
+    coordinator.add_device(THERMOMETER)
+
+    async def fail(device_ids):
+        raise ApiError("HTTP 500")
+
+    api.async_fetch = fail
+    coordinator.add_gateway_readings([_local(THERMO_HYGRO, 0, t1=21.0)])
+    await coordinator.async_refresh()
+
+    assert coordinator.is_current(THERMO_HYGRO)
+    assert not coordinator.is_current(THERMOMETER)
+    freezer.tick(GATEWAY_FRESH - timedelta(seconds=1))
+    assert coordinator.is_current(THERMO_HYGRO)
+    freezer.tick(timedelta(seconds=1))
+    assert not coordinator.is_current(THERMO_HYGRO)
+
+
+async def test_removed_device_not_heard(hass: HomeAssistant):
+    """Removing a device forgets that a gateway heard it."""
+    api = MagicMock()
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(THERMO_HYGRO)
+
+    async def fail(device_ids):
+        raise ApiError("HTTP 500")
+
+    api.async_fetch = fail
+    coordinator.add_gateway_readings([_local(THERMO_HYGRO, 0, t1=21.0)])
+    await coordinator.async_refresh()
+    coordinator.remove_device(THERMO_HYGRO)
+    coordinator.add_device(THERMO_HYGRO)
+
+    assert not coordinator.is_current(THERMO_HYGRO)

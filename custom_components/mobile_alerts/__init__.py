@@ -3,6 +3,7 @@
 import asyncio
 import dataclasses
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -26,7 +27,8 @@ from .coordinator import (
     RuntimeData,
     async_take_pending_readings,
 )
-from .entries import device_subentries, is_hub
+from .entries import device_subentries, gateway_subentries, is_hub
+from .gateways import GatewaySettings, async_restore_gateway, async_start_gateway
 from .migration import (
     ISSUE_FOREIGN_ENTRY,
     ISSUE_MIGRATION_FAILED,
@@ -109,12 +111,20 @@ async def _async_setup_hub(hass: HomeAssistant, entry: MobileAlertsConfigEntry) 
     else:
         # Raises ConfigEntryNotReady if the API fails: HA retries the setup
         await coordinator.async_config_entry_first_refresh()
-    entry.runtime_data = RuntimeData(coordinator=coordinator, devices=devices)
+    runtime = RuntimeData(coordinator=coordinator, devices=devices)
+    entry.runtime_data = runtime
+    entry.async_on_unload(lambda: _stop_gateways(runtime))
+    runtime.gateways = _configured_gateways(entry)
+    for subentry_id, settings in runtime.gateways.items():
+        await _async_start_gateway(hass, runtime, subentry_id, settings)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Devices added, removed or changed
     entry.async_on_unload(entry.add_update_listener(_async_hub_changed))
-    if _configured_devices(entry) != devices:
+    if (
+        _configured_devices(entry) != devices
+        or _configured_gateways(entry) != runtime.gateways
+    ):
         # Changed while setting up, before the listener was there: what is
         # polled and what has entities may differ. Rare, so start over.
         _LOGGER.debug("Reloading the hub: its devices changed while it was set up")
@@ -134,6 +144,93 @@ def _configured_devices(entry: ConfigEntry) -> dict[str, DeviceConfig]:
     }
 
 
+def _configured_gateways(entry: ConfigEntry) -> dict[str, GatewaySettings]:
+    """The hub's gateways, by subentry id."""
+    return {
+        subentry.subentry_id: GatewaySettings.from_data(subentry.data)
+        for subentry in gateway_subentries(entry)
+    }
+
+
+async def _async_start_gateway(
+    hass: HomeAssistant,
+    runtime: RuntimeData,
+    subentry_id: str,
+    settings: GatewaySettings,
+) -> None:
+    """Take a gateway's uploads; cloud polling goes on if that fails."""
+    try:
+        stop = await async_start_gateway(
+            hass, settings, runtime.coordinator.add_gateway_readings
+        )
+    except OSError as err:
+        _LOGGER.error(
+            "Can't take the data of gateway %s: port %d can't be used (%s). "
+            "Its sensors are still read from the cloud",
+            settings.gateway_id,
+            settings.proxy_port,
+            err,
+        )
+        return
+    if runtime.gateways.get(subentry_id) != settings:
+        stop()  # removed, changed or unloaded meanwhile
+        return
+    runtime.gateway_stops[subentry_id] = stop
+
+
+@callback
+def _stop_gateways(runtime: RuntimeData) -> None:
+    """Stop taking the gateways' uploads (the hub unloads)."""
+    runtime.gateways = {}
+    for stop in runtime.gateway_stops.values():
+        stop()
+    runtime.gateway_stops.clear()
+
+
+async def _async_gateways_changed(
+    hass: HomeAssistant, entry: MobileAlertsConfigEntry, runtime: RuntimeData
+) -> None:
+    """Start and stop gateways added to or removed from the hub, no reload.
+
+    A removed gateway gets its original proxy setting back; its uploads are
+    taken (and forwarded) until then.
+    """
+    before = runtime.gateways
+    after = _configured_gateways(entry)
+    if after == before:
+        return
+    runtime.gateways = after
+    for subentry_id, settings in before.items():
+        if after.get(subentry_id) == settings:
+            continue
+        stop = runtime.gateway_stops.pop(subentry_id, None)
+        if subentry_id in after:
+            if stop is not None:
+                stop()
+            continue
+        _LOGGER.debug("Gateway %s removed from the hub", settings.gateway_id)
+        hass.async_create_background_task(
+            _async_restore_then_stop(hass, settings, stop),
+            f"Restore Mobile Alerts gateway {settings.gateway_id}",
+        )
+    for subentry_id, settings in after.items():
+        if before.get(subentry_id) != settings:
+            _LOGGER.debug("Gateway %s added to the hub", settings.gateway_id)
+            await _async_start_gateway(hass, runtime, subentry_id, settings)
+
+
+async def _async_restore_then_stop(
+    hass: HomeAssistant,
+    settings: GatewaySettings,
+    stop: Callable[[], None] | None,
+) -> None:
+    try:
+        await async_restore_gateway(hass, settings)
+    finally:
+        if stop is not None:
+            stop()
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     _LOGGER.debug("Mobile Alerts: async_unload_entry called for %s", entry.entry_id)
@@ -142,7 +239,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Remove the repair issues about a deleted entry."""
+    """Give the hub's gateways their original setting back; remove repairs."""
+    if is_hub(entry):
+        for settings in _configured_gateways(entry).values():
+            hass.async_create_background_task(
+                async_restore_gateway(hass, settings),
+                f"Restore Mobile Alerts gateway {settings.gateway_id}",
+            )
     for issue in (ISSUE_FOREIGN_ENTRY, ISSUE_MIGRATION_FAILED):
         ir.async_delete_issue(hass, DOMAIN, f"{issue}_{entry.entry_id}")
     if entry.version > CONFIG_ENTRY_VERSION:
@@ -194,6 +297,8 @@ async def _async_hub_changed(
       have are deleted, then reload
     - another device ID: reload
 
+    Gateways added or removed are started or stopped (no reload either).
+
     Adding several devices at once changes the hub once per device; each
     change calls this, and the first call sees all of them.
     """
@@ -203,6 +308,9 @@ async def _async_hub_changed(
     if entry.state is not ConfigEntryState.LOADED:
         return
     runtime = entry.runtime_data
+    await _async_gateways_changed(hass, entry, runtime)
+    if entry.state is not ConfigEntryState.LOADED or entry.runtime_data is not runtime:
+        return
     before = runtime.devices
     after = _configured_devices(entry)
     if after == before:

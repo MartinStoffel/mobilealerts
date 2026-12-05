@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Mock Mobile Alerts gateways: answer UDP find, config and reboot requests.
+"""Mock Mobile Alerts gateways: UDP config, uploads through their proxy.
 
-Written from MMMMobileAlerts' description of the gateway's UDP interface,
-independently of custom_components/mobile_alerts/local/gateway.py, so the
-tests check that module against the description rather than against itself.
+Written from MMMMobileAlerts' description of the gateway's UDP interface and
+uploads, independently of custom_components/mobile_alerts/local/, so the
+tests check those modules against the description rather than against
+themselves.
 
 Usage (for "scripts/Manual Testing Scripts.md"):
     python3 tests/mock_gateway.py [--port 18003] [--host 127.0.0.1]
+                                  [--upload-every 30]
 
     Then: python3 scripts/discover_gateways.py --target 127.0.0.1 --port 18003
 
@@ -17,6 +19,16 @@ broadcast reaching all of them:
     4 set       stores bytes 10-180 as config bytes 15-185 (DHCP address kept)
     5 reboot    the gateway doesn't answer for reboot_seconds
 Every command is recorded in .commands as (command, gateway ID).
+
+Uploads, like a real gateway, only while its proxy setting is on (without a
+proxy they would go to the real cloud; the mock drops them):
+    after a reboot  the 15-byte boot-up message (HTTP_IDENTIFY ...:00)
+    upload()        sensor messages (...:C0). Data not confirmed (HTTP 200
+                    with a 24-byte answer) is kept and sent again with the
+                    next upload, as MMMMobileAlerts describes.
+Every upload is recorded in .uploads as (gateway ID, code, bytes, status).
+The CLI uploads a message of sensor 090005AC99E2 (type 09, an MA10300 of
+tests/mock_api_server.py) every --upload-every seconds.
 """
 
 from __future__ import annotations
@@ -24,6 +36,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import random
 import struct
 import time
 from dataclasses import dataclass, field
@@ -80,6 +93,87 @@ def saved_proxy(enabled: bool, host: str, port: int) -> bytes:
     return b"\x19\x74" + bytes([enabled]) + port.to_bytes(2, "big") + host.encode()
 
 
+def sensor_block(device_id: str, received_at: int, data: bytes) -> bytes:
+    """One 64-byte sensor message (MMMMobileAlerts' upload description).
+
+    data: from the tx counter on. Header = package length + 0xBC; the last
+    byte is the 7-bit sum of the first 63.
+    """
+    length = 12 + len(data)
+    package = (
+        bytes([length + 0xBC])
+        + received_at.to_bytes(4, "big")
+        + bytes([length])
+        + bytes.fromhex(device_id)
+        + data
+    ).ljust(63, b"\0")
+    return package + bytes([sum(package) & 0x7F])
+
+
+def temperature_word(celsius: float) -> int:
+    """A signed 11-bit value in 1/10 degrees."""
+    return round(celsius * 10) & 0x7FF
+
+
+def type09_block(
+    device_id: str,
+    received_at: int,
+    tx_counter: int,
+    temperature: float,
+    cable: float,
+    humidity: int,
+) -> bytes:
+    """A message of a type 09 sensor (temperature, cable, humidity)."""
+    values = (temperature_word(temperature), temperature_word(cable), humidity)
+    return sensor_block(
+        device_id,
+        received_at,
+        struct.pack(">H3H3H", tx_counter, *values, *values),
+    )
+
+
+def boot_message(gateway_id: str) -> bytes:
+    """The 15 bytes a gateway sends after starting."""
+    return struct.pack(">BI6sHH", 15, 7, bytes.fromhex(gateway_id), 1, 50)
+
+
+async def http_put(
+    proxy: tuple[str, int], url_host: str, identify: str, body: bytes
+) -> tuple[int, bytes]:
+    """PUT to the data server through a proxy, as the gateway does it.
+
+    Returns HTTP status and body; status 0 if the proxy can't be reached.
+    """
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(*proxy), 5)
+    except (OSError, TimeoutError):
+        return 0, b""
+    try:
+        writer.write(
+            (
+                f"PUT http://{url_host}/gateway/put HTTP/1.1\r\n"
+                f"Host: {url_host}\r\n"
+                f"HTTP_IDENTIFY: {identify}\r\n"
+                "Content-Type: application/octet-stream\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode()
+            + body
+        )
+        await writer.drain()
+        response = await asyncio.wait_for(reader.read(), 30)
+    except (OSError, TimeoutError):
+        return 0, b""
+    finally:
+        writer.close()
+    head, _, content = response.partition(b"\r\n\r\n")
+    try:
+        status = int(head.split(b" ", 2)[1])
+    except (IndexError, ValueError):
+        return 0, b""
+    return status, content
+
+
 @dataclass
 class FakeGateway:
     """One gateway's state."""
@@ -87,10 +181,28 @@ class FakeGateway:
     gateway_id: str
     config: bytearray
     down_until: float = 0.0
+    # Sensor messages not confirmed yet
+    pending: bytearray = field(default_factory=bytearray)
 
     @property
     def is_up(self) -> bool:
         return time.monotonic() >= self.down_until
+
+    @property
+    def serial(self) -> str:
+        return "80" + self.gateway_id[6:]
+
+    @property
+    def proxy(self) -> tuple[str, int] | None:
+        """(host, port) while the proxy setting is on."""
+        if not self.config[114]:
+            return None
+        host = bytes(self.config[115:180]).split(b"\0", 1)[0].decode()
+        return host, int.from_bytes(self.config[180:182], "big")
+
+    @property
+    def server(self) -> str:
+        return bytes(self.config[49:114]).split(b"\0", 1)[0].decode()
 
 
 @dataclass
@@ -100,7 +212,8 @@ class MockGateways(asyncio.DatagramProtocol):
     reboot_seconds: how long a reboot takes. take_settings: whether "Set
     config" is stored (False plays a gateway that ignores it). lose: number
     of requests to ignore at first (lost packets). noise: a datagram sent
-    before each answer (something else on the network).
+    before each answer (something else on the network). boot_message:
+    whether a gateway sends its boot-up message to its proxy after a reboot.
     """
 
     gateways: list[FakeGateway] = field(default_factory=list)
@@ -108,8 +221,12 @@ class MockGateways(asyncio.DatagramProtocol):
     take_settings: bool = True
     lose: int = 0
     noise: bytes = b""
+    boot_message: bool = True
     commands: list[tuple[int, str]] = field(default_factory=list)
+    uploads: list[tuple[str, str, int, int]] = field(default_factory=list)
     transport: asyncio.DatagramTransport | None = None
+    _tasks: set[asyncio.Task] = field(default_factory=set)
+    _timers: list[asyncio.TimerHandle] = field(default_factory=list)
 
     @classmethod
     def with_gateways(cls, *configs: bytes, **kwargs: object) -> MockGateways:
@@ -128,6 +245,15 @@ class MockGateways(asyncio.DatagramProtocol):
     def stop(self) -> None:
         if self.transport is not None:
             self.transport.close()
+        for task in self._tasks:
+            task.cancel()
+        for timer in self._timers:
+            timer.cancel()
+
+    async def async_wait_uploads(self) -> None:
+        """Wait until running uploads are done."""
+        while self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
 
     def gateway(self, gateway_id: str) -> FakeGateway:
         return next(g for g in self.gateways if g.gateway_id == gateway_id)
@@ -157,6 +283,11 @@ class MockGateways(asyncio.DatagramProtocol):
                 gateway.config[15:CONFIG_SIZE] = data[10:SET_CONFIG_SIZE]
             elif command == 5:
                 gateway.down_until = time.monotonic() + self.reboot_seconds
+                self._timers.append(
+                    asyncio.get_running_loop().call_later(
+                        self.reboot_seconds, self._booted, gateway
+                    )
+                )
 
     def _reply(self, gateway: FakeGateway, addr: tuple[str | int, ...]) -> None:
         assert self.transport is not None
@@ -164,8 +295,70 @@ class MockGateways(asyncio.DatagramProtocol):
             self.transport.sendto(self.noise, addr)
         self.transport.sendto(bytes(gateway.config), addr)
 
+    def _booted(self, gateway: FakeGateway) -> None:
+        if not self.boot_message:
+            return
+        task = asyncio.ensure_future(
+            self._async_put(gateway, "00", boot_message(gateway.gateway_id))
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
-async def _serve(host: str, port: int) -> None:
+    async def _async_put(self, gateway: FakeGateway, code: str, body: bytes) -> int:
+        """Send to the proxy; returns the HTTP status (0: not reached)."""
+        proxy = gateway.proxy
+        if proxy is None:
+            _LOGGER.info(
+                "%s: proxy off, data would go to the cloud", gateway.gateway_id
+            )
+            return 200
+        status, content = await http_put(
+            proxy, gateway.server, f"{gateway.serial}:{gateway.gateway_id}:{code}", body
+        )
+        self.uploads.append((gateway.gateway_id, code, len(body), status))
+        _LOGGER.info(
+            "%s: upload %s, %d bytes to %s:%d: HTTP %d%s",
+            gateway.gateway_id,
+            code,
+            len(body),
+            *proxy,
+            status,
+            "" if status == 200 and len(content) == 24 else " (not confirmed)",
+        )
+        return status if len(content) == 24 or status != 200 else 0
+
+    async def upload(self, gateway_id: str, *blocks: bytes) -> bool:
+        """Upload sensor messages, with those not confirmed before.
+
+        Returns whether the upload was confirmed.
+        """
+        gateway = self.gateway(gateway_id)
+        for block in blocks:
+            gateway.pending += block
+        status = await self._async_put(gateway, "C0", bytes(gateway.pending))
+        if status != 200:
+            return False
+        gateway.pending.clear()
+        return True
+
+
+async def _upload_forever(mock: MockGateways, every: float) -> None:
+    """Every gateway uploads a message of 090005AC99E2 now and then."""
+    tx_counter = 0
+    while True:
+        await asyncio.sleep(every)
+        tx_counter += 1
+        now = int(time.time())
+        temperature = round(20 + random.uniform(-2, 2), 1)
+        block = type09_block(
+            "090005AC99E2", now, tx_counter, temperature, temperature - 5, 50
+        )
+        for gateway in mock.gateways:
+            if gateway.is_up and gateway.proxy is not None:
+                await mock.upload(gateway.gateway_id, block)
+
+
+async def _serve(host: str, port: int, upload_every: float) -> None:
     mock = MockGateways.with_gateways(
         build_config("0A1B2C3D4E01", ip="192.168.1.50"),
         build_config(
@@ -181,9 +374,11 @@ async def _serve(host: str, port: int) -> None:
     )
     port = await mock.start(host, port)
     print(f"Mock gateways 0A1B2C3D4E01 and 0A1B2C3D4E02 on {host}:{port} (UDP)")
+    uploading = asyncio.ensure_future(_upload_forever(mock, upload_every))
     try:
         await asyncio.Event().wait()
     finally:
+        uploading.cancel()
         mock.stop()
 
 
@@ -191,10 +386,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18003)
+    parser.add_argument(
+        "--upload-every",
+        type=float,
+        default=30.0,
+        help="seconds between sensor uploads of gateways whose proxy is on",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     try:
-        asyncio.run(_serve(args.host, args.port))
+        asyncio.run(_serve(args.host, args.port, args.upload_every))
     except KeyboardInterrupt:
         pass
 

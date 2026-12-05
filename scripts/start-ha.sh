@@ -87,16 +87,27 @@ if [ "$USE_MOCK_API" = true ]; then
     export MOBILE_ALERTS_API_URL="http://localhost:${MOCK_SERVER_PORT}/api/pv1/device/lastmeasurement"
     # Web viewer for "Choose from phone ID" (mock phone ID 123456789012)
     export MOBILE_ALERTS_WEB_URL="http://localhost:${MOCK_SERVER_PORT}"
+    # "Add gateway": tests/mock_gateway.py, forwarded uploads go to the mock
+    export MOBILE_ALERTS_GATEWAY_UDP_PORT=18003
+    export MOBILE_ALERTS_GATEWAY_FORWARD_URL="http://localhost:${MOCK_SERVER_PORT}/gateway/put"
     echo -e "${GREEN}✓ Environment variables set:${NC}"
     echo "  MOBILE_ALERTS_API_URL=http://localhost:${MOCK_SERVER_PORT}/api/pv1/device/lastmeasurement"
     echo "  MOBILE_ALERTS_WEB_URL=http://localhost:${MOCK_SERVER_PORT}"
+    echo "  MOBILE_ALERTS_GATEWAY_UDP_PORT=18003 (mock gateways: python3 tests/mock_gateway.py)"
+    echo "  MOBILE_ALERTS_GATEWAY_FORWARD_URL=http://localhost:${MOCK_SERVER_PORT}/gateway/put"
     echo ""
 else
     # Real API - unset environment variable so integration uses default
     unset MOBILE_ALERTS_API_URL
     unset MOBILE_ALERTS_WEB_URL
+    unset MOBILE_ALERTS_GATEWAY_UDP_PORT
     echo -e "${GREEN}✓ Using default Mobile Alerts API${NC}"
-    echo "  (no MOBILE_ALERTS_API_URL/MOBILE_ALERTS_WEB_URL set - using production API and website)"
+    echo "  (no MOBILE_ALERTS_* URLs set - using production API, website and gateways)"
+    # Kept only if set on purpose for this run (resend test, see the
+    # Step 14a card): gateway data then doesn't reach the real cloud
+    if [ -n "$MOBILE_ALERTS_GATEWAY_FORWARD_URL" ]; then
+        echo -e "${YELLOW}⚠ Gateway data is forwarded to ${MOBILE_ALERTS_GATEWAY_FORWARD_URL} (testing aid), not to the cloud${NC}"
+    fi
     echo ""
 fi
 
@@ -177,6 +188,8 @@ else
     if [ "$USE_MOCK_API" = true ]; then
         MOBILE_ALERTS_API_URL="http://localhost:${MOCK_SERVER_PORT}/api/pv1/device/lastmeasurement" \
         MOBILE_ALERTS_WEB_URL="http://localhost:${MOCK_SERVER_PORT}" \
+        MOBILE_ALERTS_GATEWAY_UDP_PORT=18003 \
+        MOBILE_ALERTS_GATEWAY_FORWARD_URL="http://localhost:${MOCK_SERVER_PORT}/gateway/put" \
         hass --config "$HA_CONFIG_DIR" --debug &
     else
         hass --config "$HA_CONFIG_DIR" --debug &

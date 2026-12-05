@@ -26,6 +26,7 @@ LEGACY_ENTRY_VERSION = 1
 HUB_UNIQUE_ID = "mobile_alerts_hub"
 HUB_TITLE = "Mobile Alerts"
 SUBENTRY_DEVICE = "device"
+SUBENTRY_GATEWAY = "gateway"
 
 # User manual, linked from repair notices
 MANUAL_URL = "https://github.com/CestLaGalere/mobilealerts/blob/main/docs/manual.md"

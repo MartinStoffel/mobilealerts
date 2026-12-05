@@ -901,6 +901,45 @@ bash scripts/start-ha.sh
    - MA10300 `t2`: Shows as "Cable Temperature" (°C)
    - MA10350 `t2`: Shows as "Water" (0/1 or on/off)
 
+### Step 14a — "Add gateway": the gateway sends to Home Assistant (3.1)
+
+New: **Add gateway** on the Mobile Alerts hub. Home Assistant becomes the gateway's HTTP proxy. Every upload of the gateway (about every 7 minutes, events at once) reaches Home Assistant first, which updates the entities at once and passes the data on to the Mobile Alerts cloud. The cloud's answer goes back to the gateway.
+
+- **No answer from the cloud, no confirmation:** the gateway keeps the data and sends it again with its next upload. Home Assistant uses the values the first time; a message sent again has the same time and is skipped.
+- **Forwarding** goes only to the data server in the gateway's settings (`www.data199.com`), with the gateway's own headers, and through the gateway's original HTTP proxy if it had one. Uploads of gateways not added are refused (HTTP 403).
+- **The dialog checks the connection:** after its restart the gateway sends a short boot-up message through Home Assistant. Only then is it added. Without that message the original setting is written back.
+- **Original setting:** kept in Home Assistant and in the gateway (as python-mobilealerts does). Removing the gateway writes it back.
+- **Values:** the newest reading wins, from the gateway or from the cloud. Cloud polling goes on (the option to turn it off comes in 14b).
+- **Not yet:** removing a gateway while Mobile Alerts is disabled (Step 15).
+
+Setup: `bash scripts/start-ha.sh` with **Mock API**. It now also sets `MOBILE_ALERTS_GATEWAY_UDP_PORT=18003` and `MOBILE_ALERTS_GATEWAY_FORWARD_URL`, so Home Assistant talks to the mock gateways and forwards to the mock cloud. The hub must have device `090005AC99E2` (add it if not). Restart Home Assistant.
+
+1. `python -m pytest tests` → all pass. New: `test_gateway_proxy.py`, `test_gateway_hub.py`; more tests in `test_coordinator.py`, `test_gateway_config.py`, `test_mock_api_server.py`, `test_translations.py`.
+2. **Mock gateways.** In terminal 2: `python3 tests/mock_gateway.py --host 0.0.0.0 --upload-every 30`. (`0.0.0.0` so the search reaches it. A gateway uploads only while its proxy is on.)
+3. **Add the gateway.** Mobile Alerts → **Add gateway** → **Search the network**.
+   → A list with `MOBILEALERTS-Gateway · 803D4E01 · <address>` and `Garage · 803D4E02 · <address>`. (If the search finds nothing, the dialog says so and asks for the address: enter `127.0.0.1`.)
+   Choose `803D4E01`. → **Gateway settings**:
+   - *Its proxy setting now: off, 192.168.1.1:8080*, *Given back when you remove the gateway: off, 192.168.1.1:8080*;
+   - address = this machine's LAN address, port **8099**, **Pass the data on to the Mobile Alerts cloud** on.
+
+   Submit. → *Setting up the gateway …* for about 10 s (the mock's restart), then the gateway is added as **Gateway 803D4E01**.
+   - Terminal 2: `Command 2`, `Command 4`, `Command 5`, then `0A1B2C3D4E01: upload 00, 15 bytes to <address>:8099: HTTP 200`.
+   - `curl -s localhost:8888/requests | python3 -m json.tool | grep -A8 gateway_uploads` → the boot-up message, `"identify": "803D4E01:0A1B2C3D4E01:00"`, `"user_agent": null`.
+   - `python3 scripts/discover_gateways.py --target 127.0.0.1 --port 18003` → `0A1B2C3D4E01` has `Proxy: on, <address>:8099` and `Saved original proxy … off, 192.168.1.1:8080`.
+4. **Values from the gateway.** Within 30 s terminal 2 shows `upload C0, 64 bytes … HTTP 200`. → `090005AC99E2` shows **Humidity 50.0 %**, Temperature T2 = Temperature T1 − 5 (the mock gateway's values; the mock cloud has other ones), and **Last seen** a few seconds ago, without waiting for a poll. Entity IDs unchanged.
+5. **Cloud down.** `curl -X POST localhost:8888/control -d '{"gateway": "http500"}'`. → The next upload: `HTTP 500 (not confirmed)`; the entities still update. The one after: `128 bytes` (the old message sent again with the new one). The Home Assistant log has one warning, *The data server answered gateway 0A1B2C3D4E01 with HTTP 500 …*. Then `{"gateway": "ok"}` → the next upload is confirmed, the log says *… works again*, and the uploads after it are 64 bytes again.
+6. **Forwarding off.** **Add gateway** → `Garage`. → *Its proxy setting now: on, 192.168.1.10:8080*, *Given back …: off, 192.168.1.1:8080* (the original another tool left in the gateway). Turn forwarding off → Submit → *Stop passing the data on to the cloud?* → Submit → added as **Garage (803D4E02)**. Its uploads are confirmed (`HTTP 200`) but don't appear in `/requests` → `gateway_uploads`.
+7. **Port in use.** **Add gateway** → **Enter its IP address** → `127.0.0.1`. → *This gateway is already added.* (The first gateway answers first; expected with two mock gateways on one address.) Instead remove **Garage** (⋮ → Delete), **Add gateway** → `Garage`, port **8888** (the mock cloud's) → Submit. → *This port is in use …*; terminal 2 shows no `Command 4`. Close the dialog.
+8. **Remove the gateway.** Gateway 803D4E01 → ⋮ → **Delete**. → Terminal 2: `Command 2`, `4`, `5`, `2`. The log: *Gateway 0A1B2C3D4E01 has its original proxy setting back (off, 192.168.1.1:8080)*. The discover script shows `Proxy: off, 192.168.1.1:8080` and no saved original. Its next uploads: `proxy off, data would go to the cloud`.
+
+**With your gateway (optional).** Restart with `bash scripts/start-ha.sh` → **Real Mobile Alerts API** (no test variables: UDP port 8003, forwarding to the real cloud). Stop the mock gateways first.
+
+9. **Add gateway** → **Search the network**. If it finds nothing (your gateway didn't answer broadcasts in Step 13), the dialog asks for the address: enter the gateway's IP. Check that **Home Assistant's address** is the Pi's LAN address; port 8099; forwarding on. Submit. → Up to a minute, then the gateway is added.
+   - Error *The gateway took the setting but sent nothing to Home Assistant*: TCP port 8099 is blocked on the Pi (firewall). The gateway has its original setting again.
+10. Within about 7 minutes (at once if a sensor reports an event, e.g. a door contact opens), your sensors' **Last seen** jumps, and the Mobile Alerts app still shows new values. With the debug log on, the log has *Data server answered gateway …: HTTP 200, <hex>*. **Please tell me that line's status and hex** (the cloud's answer, 24 bytes; it holds a time, no IDs. If you see your gateway ID's 12 digits in it, replace them). Step 14b decides the local answer from it.
+11. **Resend with real hardware (optional, D1).** Stop Home Assistant, start it with `MOBILE_ALERTS_GATEWAY_FORWARD_URL=http://127.0.0.1:9/gateway/put` in front of `bash scripts/start-ha.sh` (port 9: nobody listens). → Uploads get no confirmation: the log warns once *Couldn't pass the data of gateway …*, the gateway's green LED blinks constantly, and the app gets no new values. After 15–20 minutes, restart normally. → The next upload in the log (*code C0, N bytes*) is bigger than usual (the kept messages), the LED stops blinking, and the app fills the gap. Tell me N and roughly how long the LED blinked.
+12. **Remove** the gateway (⋮ → Delete). → The discover script shows your original setting again (`Proxy: off, …`), and the app keeps updating.
+
 ---
 
 ## Environment Variables

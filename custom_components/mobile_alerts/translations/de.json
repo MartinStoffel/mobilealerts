@@ -141,6 +141,70 @@
         "reconfigure_successful": "Das Gerät wurde geändert.",
         "devices_added": "{count} Geräte hinzugefügt: {devices}"
       }
+    },
+    "gateway": {
+      "initiate_flow": {
+        "user": "Gateway hinzufügen"
+      },
+      "entry_type": "Gateway",
+      "step": {
+        "user": {
+          "title": "Mobile-Alerts-Gateway hinzufügen",
+          "description": "Das Gateway sendet seine Sensordaten dann direkt an Home Assistant, Sekunden nach einer Änderung. Home Assistant wird sein HTTP-Proxy und kann die Daten an die Mobile-Alerts-Cloud weitergeben. Entfernen Sie das Gateway hier, erhält es seine ursprüngliche Einstellung zurück.\n\nWie soll das Gateway gefunden werden?",
+          "menu_options": {
+            "discover": "Im Netzwerk suchen",
+            "manual": "IP-Adresse eingeben"
+          }
+        },
+        "discover": {
+          "title": "Gateway auswählen",
+          "description": "Bereits hinzugefügte Gateways werden nicht aufgeführt.",
+          "data": {
+            "gateway": "Gateway"
+          }
+        },
+        "manual": {
+          "title": "Adresse des Gateways",
+          "description": "Geben Sie die IP-Adresse des Gateways ein. Die Geräteliste Ihres Routers zeigt sie.",
+          "data": {
+            "host": "IP-Adresse"
+          }
+        },
+        "settings": {
+          "title": "Einstellungen des Gateways",
+          "description": "Gateway: {gateway}\nSeine Proxy-Einstellung jetzt: {proxy}\nZurückgegeben, wenn Sie das Gateway entfernen: {original}\n\nDas Gateway sendet seine Daten unter dieser Adresse und diesem Port an Home Assistant. Läuft Home Assistant in Docker ohne Host-Netzwerk, geben Sie die Adresse des Hosts ein und leiten Sie den Port mit derselben Nummer an den Container weiter.\n\nDas Gateway startet einmal neu.",
+          "data": {
+            "proxy_host": "Adresse von Home Assistant",
+            "proxy_port": "Port",
+            "forward": "Daten an die Mobile-Alerts-Cloud weitergeben"
+          },
+          "data_description": {
+            "forward": "Damit funktionieren die Mobile-Alerts-App und ihre Alarme weiter. Ausgeschaltet erhält nur Home Assistant die Daten."
+          }
+        },
+        "confirm_no_forward": {
+          "title": "Daten nicht mehr an die Cloud weitergeben?",
+          "description": "Ohne Weitergabe erhält die Mobile-Alerts-Cloud keine Daten mehr von diesem Gateway: Die App zeigt keine neuen Werte und sendet keine Alarme, und auch das Abfragen der Cloud liefert keine neuen Werte.\n\nSenden Sie ab, um fortzufahren, oder schließen Sie diesen Dialog."
+        }
+      },
+      "progress": {
+        "configure": "Das Gateway wird eingerichtet: Es startet neu und sendet dann seine erste Nachricht an Home Assistant. Das dauert bis zu 2 Minuten."
+      },
+      "error": {
+        "none_found": "Kein Gateway hat auf die Suche geantwortet. Geben Sie seine IP-Adresse ein.",
+        "no_answer": "Unter dieser Adresse hat kein Gateway geantwortet. Das Gateway muss im selben Netzwerk sein wie Home Assistant (UDP-Port 8003).",
+        "invalid_proxy_host": "Geben Sie eine IP-Adresse oder einen Hostnamen ein (bis 64 Zeichen).",
+        "port_in_use": "Dieser Port ist auf dem Host von Home Assistant belegt. Wählen Sie einen anderen.",
+        "not_taken": "Das Gateway hat die Einstellung nicht übernommen. Seine ursprüngliche Einstellung wurde zurückgeschrieben. Versuchen Sie es erneut.",
+        "no_upload": "Das Gateway hat die Einstellung übernommen, aber nichts an Home Assistant gesendet. Prüfen Sie Adresse, Port und Firewall (Docker: Host-Netzwerk oder Portweiterleitung). Seine ursprüngliche Einstellung wurde zurückgeschrieben.",
+        "put_back_failed": "Das Einrichten des Gateways ist fehlgeschlagen, und auch das Zurückschreiben seiner ursprünglichen Einstellung (Details im Protokoll). Bis es wieder eine funktionierende Einstellung hat, erreichen seine Daten weder Home Assistant noch die Cloud. Versuchen Sie es erneut.",
+        "hub_not_loaded": "Mobile Alerts läuft nicht (deaktiviert oder nicht gestartet).",
+        "unknown_error": "Ein unerwarteter Fehler ist aufgetreten (Details im Protokoll)."
+      },
+      "abort": {
+        "hub_not_loaded": "Mobile Alerts läuft nicht (deaktiviert oder nicht gestartet). Gateways können hinzugefügt werden, während es läuft.",
+        "already_configured": "Dieses Gateway ist bereits hinzugefügt."
+      }
     }
   },
   "entity": {

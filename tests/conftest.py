@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 from custom_components.mobile_alerts import web_viewer
 from custom_components.mobile_alerts.api import MobileAlertsApi
 from custom_components.mobile_alerts.const import DOMAIN, SCAN_INTERVAL_OVERRIDE_ENV
+from custom_components.mobile_alerts.local.proxy import PROXY_SERVERS, ProxyServer
 from tests.mock_api_server import MockAPIServer
 
 # Fake device IDs and phone_id for testing
@@ -279,8 +280,20 @@ async def mock_api(aiohttp_client, socket_enabled, monkeypatch):
 
 @pytest.fixture
 async def unload_all(hass: HomeAssistant):
-    """Unload every entry at the end, so no coordinator timer lingers."""
+    """Unload every entry at the end, so no coordinator timer lingers.
+
+    Gateway proxy servers outlive the hub by a few seconds: stopped too.
+    """
     yield
     for entry in hass.config_entries.async_entries(DOMAIN):
         if entry.state is ConfigEntryState.LOADED:
             await hass.config_entries.async_unload(entry.entry_id)
+    await stop_proxy_servers(hass)
+
+
+async def stop_proxy_servers(hass: HomeAssistant) -> None:
+    """Stop the gateway proxy servers that still run."""
+    servers = hass.data.get(DOMAIN, {}).get(PROXY_SERVERS, {})
+    for server in list(servers.values()):
+        if isinstance(server, ProxyServer):
+            await server.async_stop()

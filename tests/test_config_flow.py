@@ -29,8 +29,10 @@ from custom_components.mobile_alerts.const import (
     HUB_TITLE,
     HUB_UNIQUE_ID,
     SUBENTRY_DEVICE,
+    SUBENTRY_GATEWAY,
 )
 from custom_components.mobile_alerts.device import DEVICE_MODELS
+from custom_components.mobile_alerts.gateway_flow import GatewaySubentryFlow
 from custom_components.mobile_alerts.models import Reading
 from tests.setup_helpers import (
     entity_id_for,
@@ -335,9 +337,10 @@ async def test_add_device_already_configured(
 
 
 async def test_add_device_only_on_the_hub(hass: HomeAssistant):
-    """2.x device entries get no Add device."""
+    """2.x device entries get no Add device (nor Add gateway)."""
     assert MobileAlertsConfigFlow.async_get_supported_subentry_types(hub_entry()) == {
-        SUBENTRY_DEVICE: DeviceSubentryFlow
+        SUBENTRY_DEVICE: DeviceSubentryFlow,
+        SUBENTRY_GATEWAY: GatewaySubentryFlow,
     }
     assert (
         MobileAlertsConfigFlow.async_get_supported_subentry_types(

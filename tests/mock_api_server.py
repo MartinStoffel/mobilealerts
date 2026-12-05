@@ -25,10 +25,11 @@ Control endpoints (for manual testing, see "scripts/Manual Testing Scripts.md"):
                       {"stale": "<device id>"}        last reading 3 days old
                       {"fresh": "<device id>"}        undo "stale"
                       {"web": "ok" | "blocked" | "down" | "changed"}  web viewer
+                      {"gateway": "ok" | "http500" | "timeout"}  gateway uploads
                       {"clear_requests": true}        empty the request logs
                       {"reset": true}                 back to defaults
-    GET  /requests  The last requests: time, requested device ids, mode; and
-                    the last web viewer requests.
+    GET  /requests  The last requests: time, requested device ids, mode; the
+                    last web viewer requests; the last gateway uploads.
 
 Web viewer (like measurements.mobile-alerts.eu, for "Choose from phone ID"):
     GET  /          Start page with the phone ID form.
@@ -38,6 +39,14 @@ Web viewer (like measurements.mobile-alerts.eu, for "Choose from phone ID"):
     Like the real site, both answer 403 without a browser User-Agent.
     Control "web": "blocked" = 403, "down" = 503, "changed" = a page with
     neither sensors nor form.
+
+Gateway uploads (like www.data199.com, for the gateway proxy, 3.1):
+    PUT  /gateway/put   Logs the upload and confirms it with a 24-byte answer
+                        (maserver's format: first word 420, so it differs
+                        from the integration's own confirmation).
+    Control "gateway": "http500" = HTTP 500, "timeout" = answers late.
+    Point the integration here: MOBILE_ALERTS_GATEWAY_FORWARD_URL=
+    http://localhost:8888/gateway/put
 
 Test devices (id: model, measurement keys):
 - 090005AC99E1: MA10100 Thermometer (t1)
@@ -63,7 +72,9 @@ import json
 import logging
 import os
 import signal
+import struct
 import sys
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -276,6 +287,13 @@ VIEWER_SENSORS: dict[str, str] = {
     VIEWER_DEAD_DEVICE: "Alte Station",
 }
 WEB_MODES = ("ok", "blocked", "down", "changed")
+GATEWAY_MODES = ("ok", "http500", "timeout")
+
+
+def cloud_reply(now: float | None = None) -> bytes:
+    """The data server's confirmation of an upload (maserver's format)."""
+    timestamp = int(time.time() if now is None else now)
+    return struct.pack(">IIIIII", 420, 0, timestamp, 0, 0x1761D480, 15)
 
 
 MODES = ("ok", "http400", "http500", "http429", "success_false", "timeout")
@@ -305,6 +323,10 @@ class MockState:
     stale: set[str] = field(default_factory=set)
     poll_count: int = 0
     web: str = "ok"
+    gateway: str = "ok"
+    gateway_uploads: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=REQUEST_LOG_SIZE)
+    )
     requests: deque[dict[str, Any]] = field(
         default_factory=lambda: deque(maxlen=REQUEST_LOG_SIZE)
     )
@@ -321,6 +343,8 @@ class MockState:
             "stale": sorted(self.stale),
             "poll_count": self.poll_count,
             "web": self.web,
+            "gateway": self.gateway,
+            "logged_gateway_uploads": len(self.gateway_uploads),
             "logged_requests": len(self.requests),
             "logged_web_requests": len(self.web_requests),
         }
@@ -386,6 +410,7 @@ class MockAPIServer:
         self.app.router.add_get("/requests", self.handle_requests)
         self.app.router.add_get("/", self.handle_viewer_start)
         self.app.router.add_post("/", self.handle_viewer_form)
+        self.app.router.add_put("/gateway/put", self.handle_gateway_put)
 
     def _device_payload(self, device_id: str, now: int) -> dict[str, Any]:
         """Build the response entry for one device, like the real API."""
@@ -490,6 +515,15 @@ class MockAPIServer:
         if body.get("clear_requests"):
             self.state.requests.clear()
             self.state.web_requests.clear()
+            self.state.gateway_uploads.clear()
+        if "gateway" in body:
+            if body["gateway"] in GATEWAY_MODES:
+                self.state.gateway = body["gateway"]
+            else:
+                errors.append(
+                    f"unknown gateway mode {body['gateway']!r}, "
+                    f"use one of {GATEWAY_MODES}"
+                )
         if "web" in body:
             if body["web"] in WEB_MODES:
                 self.state.web = body["web"]
@@ -533,8 +567,37 @@ class MockAPIServer:
             {
                 "requests": list(self.state.requests),
                 "web_requests": list(self.state.web_requests),
+                "gateway_uploads": list(self.state.gateway_uploads),
             }
         )
+
+    async def handle_gateway_put(self, request: web.Request) -> web.Response:
+        """A gateway upload, forwarded by the integration's proxy."""
+        body = await request.read()
+        mode = self.state.gateway
+        self.state.gateway_uploads.append(
+            {
+                "time": datetime.now(timezone.utc).isoformat(),
+                "identify": request.headers.get("HTTP_IDENTIFY", ""),
+                "content_type": request.headers.get("Content-Type", ""),
+                "user_agent": request.headers.get("User-Agent"),
+                "host": request.host,
+                "bytes": len(body),
+                "body": body.hex().upper(),
+                "mode": mode,
+            }
+        )
+        _LOGGER.info(
+            "Gateway upload %s: %d bytes (%s)",
+            request.headers.get("HTTP_IDENTIFY", "?"),
+            len(body),
+            mode,
+        )
+        if mode == "http500":
+            return web.Response(status=500)
+        if mode == "timeout":
+            await asyncio.sleep(self.timeout_delay)
+        return web.Response(body=cloud_reply(), content_type="application/octet-stream")
 
     def _viewer_refusal(self, request: web.Request) -> web.Response | None:
         """Log a web viewer request; the refusal if it isn't answered normally.

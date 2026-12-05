@@ -11,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import CONF_DEVICE_ID
 from homeassistant.core import HomeAssistant, callback
 
-from .const import CONFIG_ENTRY_VERSION, DOMAIN, SUBENTRY_DEVICE
+from .const import CONFIG_ENTRY_VERSION, DOMAIN, SUBENTRY_DEVICE, SUBENTRY_GATEWAY
 
 
 def is_hub(entry: ConfigEntry) -> bool:
@@ -25,6 +25,15 @@ def device_subentries(entry: ConfigEntry) -> list[ConfigSubentry]:
         subentry
         for subentry in entry.subentries.values()
         if subentry.subentry_type == SUBENTRY_DEVICE
+    ]
+
+
+def gateway_subentries(entry: ConfigEntry) -> list[ConfigSubentry]:
+    """Return the gateway subentries of the hub (3.1)."""
+    return [
+        subentry
+        for subentry in entry.subentries.values()
+        if subentry.subentry_type == SUBENTRY_GATEWAY
     ]
 
 

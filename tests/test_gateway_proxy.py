@@ -1,0 +1,389 @@
+"""Tests for the gateway proxy server (local/proxy.py).
+
+Gateways are played by tests/mock_gateway.py (raw HTTP as the gateway sends
+it, through its proxy); the cloud by tests/mock_api_server.py.
+"""
+
+import logging
+import socket
+import time
+from collections.abc import AsyncIterator
+from datetime import timedelta
+
+import aiohttp
+import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+from custom_components.mobile_alerts.api import MobileAlertsApi
+from custom_components.mobile_alerts.local import proxy as proxy_module
+from custom_components.mobile_alerts.local.proxy import (
+    PROXY_SERVERS,
+    STOP_DELAY,
+    GatewayRoute,
+    ProxyServer,
+    async_get_proxy_server,
+)
+from tests.mock_gateway import (
+    MockGateways,
+    build_config,
+    http_put,
+    type09_block,
+)
+
+GW = "0A1B2C3D4E01"
+OTHER_GW = "0A1B2C3D4E02"
+SENSOR = "090005AC99E2"
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def cloud_url() -> str:
+    """The mock API's /gateway/put (the mock_api fixture set API_URL)."""
+    return MobileAlertsApi.API_URL.replace(
+        "/api/pv1/device/lastmeasurement", "/gateway/put"
+    )
+
+
+class Uploads(list):
+    """Collects (code, body) of the uploads a route gets."""
+
+    def __call__(self, code: str, body: bytes) -> None:
+        self.append((code, body))
+
+
+def route(
+    uploads: Uploads | None = None,
+    *,
+    gateway_id: str = GW,
+    forward_url: str | None = None,
+    upstream_proxy: str | None = None,
+) -> GatewayRoute:
+    return GatewayRoute(
+        gateway_id=gateway_id,
+        forward_url=forward_url,
+        upstream_proxy=upstream_proxy,
+        on_upload=uploads if uploads is not None else Uploads(),
+    )
+
+
+async def put(
+    server: ProxyServer,
+    body: bytes = b"",
+    *,
+    code: str = "C0",
+    gateway_id: str = GW,
+) -> tuple[int, bytes]:
+    """Upload as the gateway does: to its data server, through the proxy."""
+    return await http_put(
+        ("127.0.0.1", server.port),
+        "www.data199.com",
+        f"80{gateway_id[6:]}:{gateway_id}:{code}",
+        body,
+    )
+
+
+def block(tx_counter: int = 1, received_at: int | None = None) -> bytes:
+    return type09_block(
+        SENSOR, received_at or int(time.time()), tx_counter, 21.5, 16.0, 55
+    )
+
+
+@pytest.fixture
+async def server(
+    hass: HomeAssistant, socket_enabled: None
+) -> AsyncIterator[ProxyServer]:
+    server = await async_get_proxy_server(hass, free_port())
+    yield server
+    await server.async_stop()
+
+
+async def test_local_reply(server: ProxyServer) -> None:
+    """Forwarding off: the upload is confirmed here, with the time in it."""
+    uploads = Uploads()
+    server.async_add_gateway(route(uploads))
+
+    status, reply = await put(server, block())
+
+    assert status == 200
+    assert len(reply) == 24
+    assert int.from_bytes(reply[:4], "big") == 1
+    assert abs(int.from_bytes(reply[8:12], "big") - time.time()) < 5
+    assert uploads == [("C0", block())]
+
+
+async def test_forward_relays_cloud_answer(server: ProxyServer, mock_api) -> None:
+    """Forwarding on: the gateway gets the cloud's answer, unchanged.
+
+    The request named www.data199.com; it went to the configured address
+    (tests can't reach the internet), with the gateway's own headers.
+    """
+    uploads = Uploads()
+    server.async_add_gateway(route(uploads, forward_url=cloud_url()))
+    body = block() + block(2)
+
+    status, reply = await put(server, body)
+
+    assert status == 200
+    assert int.from_bytes(reply[:4], "big") == 420  # the mock cloud's format
+    (upload,) = mock_api.state.gateway_uploads
+    assert upload["identify"] == f"803D4E01:{GW}:C0"
+    assert upload["content_type"] == "application/octet-stream"
+    assert upload["user_agent"] is None
+    assert upload["host"] == cloud_url().split("/")[2]  # not the gateway's Host
+    assert upload["body"] == body.hex().upper()
+    assert uploads == [("C0", body)]
+
+
+async def test_cloud_error_is_relayed(
+    server: ProxyServer, mock_api, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The cloud refuses: so does the proxy; the values are used anyway.
+
+    Warned about once, and told when it works again.
+    """
+    mock_api.state.gateway = "http500"
+    uploads = Uploads()
+    server.async_add_gateway(route(uploads, forward_url=cloud_url()))
+
+    assert (await put(server, block()))[0] == 500
+    assert (await put(server, block()))[0] == 500
+
+    assert len(uploads) == 2
+    warnings = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "answered gateway" in r.message
+    ]
+    assert len(warnings) == 1
+    assert f"{cloud_url()} answered gateway {GW} with HTTP 500" in warnings[0].message
+    mock_api.state.gateway = "ok"
+    assert (await put(server, block()))[0] == 200
+    assert "works again" in caplog.text
+
+
+async def test_cloud_unreachable(
+    server: ProxyServer, mock_api, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No cloud: HTTP 502, no confirmation; logged once, and when it works again."""
+    dead = f"http://127.0.0.1:{free_port()}/gateway/put"
+    server.async_add_gateway(route(forward_url=dead))
+
+    assert (await put(server, block()))[0] == 502
+    assert (await put(server, block()))[0] == 502
+    failures = [r for r in caplog.records if "Couldn't pass the data" in r.message]
+    assert len(failures) == 1
+    assert failures[0].levelno == logging.WARNING
+
+    server.async_add_gateway(route(forward_url=cloud_url()))
+    assert (await put(server, block()))[0] == 200
+    assert "works again" in caplog.text
+
+
+async def test_cloud_too_slow(
+    server: ProxyServer, mock_api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cloud doesn't answer in time: HTTP 502."""
+    monkeypatch.setattr(proxy_module, "FORWARD_TIMEOUT", 0.1)
+    mock_api.timeout_delay = 1
+    mock_api.state.gateway = "timeout"
+    server.async_add_gateway(route(forward_url=cloud_url()))
+
+    assert (await put(server, block()))[0] == 502
+
+
+async def test_forward_through_original_proxy(server: ProxyServer, mock_api) -> None:
+    """A gateway that had an HTTP proxy: forwarding goes through it."""
+    upstream = cloud_url().removesuffix("/gateway/put")
+    server.async_add_gateway(
+        route(forward_url="http://cloud.invalid/gateway/put", upstream_proxy=upstream)
+    )
+
+    status, reply = await put(server, block())
+
+    assert status == 200
+    assert int.from_bytes(reply[:4], "big") == 420
+    assert len(mock_api.state.gateway_uploads) == 1
+
+
+async def test_unknown_gateway_refused(
+    server: ProxyServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A gateway not set up here gets HTTP 403; warned about once."""
+    uploads = Uploads()
+    server.async_add_gateway(route(uploads))
+
+    assert (await put(server, block(), gateway_id=OTHER_GW))[0] == 403
+    assert (await put(server, block(), gateway_id=OTHER_GW))[0] == 403
+
+    assert uploads == []
+    assert caplog.text.count(f"Refusing data of gateway {OTHER_GW}") == 1
+
+
+async def test_gateway_id_any_case(server: ProxyServer) -> None:
+    """The gateway ID in the header may be lower case."""
+    uploads = Uploads()
+    server.async_add_gateway(route(uploads))
+
+    assert (await put(server, block(), gateway_id=GW.lower()))[0] == 200
+    assert len(uploads) == 1
+
+
+@pytest.mark.parametrize(
+    ("method", "headers"),
+    [
+        ("GET", {"HTTP_IDENTIFY": f"803D4E01:{GW}:C0"}),
+        ("PUT", {}),
+        ("PUT", {"HTTP_IDENTIFY": GW}),
+    ],
+)
+async def test_not_a_gateway_upload(
+    server: ProxyServer, method: str, headers: dict[str, str]
+) -> None:
+    """Other requests: HTTP 400, nothing handled."""
+    uploads = Uploads()
+    server.async_add_gateway(route(uploads))
+
+    async with (
+        aiohttp.ClientSession() as session,
+        session.request(
+            method, f"http://127.0.0.1:{server.port}/gateway/put", headers=headers
+        ) as response,
+    ):
+        assert response.status == 400
+    assert uploads == []
+
+
+async def test_handler_error_still_confirms(
+    server: ProxyServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An error handling the values doesn't cost the gateway its answer."""
+
+    def broken(code: str, body: bytes) -> None:
+        raise RuntimeError("boom")
+
+    server.async_add_gateway(
+        GatewayRoute(
+            gateway_id=GW, forward_url=None, upstream_proxy=None, on_upload=broken
+        )
+    )
+
+    status, reply = await put(server, block())
+
+    assert status == 200
+    assert len(reply) == 24
+    assert "Error handling an upload of gateway" in caplog.text
+
+
+async def test_gateway_resends_until_confirmed(server: ProxyServer, mock_api) -> None:
+    """Data the cloud didn't confirm comes again with the next upload."""
+    lan = MockGateways.with_gateways(
+        build_config(GW, use_proxy=True, proxy_host="127.0.0.1", proxy_port=server.port)
+    )
+    uploads = Uploads()
+    server.async_add_gateway(route(uploads, forward_url=cloud_url()))
+    first, second = block(1), block(2)
+
+    mock_api.state.gateway = "http500"
+    assert not await lan.upload(GW, first)
+    mock_api.state.gateway = "ok"
+    assert await lan.upload(GW, second)
+
+    assert [body for _, body in uploads] == [first, first + second]
+    assert [u["bytes"] for u in mock_api.state.gateway_uploads] == [64, 128]
+    assert lan.gateway(GW).pending == b""
+    lan.stop()
+
+
+# --- One server per port ---------------------------------------------------
+
+
+async def test_one_server_per_port(hass: HomeAssistant, server: ProxyServer) -> None:
+    """Asking again for the port gives the running server."""
+    assert await async_get_proxy_server(hass, server.port) is server
+
+
+async def test_stops_after_last_gateway(
+    hass: HomeAssistant, server: ProxyServer
+) -> None:
+    """Without gateways the server stops after STOP_DELAY, not at once."""
+    remove = server.async_add_gateway(route())
+    remove()
+    assert (await put(server, block()))[0] == 403  # still listening
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=STOP_DELAY + 1))
+    await hass.async_block_till_done()
+
+    assert (await put(server, block()))[0] == 0  # nobody listens
+    assert server.port not in hass.data["mobile_alerts"][PROXY_SERVERS]
+
+
+async def test_new_gateway_keeps_server(
+    hass: HomeAssistant, server: ProxyServer
+) -> None:
+    """A gateway added within STOP_DELAY (a reload) keeps the server running."""
+    server.async_add_gateway(route())()
+    server.async_add_gateway(route())
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=STOP_DELAY + 1))
+    await hass.async_block_till_done()
+
+    assert (await put(server, block()))[0] == 200
+
+
+async def test_delay_counts_from_last_removal(
+    hass: HomeAssistant, server: ProxyServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gateway removed again later gets the full delay, not the first one's."""
+    server.async_add_gateway(route())()  # stop due in STOP_DELAY
+    remove = server.async_add_gateway(route())
+    monkeypatch.setattr(proxy_module, "STOP_DELAY", 60.0)
+    remove()  # stop due in 60 s
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=STOP_DELAY + 1))
+    await hass.async_block_till_done()
+
+    assert (await put(server, block()))[0] == 403  # still listening
+
+
+async def test_old_remover_keeps_new_route(server: ProxyServer) -> None:
+    """Removing a replaced route doesn't remove the gateway's new one."""
+    old_remove = server.async_add_gateway(route())
+    new_uploads = Uploads()
+    server.async_add_gateway(route(new_uploads))
+
+    old_remove()
+
+    assert (await put(server, block()))[0] == 200
+    assert len(new_uploads) == 1
+
+
+async def test_port_in_use(hass: HomeAssistant, socket_enabled: None) -> None:
+    """A port in use: OSError, and a later attempt starts afresh."""
+    with socket.socket() as sock:
+        sock.bind(("0.0.0.0", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        with pytest.raises(OSError):
+            await async_get_proxy_server(hass, port)
+        assert port not in hass.data["mobile_alerts"][PROXY_SERVERS]
+
+    server = await async_get_proxy_server(hass, port)
+    await server.async_stop()
+
+
+async def test_started_once_when_asked_together(
+    hass: HomeAssistant, socket_enabled: None
+) -> None:
+    """Two callers at the same time share one server."""
+    port = free_port()
+    first = hass.async_create_task(async_get_proxy_server(hass, port))
+    second = hass.async_create_task(async_get_proxy_server(hass, port))
+
+    assert await first is await second
+    await (await first).async_stop()

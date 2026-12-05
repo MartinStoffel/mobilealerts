@@ -1,13 +1,14 @@
 """Data update coordinator for Mobile Alerts."""
 
+import dataclasses
 import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
@@ -22,12 +23,22 @@ from .const import (
     SCAN_INTERVAL_OVERRIDE_ENV,
     scan_interval_seconds,
 )
-from .models import DeviceConfig, Reading
+from .models import SOURCE_GATEWAY, DeviceConfig, Reading
+
+if TYPE_CHECKING:
+    from .gateways import GatewaySettings
 
 _LOGGER: Final = logging.getLogger(__name__)
 
 # Default time between updating data from Mobile Alerts API
 SCAN_INTERVAL = timedelta(minutes=SCAN_INTERVAL_MINUTES)
+
+# A device a gateway heard this recently counts as current even when a poll
+# fails (gateways upload about every 7 minutes)
+GATEWAY_FRESH = timedelta(minutes=20)
+
+# Keys of the cloud's bookkeeping: not carried over into a gateway reading
+_CLOUD_ONLY_KEYS: Final = frozenset({"idx", "c", "lb"})
 
 
 class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
@@ -36,6 +47,9 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
     Polls all its devices in one API request and keeps their readings
     (``data``: readings by device id). The hub has one for its devices;
     YAML devices share one per phone id.
+
+    The hub's gateways add readings between polls (add_gateway_readings):
+    a device's newest reading wins, whichever source it came from.
     """
 
     def __init__(
@@ -75,6 +89,8 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         self._read_after_poll: set[str] = set()
         # When the last poll request was sent (rate limit)
         self.last_request: datetime | None = None
+        # When a gateway reading of a device was last taken
+        self._heard: dict[str, datetime] = {}
 
     @property
     def device_ids(self) -> list[str]:
@@ -91,6 +107,7 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         if device_id in self._device_ids:
             self._device_ids.remove(device_id)
         self._read_after_poll.discard(device_id)
+        self._heard.pop(device_id, None)
         if self.data and device_id in self.data:
             self.data = {
                 key: value for key, value in self.data.items() if key != device_id
@@ -108,10 +125,46 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
     def is_current(self, device_id: str) -> bool:
         """Whether a device's reading is current, so its entities available.
 
-        Yes if the last poll worked, or if the device was read after it (a
-        device added since then).
+        Yes if the last poll worked, if the device was read after it (a
+        device added since then), or if a gateway heard it lately.
         """
-        return self.last_update_success or device_id in self._read_after_poll
+        return (
+            self.last_update_success
+            or device_id in self._read_after_poll
+            or self._heard_lately(device_id)
+        )
+
+    def _heard_lately(self, device_id: str) -> bool:
+        heard = self._heard.get(device_id)
+        return heard is not None and dt_util.utcnow() - heard < GATEWAY_FRESH
+
+    @callback
+    def add_gateway_readings(self, readings: Iterable[Reading]) -> None:
+        """Take readings a gateway uploaded and update the entities.
+
+        Only for polled devices (the gateway hears neighbours' sensors too),
+        and only readings newer than what the device has: a gateway sends
+        unconfirmed data again, and the cloud may have been faster. Values
+        the gateway doesn't provide (e.g. MA10880 key press counts) are kept
+        from the previous reading. The poll schedule doesn't change.
+        """
+        data = dict(self.data or {})
+        now = dt_util.utcnow()
+        changed = False
+        for reading in readings:
+            if reading.device_id not in self._device_ids:
+                continue
+            current = data.get(reading.device_id)
+            if current is not None:
+                if not _is_newer(reading, current):
+                    continue
+                reading = _with_kept_values(reading, current)
+            data[reading.device_id] = reading
+            self._heard[reading.device_id] = now
+            changed = True
+        if changed:
+            self.data = data
+            self.async_update_listeners()
 
     def add_readings(self, readings: Mapping[str, Reading]) -> None:
         """Keep readings of devices just added; other entities aren't updated.
@@ -166,16 +219,49 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             self._read_after_poll.difference_update(requested)
         # Devices added while the request ran keep the reading they were
         # added with; devices removed meanwhile are dropped
+        current = self.data or {}
         added = {
             device_id: reading
-            for device_id, reading in (self.data or {}).items()
+            for device_id, reading in current.items()
             if device_id in self._device_ids and device_id not in requested
+        }
+        # A gateway's reading newer than the cloud's stays, while it's fresh
+        heard = {
+            device_id: reading
+            for device_id, reading in current.items()
+            if reading.source == SOURCE_GATEWAY
+            and self._heard_lately(device_id)
+            and (device_id not in readings or _is_newer(reading, readings[device_id]))
         }
         return {
             device_id: reading
-            for device_id, reading in {**readings, **added}.items()
+            for device_id, reading in {**readings, **added, **heard}.items()
             if device_id in self._device_ids
         }
+
+
+def _is_newer(reading: Reading, than: Reading) -> bool:
+    """Whether a reading is newer than another (no time: never newer)."""
+    if reading.last_seen is None:
+        return False
+    return than.last_seen is None or reading.last_seen > than.last_seen
+
+
+def _with_kept_values(reading: Reading, previous: Reading) -> Reading:
+    """A gateway reading, with the values only the previous reading has."""
+    kept = {
+        key: value
+        for key, value in previous.measurement.items()
+        if key not in reading.measurement and key not in _CLOUD_ONLY_KEYS
+    }
+    if not kept:
+        return reading
+    measurement = {**reading.measurement, **kept}
+    return dataclasses.replace(
+        reading,
+        measurement=measurement,
+        attributes={**reading.attributes, "measurement": measurement},
+    )
 
 
 @dataclass
@@ -186,11 +272,16 @@ class RuntimeData:
     compares them with the subentries to find what changed.
     add_device_entities: set by the sensor platform; adds the entities of a
     device added to the hub.
+    gateways: the gateways set up (their settings, see gateways.py), by
+    subentry id. gateway_stops: by subentry id, the functions that stop
+    taking a gateway's uploads.
     """
 
     coordinator: MobileAlertsCoordinator
     devices: dict[str, DeviceConfig] = field(default_factory=dict)
     add_device_entities: Callable[[ConfigSubentry], None] | None = None
+    gateways: "dict[str, GatewaySettings]" = field(default_factory=dict)
+    gateway_stops: dict[str, CALLBACK_TYPE] = field(default_factory=dict)
 
 
 type MobileAlertsConfigEntry = ConfigEntry[RuntimeData]

@@ -54,10 +54,12 @@ from .const import (
     HUB_TITLE,
     HUB_UNIQUE_ID,
     SUBENTRY_DEVICE,
+    SUBENTRY_GATEWAY,
 )
 from .coordinator import async_keep_pending_readings
 from .device import DEVICE_MODELS, find_all_matching_models
 from .entries import is_hub, ui_device_ids, yaml_device_ids
+from .gateway_flow import GatewaySubentryFlow
 from .models import DeviceConfig, Reading
 from .web_viewer import (
     PhoneSensor,
@@ -485,10 +487,13 @@ class MobileAlertsConfigFlow(_DeviceSteps, ConfigFlow, domain=DOMAIN):
     def async_get_supported_subentry_types(
         cls, config_entry: ConfigEntry
     ) -> dict[str, type[ConfigSubentryFlow]]:
-        """Devices can be added to the hub (not to 2.x device entries)."""
+        """Devices and gateways can be added to the hub (not to 2.x entries)."""
         if not is_hub(config_entry):
             return {}
-        return {SUBENTRY_DEVICE: DeviceSubentryFlow}
+        return {
+            SUBENTRY_DEVICE: DeviceSubentryFlow,
+            SUBENTRY_GATEWAY: GatewaySubentryFlow,
+        }
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None

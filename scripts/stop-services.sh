@@ -10,6 +10,13 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
+# Ports of the test instance: the one start-ha.sh used, else HA_PORT, else 8123
+if [ -f /tmp/ha_server.port ]; then
+    HA_PORT=$(cat /tmp/ha_server.port)
+fi
+HA_PORT=${HA_PORT:-8123}
+MOCK_SERVER_PORT=${MOCK_API_PORT:-8888}
+
 echo -e "${BLUE}Stopping test servers...${NC}"
 echo ""
 
@@ -51,11 +58,11 @@ if [ -f /tmp/ha_server.pid ]; then
             echo -e "${YELLOW}Force killing Home Assistant...${NC}"
             kill -9 $PID 2>/dev/null || true
         fi
-        rm /tmp/ha_server.pid
+        rm -f /tmp/ha_server.pid /tmp/ha_server.port
         echo -e "${GREEN}✓ Home Assistant stopped${NC}"
     else
         echo -e "${YELLOW}Home Assistant was not running${NC}"
-        rm /tmp/ha_server.pid
+        rm -f /tmp/ha_server.pid /tmp/ha_server.port
     fi
 else
     echo -e "${YELLOW}Home Assistant PID file not found${NC}"
@@ -66,25 +73,25 @@ echo ""
 # Kill any remaining processes on the ports
 echo -e "${YELLOW}Cleaning up any remaining processes...${NC}"
 
-# Kill process on port 8123 (Home Assistant)
+# Kill process on the Home Assistant test port
 if command -v lsof &> /dev/null; then
-    if lsof -Pi :8123 -sTCP:LISTEN -t >/dev/null 2>&1; then
-        PID=$(lsof -Pi :8123 -sTCP:LISTEN -t)
-        echo -e "${YELLOW}Found process on port 8123: $PID${NC}"
+    if lsof -Pi :${HA_PORT} -sTCP:LISTEN -t >/dev/null 2>&1; then
+        PID=$(lsof -Pi :${HA_PORT} -sTCP:LISTEN -t)
+        echo -e "${YELLOW}Found process on port ${HA_PORT}: $PID${NC}"
         kill $PID 2>/dev/null || true
         sleep 1
         kill -9 $PID 2>/dev/null || true
-        echo -e "${GREEN}✓ Killed process on port 8123${NC}"
+        echo -e "${GREEN}✓ Killed process on port ${HA_PORT}${NC}"
     fi
 
-    # Kill process on port 8888 (Mock API Server)
-    if lsof -Pi :8888 -sTCP:LISTEN -t >/dev/null 2>&1; then
-        PID=$(lsof -Pi :8888 -sTCP:LISTEN -t)
-        echo -e "${YELLOW}Found process on port 8888: $PID${NC}"
+    # Kill process on the Mock API Server port
+    if lsof -Pi :${MOCK_SERVER_PORT} -sTCP:LISTEN -t >/dev/null 2>&1; then
+        PID=$(lsof -Pi :${MOCK_SERVER_PORT} -sTCP:LISTEN -t)
+        echo -e "${YELLOW}Found process on port ${MOCK_SERVER_PORT}: $PID${NC}"
         kill $PID 2>/dev/null || true
         sleep 1
         kill -9 $PID 2>/dev/null || true
-        echo -e "${GREEN}✓ Killed process on port 8888${NC}"
+        echo -e "${GREEN}✓ Killed process on port ${MOCK_SERVER_PORT}${NC}"
     fi
 fi
 

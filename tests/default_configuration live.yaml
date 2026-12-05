@@ -8,8 +8,9 @@ logger:
   logs:
     custom_components.mobile_alerts: debug
 
-# Enable HTTP API
+# Enable HTTP API. Port: HA_PORT environment variable (scripts/start-ha.sh), default 8123
 http:
+  server_port: !env_var HA_PORT 8123
 
 # Enable WebSocket API
 websocket_api:

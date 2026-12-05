@@ -56,7 +56,7 @@ This is why the integration shows up in Home Assistant UI.
 
 ### 2. Open Home Assistant UI
 
-Open your browser to: **http://localhost:8123**
+Open your browser to: **http://localhost:8123** (or the port in [`HA_PORT`](#ha_port))
 
 Attention: port forwarding in VS Code 8123 to localhost:8123 must be active, because HA runs in dev container connected via WDSL or SSH remote extension.
 
@@ -539,6 +539,20 @@ Change the mock server port:
 export MOCK_API_PORT=9999
 bash scripts/start-ha.sh
 ```
+
+### `HA_PORT`
+
+Run the test Home Assistant on another port than 8123, e.g. when another Home Assistant already uses 8123 on the same machine:
+
+```bash
+export HA_PORT=8125
+bash scripts/start-ha.sh    # UI: http://localhost:8125
+bash scripts/stop-services.sh
+```
+
+- `config/configuration.yaml` reads the port with `server_port: !env_var HA_PORT 8123` (Home Assistant has no command line option for it). `start-ha.sh` adds that line to older test configs by itself.
+- `stop-services.sh` stops the port that `start-ha.sh` used (remembered in `/tmp/ha_server.port`), so it doesn't touch a Home Assistant on 8123.
+- In the devcontainer, forward the new port in VS Code (**Ports** panel → Forward a Port), because only 8123 is mapped by default.
 
 ---
 

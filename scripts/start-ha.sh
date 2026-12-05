@@ -6,6 +6,8 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 MOCK_SERVER_PORT=${MOCK_API_PORT:-8888}
+# Home Assistant port; config/configuration.yaml reads it via !env_var HA_PORT
+export HA_PORT=${HA_PORT:-8123}
 HA_CONFIG_DIR="$PROJECT_ROOT/config"
 WORKSPACE_DIR="$PROJECT_ROOT"
 
@@ -131,6 +133,20 @@ if [ ! -f "$HA_CONFIG_DIR/configuration.yaml" ]; then
     echo ""
 fi
 
+# Older test configs have no server_port: add it so HA_PORT takes effect
+if ! grep -q "server_port" "$HA_CONFIG_DIR/configuration.yaml"; then
+    if grep -qE '^http:[[:space:]]*$' "$HA_CONFIG_DIR/configuration.yaml"; then
+        sed -i -E 's/^http:[[:space:]]*$/http:\n  server_port: !env_var HA_PORT 8123/' "$HA_CONFIG_DIR/configuration.yaml"
+        echo -e "${GREEN}✓ Added 'server_port: !env_var HA_PORT 8123' to configuration.yaml${NC}"
+    elif [ "$HA_PORT" != "8123" ]; then
+        echo -e "${RED}✗ configuration.yaml has no 'http:' section, so HA would ignore HA_PORT=${HA_PORT}.${NC}"
+        echo "  Add this, then start again:"
+        echo "    http:"
+        echo "      server_port: !env_var HA_PORT 8123"
+        exit 1
+    fi
+fi
+
 # Create symlink to custom_components if it doesn't exist
 if [ ! -L "$HA_CONFIG_DIR/custom_components" ]; then
     echo -e "${GREEN}Creating symlink to custom_components...${NC}"
@@ -140,13 +156,15 @@ if [ ! -L "$HA_CONFIG_DIR/custom_components" ]; then
 fi
 
 # Check if Home Assistant is already running
-if curl -s "http://localhost:8123" > /dev/null 2>&1; then
-    echo -e "${YELLOW}⚠ Home Assistant is already running on port 8123${NC}"
+if curl -s "http://localhost:${HA_PORT}" > /dev/null 2>&1; then
+    echo -e "${YELLOW}⚠ Something is already answering on port ${HA_PORT} (Home Assistant?)${NC}"
+    echo "  To start a test instance on another port: HA_PORT=8125 bash scripts/start-ha.sh"
     echo -e "${BLUE}Opening browser in 2 seconds...${NC}"
     sleep 2
 else
     echo -e "${GREEN}Starting Home Assistant...${NC}"
     echo "Config directory: $HA_CONFIG_DIR"
+    echo "Port: $HA_PORT"
     echo ""
 
     # Start Home Assistant with proper environment variable passing
@@ -160,11 +178,12 @@ else
     fi
     HA_PID=$!
     echo $HA_PID > /tmp/ha_server.pid
+    echo $HA_PORT > /tmp/ha_server.port
 
     # Wait for Home Assistant to start
     echo "Waiting for Home Assistant to start (this may take 30-60 seconds)..."
     WAIT_COUNT=0
-    while ! curl -s "http://localhost:8123" > /dev/null 2>&1; do
+    while ! curl -s "http://localhost:${HA_PORT}" > /dev/null 2>&1; do
         sleep 1
         WAIT_COUNT=$((WAIT_COUNT + 1))
         if [ $WAIT_COUNT -gt 120 ]; then
@@ -183,7 +202,7 @@ echo -e "${GREEN}Test Environment Ready!${NC}"
 echo -e "${BLUE}========================================${NC}"
 echo ""
 echo -e "${YELLOW}Next steps:${NC}"
-echo "1. Home Assistant UI: http://localhost:8123"
+echo "1. Home Assistant UI: http://localhost:${HA_PORT}"
 echo "2. Settings → Devices & Services → Add Integration"
 echo "3. Search for 'Mobile Alerts' and select it"
 
@@ -192,10 +211,15 @@ if [ "$USE_MOCK_API" = true ]; then
     echo ""
     echo -e "${YELLOW}Test Device IDs (Mock API):${NC}"
     echo "  090005AC99E1 - MA10100 (Thermometer)"
-    echo "  090005AC99E2 - MA10200 (Thermo-Hygrometer)"
+    echo "  090005AC99E2 - MA10300 (Thermo-Hygrometer)"
     echo "  090005AC99E3 - MA10230 (Room Climate Station)"
-    echo "  107EEEB46F00 - MA10300 (Cable Sensor) ← Ambiguous with MA10350"
-    echo "  107EEEB46F02 - MA10350 (Water Detector) ← Ambiguous with MA10300"
+    echo "  090005AC99E4 - MA10238 (Air Pressure Station)"
+    echo "  030005AC99E8 - MA10200 (Thermo-Hygrometer) ← model question"
+    echo "  0B0005AC99E6 - MA10660 (Anemometer)"
+    echo "  180005AC99E7 - MA10870 (Voltage Monitor) ← model question"
+    echo "  107EEEB46F00 - MA10300 (Cable Sensor) ← model question"
+    echo "  107EEEB46F02 - MA10350 (Water Detector) ← model question"
+    echo "  150005AC99E5 - MA10650 (Rain Gauge)"
     echo "  1200099803A1 - MA10800 (Window Contact)"
     echo "  1200099803A2 - MA10880 (Wireless Switch)"
     echo ""

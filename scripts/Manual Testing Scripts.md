@@ -276,7 +276,7 @@ Then on GitHub:
 
 1. `python -m pytest tests` → all pass (`test_api.py` now runs against the mock server over real HTTP).
 2. `bash scripts/start-ha.sh`: Mock API, poll interval **30**. Add `090005AC99E3` and `1200099803A1` (if they're not there yet).
-3. `curl -X POST localhost:8888/control -d '{"mode": "success_false"}'` → within 30 s all entities become **unavailable**, and the log has one line `Error fetching MobileAlertsCoordinator data: Error communicating with API: API error 99: Mock error (mode success_false)`. (Before: values stayed and nothing was logged.)
+3. `curl -X POST localhost:8888/control -d '{"mode": "success_false"}'` → within 30 s all entities become **unavailable**, and the log has one line `Error fetching MobileAlertsCoordinator data: Error communicating with API: API error 99: Mock error (mode success_false)`. (Before: the poll counted as successful, so the entities showed *unknown* instead of unavailable, and an `API error: 99` line was logged on every poll.)
 4. `curl -X POST localhost:8888/control -d '{"mode": "ok"}'` → values are back within 30 s; the log says `Fetching MobileAlertsCoordinator data recovered`.
 5. Same with `{"mode": "http400"}` (the issue #54 symptom) → unavailable, log line ends with `HTTP 400`; `ok` → back.
 6. `curl -X POST localhost:8888/control -d '{"drop": "1200099803A1"}'`, wait a minute → `grep "not found in API response" config/home-assistant.log` finds nothing at ERROR level any more (before: one error per entity and poll). The dropped device's entities show "unknown" for now; Step 6 makes them unavailable. `{"restore": "1200099803A1"}` afterwards.

@@ -110,14 +110,15 @@ async def test_local_reply(server: ProxyServer) -> None:
     """Forwarding off: the upload is confirmed here, with the time in it."""
     uploads = Uploads()
     server.async_add_gateway(route(uploads))
+    body = block()  # once: block() takes the current second
 
-    status, reply = await put(server, block())
+    status, reply = await put(server, body)
 
     assert status == 200
     assert len(reply) == 24
     assert int.from_bytes(reply[:4], "big") == 1
     assert abs(int.from_bytes(reply[8:12], "big") - time.time()) < 5
-    assert uploads == [("C0", block())]
+    assert uploads == [("C0", body)]
 
 
 def test_local_reply_is_the_clouds() -> None:

@@ -473,6 +473,17 @@ async def test_answer_address(lan: MockGateways) -> None:
     assert GatewayConfig.from_bytes(config.raw).address == "192.168.1.50"
 
 
+async def test_mock_uploads_only_for_gateways_set(lan: MockGateways) -> None:
+    """The mock's CLI uploads only for gateways set in this run, not to the
+    stand-in proxy a gateway starts with (the Garage's 192.168.1.10)."""
+    assert lan.uploading() == []
+
+    before = await async_get_config(GW1, target=LOCAL, **_where(lan))
+    await async_set_proxy(before, HOME_ASSISTANT, target=LOCAL, **_where(lan))
+
+    assert [gateway.gateway_id for gateway in lan.uploading()] == [GW1]
+
+
 async def test_set_proxy_without_reboot(lan: MockGateways) -> None:
     """reboot=False sends no reboot command."""
     before = await async_get_config(GW1, target=LOCAL, **_where(lan))

@@ -28,7 +28,10 @@ proxy they would go to the real cloud; the mock drops them):
                     next upload, as MMMMobileAlerts describes.
 Every upload is recorded in .uploads as (gateway ID, code, bytes, status).
 The CLI uploads a message of sensor 090005AC99E2 (type 09, an MA10300 of
-tests/mock_api_server.py) every --upload-every seconds.
+tests/mock_api_server.py) every --upload-every seconds, only for gateways
+whose settings were set in this run (.set_in_run): the proxy a gateway
+starts with is a stand-in (e.g. the Garage's 192.168.1.10), nothing is sent
+there.
 """
 
 from __future__ import annotations
@@ -183,6 +186,8 @@ class FakeGateway:
     down_until: float = 0.0
     # Sensor messages not confirmed yet
     pending: bytearray = field(default_factory=bytearray)
+    # Its settings were set since the mock started
+    set_in_run: bool = False
 
     @property
     def is_up(self) -> bool:
@@ -281,6 +286,7 @@ class MockGateways(asyncio.DatagramProtocol):
                 self._reply(gateway, addr)
             elif command == 4 and len(data) == SET_CONFIG_SIZE and self.take_settings:
                 gateway.config[15:CONFIG_SIZE] = data[10:SET_CONFIG_SIZE]
+                gateway.set_in_run = True
             elif command == 5:
                 gateway.down_until = time.monotonic() + self.reboot_seconds
                 self._timers.append(
@@ -327,6 +333,14 @@ class MockGateways(asyncio.DatagramProtocol):
         )
         return status if len(content) == 24 or status != 200 else 0
 
+    def uploading(self) -> list[FakeGateway]:
+        """The gateways the CLI uploads for: up, proxy on, set in this run."""
+        return [
+            gateway
+            for gateway in self.gateways
+            if gateway.is_up and gateway.proxy is not None and gateway.set_in_run
+        ]
+
     async def upload(self, gateway_id: str, *blocks: bytes) -> bool:
         """Upload sensor messages, with those not confirmed before.
 
@@ -343,7 +357,7 @@ class MockGateways(asyncio.DatagramProtocol):
 
 
 async def _upload_forever(mock: MockGateways, every: float) -> None:
-    """Every gateway uploads a message of 090005AC99E2 now and then."""
+    """Gateways set in this run upload a message of 090005AC99E2 now and then."""
     tx_counter = 0
     while True:
         await asyncio.sleep(every)
@@ -353,9 +367,8 @@ async def _upload_forever(mock: MockGateways, every: float) -> None:
         block = type09_block(
             "090005AC99E2", now, tx_counter, temperature, temperature - 5, 50
         )
-        for gateway in mock.gateways:
-            if gateway.is_up and gateway.proxy is not None:
-                await mock.upload(gateway.gateway_id, block)
+        for gateway in mock.uploading():
+            await mock.upload(gateway.gateway_id, block)
 
 
 async def _serve(host: str, port: int, upload_every: float) -> None:

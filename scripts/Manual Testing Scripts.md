@@ -915,7 +915,7 @@ New: **Add gateway** on the Mobile Alerts hub. Home Assistant becomes the gatewa
 Setup: `bash scripts/start-ha.sh` with **Mock API**. It now also sets `MOBILE_ALERTS_GATEWAY_UDP_PORT=18003` and `MOBILE_ALERTS_GATEWAY_FORWARD_URL`, so Home Assistant talks to the mock gateways and forwards to the mock cloud. The hub must have device `090005AC99E2` (add it if not). Restart Home Assistant.
 
 1. `python -m pytest tests` → all pass. New: `test_gateway_proxy.py`, `test_gateway_hub.py`; more tests in `test_coordinator.py`, `test_gateway_config.py`, `test_mock_api_server.py`, `test_translations.py`.
-2. **Mock gateways.** In terminal 2: `python3 tests/mock_gateway.py --host 0.0.0.0 --upload-every 30`. (`0.0.0.0` so the search reaches it. A gateway uploads only while its proxy is on.)
+2. **Mock gateways.** In terminal 2: `python3 tests/mock_gateway.py --host 0.0.0.0 --upload-every 30`. (`0.0.0.0` so the search reaches it. A mock gateway uploads only after Home Assistant has set its proxy; the Garage's starting proxy 192.168.1.10 is a stand-in and gets nothing.)
 3. **Add the gateway.** Mobile Alerts → **Add gateway** → **Search the network**.
    → A list with `MOBILEALERTS-Gateway · 803D4E01 · <address>` and `Garage · 803D4E02 · <address>`. (If the search finds nothing, the dialog says so and asks for the address: enter `127.0.0.1`.)
    Choose `803D4E01`. → **Gateway settings**:

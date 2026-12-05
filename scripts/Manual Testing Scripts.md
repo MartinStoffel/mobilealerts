@@ -238,6 +238,8 @@ Expected: `No differences.` Each line otherwise names one changed field, for exa
 
 Each step of the current refactoring ends with a test card. Run the automated tests first (VS Code task **Pytest**, or `python -m pytest tests`), then the manual checks.
 
+**Restart Home Assistant after checking out or pulling a new step** (`bash scripts/stop-services.sh`, then `bash scripts/start-ha.sh`, or the card's reset). Home Assistant loads the integration's code only at startup; reloading an entry or restarting from the UI is fine too, but a Home Assistant that was started before the new code keeps running the old one.
+
 ### Step 1 — Mock API you can steer
 
 1. `bash scripts/reset-ha.sh` (option 2), then `bash scripts/start-ha.sh`: choose **1 (Mock API)** and poll interval **30**.

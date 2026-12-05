@@ -18,6 +18,11 @@ For each upload of a gateway set up here:
 
 Uploads of gateways not set up here are refused.
 
+Capture: with debug logging on, every upload is logged as one line of JSON
+on the logger ``custom_components.mobile_alerts.capture``: the gateway's
+headers and data and the answer it got. scripts/anonymise_capture.py turns
+such a log into test data without the gateway's and the sensors' IDs.
+
 One server per port, shared by the hub and the "Add gateway" dialog
 (:func:`async_get_proxy_server`). It stops a few seconds after its last
 gateway is gone, so a reload of the hub doesn't drop the port.
@@ -29,6 +34,7 @@ Copyright (c) 2021 PlusPlus-ua); the protocol from MMMMobileAlerts' notes.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import struct
 import time
@@ -46,6 +52,8 @@ from homeassistant.helpers.event import async_call_later
 from ..const import DOMAIN
 
 _LOGGER: Final = logging.getLogger(__name__)
+# custom_components.mobile_alerts.capture: one line per upload (see above)
+_CAPTURE: Final = logging.getLogger(f"{__name__.rsplit('.', 2)[0]}.capture")
 
 IDENTIFY_HEADER: Final = "HTTP_IDENTIFY"
 CODE_BOOT: Final = "00"
@@ -82,7 +90,7 @@ def local_reply(now: float | None = None) -> bytes:
     """The confirmation when the data isn't forwarded (24 bytes).
 
     python-mobilealerts' answer; it carries the UTC time, which the gateway
-    takes over. (Whether the cloud's answer differs is checked in Step 14b.)
+    takes over. (To compare with the cloud's answer: capture, see above.)
     """
     timestamp = int(time.time() if now is None else now)
     return struct.pack(">IIIIII", 1, 0, timestamp, 1, 0x1761D480, 1)
@@ -240,15 +248,27 @@ class ProxyServer:
             # The data still goes on to the cloud
             _LOGGER.exception("Error handling an upload of gateway %s", gateway_id)
         if route.forward_url is None:
-            return web.Response(
+            response = web.Response(
                 body=local_reply(), content_type="application/octet-stream"
             )
-        return await self._async_forward(route, request, body)
+            answered_by = "home_assistant"
+        elif (forwarded := await self._async_forward(route, request, body)) is None:
+            response = web.Response(status=502)
+            answered_by = "nobody"
+        else:
+            response = forwarded
+            answered_by = "data_server"
+        if _CAPTURE.isEnabledFor(logging.DEBUG):
+            _log_capture(gateway_id, code, request, body, response, answered_by)
+        return response
 
     async def _async_forward(
         self, route: GatewayRoute, request: web.Request, body: bytes
-    ) -> web.Response:
-        """Send the upload on to the data server; relay its answer."""
+    ) -> web.Response | None:
+        """Send the upload on to the data server; relay its answer.
+
+        None: the data server wasn't reached.
+        """
         assert route.forward_url is not None
         assert self._session is not None
         headers = {
@@ -275,7 +295,7 @@ class ProxyServer:
                 "keeps it and sends it again",
                 err.__class__.__name__ if not str(err) else err,
             )
-            return web.Response(status=502)
+            return None
         if response.status != 200:
             # Not confirmed either: the gateway keeps the data
             self._forward_failed(
@@ -292,12 +312,6 @@ class ProxyServer:
                 route.gateway_id,
                 route.forward_url,
             )
-        _LOGGER.debug(
-            "Data server answered gateway %s: HTTP %d, %s",
-            route.gateway_id,
-            response.status,
-            content.hex().upper(),
-        )
         reply_headers = {}
         if content_type := response.headers.get(hdrs.CONTENT_TYPE):
             reply_headers[hdrs.CONTENT_TYPE] = content_type
@@ -321,6 +335,36 @@ class ProxyServer:
             else (route.gateway_id, route.forward_url)
         )
         _LOGGER.warning(message, *names, detail)
+
+
+def _log_capture(
+    gateway_id: str,
+    code: str,
+    request: web.Request,
+    body: bytes,
+    response: web.Response,
+    answered_by: str,
+) -> None:
+    """Log an upload and the answer as one line of JSON (capture).
+
+    answered_by: data_server (its answer relayed), home_assistant (confirmed
+    here, forwarding off) or nobody (the data server wasn't reached).
+    """
+    reply = response.body if isinstance(response.body, bytes) else b""
+    _CAPTURE.debug(
+        "Upload %s",
+        json.dumps(
+            {
+                "gateway": gateway_id,
+                "code": code,
+                "headers": dict(request.headers),
+                "body": body.hex().upper(),
+                "status": response.status,
+                "reply": reply.hex().upper(),
+                "answered_by": answered_by,
+            }
+        ),
+    )
 
 
 async def async_get_proxy_server(hass: HomeAssistant, port: int) -> ProxyServer:

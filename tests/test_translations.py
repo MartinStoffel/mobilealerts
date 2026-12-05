@@ -4,6 +4,7 @@ Home Assistant reads translations/*.json for custom integrations; a missing
 key shows up as a bare key (or nothing) in the UI.
 """
 
+import inspect
 import json
 import re
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from custom_components.mobile_alerts import ISSUE_FOREIGN_ENTRY, ISSUE_NEWER_ENTRIES
+from custom_components.mobile_alerts.config_flow import HubOptionsFlow
 
 PACKAGE = Path(__file__).parent.parent / "custom_components" / "mobile_alerts"
 LANGUAGE_FILES = [
@@ -18,6 +20,10 @@ LANGUAGE_FILES = [
     *sorted(PACKAGE.glob("translations/*.json")),
 ]
 CONFIG_FLOW = (PACKAGE / "config_flow.py").read_text(encoding="utf-8")
+# The hub's options dialog (3.1): its messages are under "options"
+OPTIONS_FLOW = inspect.getsource(HubOptionsFlow)
+OPTIONS_ERRORS = set(re.findall(r'errors\["base"\] = "(\w+)"', OPTIONS_FLOW))
+CONFIG_FLOW = CONFIG_FLOW.replace(OPTIONS_FLOW, "")
 
 ERRORS = set(re.findall(r'errors\["base"\] = "(\w+)"', CONFIG_FLOW)) | set(
     re.findall(r'_Detection\(error="(\w+)"\)', CONFIG_FLOW)
@@ -85,6 +91,25 @@ def test_add_device_messages(path: Path):
     assert {"already_configured", "device_not_supported", "devices_added"} <= set(
         device["abort"]
     )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        PACKAGE / "strings.json",
+        PACKAGE / "translations" / "en.json",
+        PACKAGE / "translations" / "de.json",
+    ],
+    ids=lambda path: path.name,
+)
+def test_options_messages(path: Path):
+    """The hub's options (other languages fall back to English)."""
+    assert OPTIONS_ERRORS == {"no_gateway"}
+    options = _load(path)["options"]
+    init = options["step"]["init"]
+    assert init["title"]
+    assert set(init["data"]) == set(init["data_description"]) == {"poll_cloud"}
+    assert set(options["error"]) == OPTIONS_ERRORS
 
 
 @pytest.mark.parametrize("path", LANGUAGE_FILES, ids=lambda path: path.name)

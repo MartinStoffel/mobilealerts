@@ -938,9 +938,72 @@ Setup: `bash scripts/start-ha.sh` with **Mock API**. It now also sets `MOBILE_AL
    - Error *The gateway took the setting but sent nothing to Home Assistant*: TCP port 8099 is blocked on the Pi (firewall). The gateway has its original setting again.
    - Error *No gateway answered at …, UDP port 8003*: Home Assistant's host can't reach the gateway there. Run `python3 scripts/discover_gateways.py --target <gateway IP>` **on the same host as Home Assistant**: if that finds nothing either, the router or a firewall between the two networks doesn't pass UDP port 8003. For the next steps the way back matters too: the gateway must reach Home Assistant's address on TCP port 8099 through the router (the dialog checks that and otherwise shows *sent nothing to Home Assistant*).
    - Error *No gateway answered at …, UDP port 18003*: Home Assistant still runs with the mock settings. Home Assistant's own restart keeps them; stop it and start it with `bash scripts/start-ha.sh` → **Real Mobile Alerts API**. Check with `tr '\0' '\n' < /proc/$(cat /tmp/ha_server.pid)/environ | grep MOBILE_ALERTS`: nothing about `GATEWAY_UDP_PORT` may be listed. The text must say UDP port **8003**.
-10. Within about 7 minutes (at once if a sensor reports an event, e.g. a door contact opens), your sensors' **Last seen** jumps, and the Mobile Alerts app still shows new values. With the debug log on, the log has *Data server answered gateway …: HTTP 200, <hex>*. **Please tell me that line's status and hex** (the cloud's answer, 24 bytes; it holds a time, no IDs. If you see your gateway ID's 12 digits in it, replace them). Step 14b decides the local answer from it.
+10. Within about 7 minutes (at once if a sensor reports an event, e.g. a door contact opens), your sensors' **Last seen** jumps, and the Mobile Alerts app still shows new values. To capture the cloud's answer, see Step 14b, step 10.
 11. **Resend with real hardware (optional, D1).** Stop Home Assistant, start it with `MOBILE_ALERTS_GATEWAY_FORWARD_URL=http://127.0.0.1:9/gateway/put` in front of `bash scripts/start-ha.sh` (port 9: nobody listens). → Uploads get no confirmation: the log warns once *Couldn't pass the data of gateway …*, the gateway's green LED blinks constantly, and the app gets no new values. After 15–20 minutes, restart normally. → The next upload in the log (*code C0, N bytes*) is bigger than usual (the kept messages), the LED stops blinking, and the app fills the gap. Tell me N and roughly how long the LED blinked.
 12. **Remove** the gateway (⋮ → Delete). → The discover script shows your original setting again (`Proxy: off, …`), and the app keeps updating.
+
+### Step 14b — "Poll the cloud" option, capture mode (3.1)
+
+New:
+
+- **Option *Poll the Mobile Alerts cloud*** (Mobile Alerts → ⚙ **Configure**), on by default.
+  - **Off:** Home Assistant reads the cloud only when it starts and when you add a device. After that only the gateways update the values.
+  - **Availability with polling off:** a device goes unavailable when its newest reading is older than 6 transmit periods of its sensor type. That's 42 min for most sensors, 21 min for MA10320/MA10250 (type 09/0E), 12 h for the rain sensor. Sensors that send only on events (contacts, buttons) never go unavailable. The periods come from python-mobilealerts.
+  - **Needs a gateway:** you can turn polling off only once a gateway is added. While no gateway runs (removed, or its port taken), the cloud is polled anyway.
+  - **Applies at once:** no reload. Turning polling back on reads the cloud right away.
+- **Starting without the cloud:** with a gateway, a failed cloud read at start no longer stops Mobile Alerts. Before, it showed *Retrying setup*, and the gateway's data was refused meanwhile. Now the entities wait for the gateway's next upload or the next poll. Without gateways nothing changes.
+- **Capture:** with debug logging on, every gateway upload is one log line *Upload {…}* (logger `custom_components.mobile_alerts.capture`). The line holds the gateway's headers and data and the answer it got. It replaces the debug line *Data server answered gateway …*.
+  - `scripts/anonymise_capture.py` turns a log into test data. It invents new IDs for the gateway and the sensors; the sensor type stays.
+  - It writes nothing if a real ID would be left.
+- **Not yet:** the local answer stays python-mobilealerts' until a capture of the real cloud's answer exists.
+
+Setup:
+- Start with `bash scripts/start-ha.sh` → **Mock API**, poll interval 30 s.
+- Run the mock gateways in terminal 2: `python3 tests/mock_gateway.py --host 0.0.0.0 --upload-every 30`.
+- The hub needs devices `090005AC99E2` (the mock gateway sends it) and `090005AC99E3` (it doesn't).
+- Restart Home Assistant.
+- Newest mock API requests: `curl -s localhost:8888/requests | python3 -m json.tool | grep '"time"' | tail -2`.
+
+1. `python -m pytest tests` → all pass.
+   - New: `test_anonymise_capture.py`.
+   - More tests in `test_coordinator.py`, `test_gateway_hub.py`, `test_gateway_proxy.py`, `test_translations.py`.
+2. **Off needs a gateway.** Do this before adding a gateway: Mobile Alerts → ⚙ **Configure** → turn off **Poll the Mobile Alerts cloud** → Submit. → *Add a gateway first (Add gateway) …*. Close the dialog.
+3. **Add gateway** `803D4E01`, as in Step 14a, step 3.
+4. **Polling off.** ⚙ **Configure** → off → Submit.
+   - The log says *Not reading the cloud at every update any more: the gateways update the readings*.
+   - The newest request time in the mock API stops advancing (check after a minute or two).
+   - `090005AC99E2` still updates every 30 s from the mock gateway: **Humidity 50.0 %**, Last seen a few seconds ago.
+   - `090005AC99E3` keeps its values. After 21 minutes it shows unavailable (optional).
+   - ⚙ **Configure** again: the switch is off. Close.
+5. **Restart with polling off.** Restart Home Assistant. → One request at the start, then no more. `090005AC99E3` has values from that request.
+6. **Gateway removed → polled anyway.** Gateway 803D4E01 → ⋮ → **Delete**.
+   - The log warns: *Reading the cloud at every update again, although that's turned off: no gateway is running*.
+   - There's a request right away, and then one every 30 s.
+   - ⚙ **Configure** still shows the switch off.
+
+   Add the gateway again. → *Not reading the cloud …* again, and the requests stop.
+7. **Polling on.** ⚙ **Configure** → on → Submit. → The log says *Reading the cloud at every update again*, and there's a request right away.
+8. **Start without the cloud.** Run `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, then restart Home Assistant.
+   - Mobile Alerts is loaded, not *Retrying setup*. The log has *Error fetching MobileAlertsCoordinator data*.
+   - `090005AC99E2`'s entities are unavailable until the mock gateway's next upload (at most 30 s), then show values.
+   - `090005AC99E3` stays unavailable.
+   - Run `curl -X POST localhost:8888/control -d '{"mode": "ok"}'`. → `090005AC99E3` is back with the next poll.
+9. **Capture.** Debug logging is on in the test configuration.
+   1. After two or three uploads, run `python3 scripts/anonymise_capture.py config/home-assistant.log -o /tmp/capture.jsonl`. The summary should look like this:
+      - *N uploads from 1 gateway(s), by code: 00 …, C0 …*
+      - *1 sensors, types: 09*
+      - *Answers: data_server HTTP 200 x…*
+   2. Run `grep -c "0A1B2C3D4E01\|090005AC99E2" /tmp/capture.jsonl`. → `0`: the file has `00CAFE000001` and `09CAFE000001` instead.
+
+**With your gateway**, once it reaches Home Assistant (Step 14a, step 9):
+
+10. **Capture for me.**
+    1. Get a log with captured uploads:
+       - **Test Home Assistant:** `config/home-assistant.log` has them already; wait for 2–3 uploads (up to 20 minutes).
+       - **Another Home Assistant:** Mobile Alerts → ⋮ **Enable debug logging**, wait for 2–3 uploads, then ⋮ **Disable debug logging**. The browser downloads the log.
+    2. Run `python3 scripts/anonymise_capture.py <log> -o capture.jsonl` and look at the summary.
+    3. Send me **capture.jsonl, never the log**. From it I decide the local answer and add real packets as test data.
+11. **Polling off with your gateway (optional).** Values keep arriving at least every 7 minutes. Sensors the gateway doesn't hear go unavailable after 42 minutes (most types).
 
 ---
 

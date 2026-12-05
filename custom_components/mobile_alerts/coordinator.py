@@ -23,6 +23,7 @@ from .const import (
     SCAN_INTERVAL_OVERRIDE_ENV,
     scan_interval_seconds,
 )
+from .local.decoder import transmit_period
 from .models import SOURCE_GATEWAY, DeviceConfig, Reading
 
 if TYPE_CHECKING:
@@ -37,6 +38,10 @@ SCAN_INTERVAL = timedelta(minutes=SCAN_INTERVAL_MINUTES)
 # fails (gateways upload about every 7 minutes)
 GATEWAY_FRESH = timedelta(minutes=20)
 
+# Cloud not polled: a reading counts as current for this many transmit periods
+# of its sensor type (radio messages get lost)
+STALE_PERIODS: Final = 6
+
 # Keys of the cloud's bookkeeping: not carried over into a gateway reading
 _CLOUD_ONLY_KEYS: Final = frozenset({"idx", "c", "lb"})
 
@@ -49,7 +54,8 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
     YAML devices share one per phone id.
 
     The hub's gateways add readings between polls (add_gateway_readings):
-    a device's newest reading wins, whichever source it came from.
+    a device's newest reading wins, whichever source it came from. With
+    polling off (async_set_polling), only the gateways update the readings.
     """
 
     def __init__(
@@ -91,6 +97,27 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         self.last_request: datetime | None = None
         # When a gateway reading of a device was last taken
         self._heard: dict[str, datetime] = {}
+        self._polling = True
+
+    @property
+    def polling(self) -> bool:
+        """Whether the cloud is read at every update (else only gateways)."""
+        return self._polling
+
+    async def async_set_polling(self, polling: bool) -> None:
+        """Read the cloud at every update, or leave that to the gateways.
+
+        Turned on, the cloud is read right away. Off, updates keep the
+        readings and only refresh the entities' availability: a device is
+        current while its reading is recent for its sensor type.
+        """
+        if polling == self._polling:
+            return
+        self._polling = polling
+        if polling:
+            await self.async_request_refresh()
+        else:
+            self.async_update_listeners()
 
     @property
     def device_ids(self) -> list[str]:
@@ -126,13 +153,30 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         """Whether a device's reading is current, so its entities available.
 
         Yes if the last poll worked, if the device was read after it (a
-        device added since then), or if a gateway heard it lately.
+        device added since then), or if a gateway heard it lately. With
+        polling off: if its reading is recent (_is_recent).
         """
+        if not self._polling:
+            return self._is_recent(device_id)
         return (
             self.last_update_success
             or device_id in self._read_after_poll
             or self._heard_lately(device_id)
         )
+
+    def _is_recent(self, device_id: str) -> bool:
+        """Whether a reading is at most STALE_PERIODS transmit periods old.
+
+        Sensors that send only on events (or unknown ones) and readings
+        without a time are always recent.
+        """
+        reading = (self.data or {}).get(device_id)
+        if reading is None:
+            return False
+        period = transmit_period(device_id)
+        if period is None or reading.last_seen is None:
+            return True
+        return dt_util.utcnow() - reading.last_seen < period * STALE_PERIODS
 
     def _heard_lately(self, device_id: str) -> bool:
         heard = self._heard.get(device_id)
@@ -199,9 +243,14 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
     async def _async_update_data(self) -> dict[str, Reading]:
         """Fetch all devices in one request.
 
+        With polling off, nothing is fetched: the readings stay, and the
+        entities check their availability.
+
         Raises:
             UpdateFailed: If communication with the API fails
         """
+        if not self._polling:
+            return self.data or {}
         requested = list(self._device_ids)
         if requested:
             self.last_request = dt_util.utcnow()

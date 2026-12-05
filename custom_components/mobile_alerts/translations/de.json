@@ -315,6 +315,22 @@
       }
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Mobile Alerts Optionen",
+        "data": {
+          "poll_cloud": "Mobile-Alerts-Cloud abfragen"
+        },
+        "data_description": {
+          "poll_cloud": "Aus: Home Assistant liest die Cloud nur beim Start und wenn Sie ein Gerät hinzufügen. Danach aktualisieren nur Ihre Gateways die Werte, und ein Gerät, das kein Gateway empfängt, wird nicht verfügbar. Solange kein Gateway läuft, wird die Cloud trotzdem abgefragt."
+        }
+      }
+    },
+    "error": {
+      "no_gateway": "Fügen Sie zuerst ein Gateway hinzu (Gateway hinzufügen): Ohne Gateway kommen alle Werte aus der Cloud."
+    }
+  },
   "issues": {
     "foreign_config_entry": {
       "title": "Mobile-Alerts-Eintrag einer anderen Integration",

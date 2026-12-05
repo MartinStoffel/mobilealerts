@@ -4,6 +4,7 @@ Gateways are played by tests/mock_gateway.py (raw HTTP as the gateway sends
 it, through its proxy); the cloud by tests/mock_api_server.py.
 """
 
+import json
 import logging
 import socket
 import time
@@ -31,6 +32,7 @@ from tests.mock_gateway import (
     http_put,
     type09_block,
 )
+from tests.test_anonymise_capture import load_anonymiser
 
 GW = "0A1B2C3D4E01"
 OTHER_GW = "0A1B2C3D4E02"
@@ -387,3 +389,138 @@ async def test_started_once_when_asked_together(
 
     assert await first is await second
     await (await first).async_stop()
+
+
+# --- Capture -----------------------------------------------------------------
+
+CAPTURE_LOGGER = "custom_components.mobile_alerts.capture"
+
+
+def captured(caplog: pytest.LogCaptureFixture) -> list[dict]:
+    """The capture lines logged: one JSON object per upload."""
+    lines = []
+    for record in caplog.records:
+        if record.name == CAPTURE_LOGGER:
+            prefix, _, text = record.getMessage().partition(" ")
+            assert prefix == "Upload"
+            assert record.levelno == logging.DEBUG
+            lines.append(json.loads(text))
+    return lines
+
+
+async def test_capture_forwarded(
+    server: ProxyServer, mock_api, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Debug logging on: the upload and the cloud's answer, as one JSON line."""
+    caplog.set_level(logging.DEBUG, logger=CAPTURE_LOGGER)
+    server.async_add_gateway(route(forward_url=cloud_url()))
+    body = block() + block(2)
+
+    status, reply = await put(server, body)
+
+    assert captured(caplog) == [
+        {
+            "gateway": GW,
+            "code": "C0",
+            "headers": {
+                "Host": "www.data199.com",
+                "HTTP_IDENTIFY": f"803D4E01:{GW}:C0",
+                "Content-Type": "application/octet-stream",
+                "Content-Length": "128",
+                "Connection": "close",
+            },
+            "body": body.hex().upper(),
+            "status": status,
+            "reply": reply.hex().upper(),
+            "answered_by": "data_server",
+        }
+    ]
+    assert status == 200
+    assert len(reply) == 24
+
+
+async def test_capture_cloud_error(
+    server: ProxyServer, mock_api, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The cloud's error answer is captured as it came."""
+    caplog.set_level(logging.DEBUG, logger=CAPTURE_LOGGER)
+    mock_api.state.gateway = "http500"
+    server.async_add_gateway(route(forward_url=cloud_url()))
+
+    status, reply = await put(server, block())
+
+    (line,) = captured(caplog)
+    assert (line["status"], line["answered_by"]) == (500, "data_server")
+    assert line["reply"] == reply.hex().upper()
+    assert status == 500
+
+
+async def test_capture_local_reply(
+    server: ProxyServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Forwarding off: Home Assistant's own confirmation is captured."""
+    caplog.set_level(logging.DEBUG, logger=CAPTURE_LOGGER)
+    server.async_add_gateway(route())
+
+    _, reply = await put(server, block(), code="00")
+
+    (line,) = captured(caplog)
+    assert line["code"] == "00"
+    assert (line["status"], line["answered_by"]) == (200, "home_assistant")
+    assert line["reply"] == reply.hex().upper()
+    assert len(reply) == 24
+
+
+async def test_capture_cloud_unreachable(
+    server: ProxyServer, mock_api, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No cloud: captured with HTTP 502 and no answer."""
+    caplog.set_level(logging.DEBUG, logger=CAPTURE_LOGGER)
+    server.async_add_gateway(
+        route(forward_url=f"http://127.0.0.1:{free_port()}/gateway/put")
+    )
+
+    await put(server, block())
+
+    (line,) = captured(caplog)
+    assert (line["status"], line["reply"], line["answered_by"]) == (502, "", "nobody")
+
+
+async def test_no_capture_without_debug_logging(
+    server: ProxyServer,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Debug logging off: nothing is captured, not even converted to hex."""
+    caplog.set_level(logging.INFO, logger=CAPTURE_LOGGER)
+    monkeypatch.setattr(proxy_module, "_log_capture", None)  # not called
+    server.async_add_gateway(route())
+
+    assert (await put(server, block()))[0] == 200
+
+    assert captured(caplog) == []
+
+
+async def test_capture_feeds_anonymiser(
+    server: ProxyServer, mock_api, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A captured upload, written as Home Assistant logs it, is read by the script."""
+    caplog.set_level(logging.DEBUG, logger=CAPTURE_LOGGER)
+    server.async_add_gateway(route(forward_url=cloud_url()))
+    await put(server, block())
+    log = [
+        logging.Formatter(
+            "%(asctime)s.%(msecs)03d %(levelname)s (%(threadName)s) [%(name)s] "
+            "%(message)s"
+        ).format(record)
+        for record in caplog.records
+    ]
+
+    uploads, _, skipped = load_anonymiser().anonymise(log)
+
+    assert skipped == 0
+    (upload,) = uploads
+    assert upload["gateway"] == "00CAFE000001"
+    assert upload["answered_by"] == "data_server"
+    assert GW not in json.dumps(upload)
+    assert SENSOR not in json.dumps(upload)

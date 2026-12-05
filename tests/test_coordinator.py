@@ -590,3 +590,133 @@ async def test_removed_device_not_heard(hass: HomeAssistant):
     coordinator.add_device(THERMO_HYGRO)
 
     assert not coordinator.is_current(THERMO_HYGRO)
+
+
+# --- Cloud polling off (only gateways) ---------------------------------------
+
+
+def _seen_ago(device_id: str, age: timedelta) -> Reading:
+    return Reading(
+        device_id=device_id,
+        measurement={"t1": 20.0},
+        last_seen=dt_util.utcnow() - age,
+        source=SOURCE_GATEWAY,
+    )
+
+
+async def test_polling_off_fetches_nothing(hass: HomeAssistant):
+    """Polling off: updates keep the readings and refresh the entities."""
+    api = MagicMock()
+    fetched = []
+
+    async def fetch(device_ids):
+        fetched.append(device_ids)
+        return {THERMO_HYGRO: _cloud(THERMO_HYGRO, 0, t1=20.0)}
+
+    api.async_fetch = fetch
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(THERMO_HYGRO)
+    await coordinator.async_refresh()
+    calls = []
+    coordinator.async_add_listener(lambda: calls.append(1))
+
+    await coordinator.async_set_polling(False)
+    assert calls == [1]  # availability follows the new rule at once
+    await coordinator.async_refresh()
+
+    assert not coordinator.polling
+    assert len(fetched) == 1
+    assert coordinator.data[THERMO_HYGRO].measurement["t1"] == 20.0
+    assert calls == [1, 1]
+    await coordinator.async_shutdown()
+
+
+async def test_polling_on_again_reads_at_once(hass: HomeAssistant):
+    api = MagicMock()
+    fetched = []
+
+    async def fetch(device_ids):
+        fetched.append(device_ids)
+        return {}
+
+    api.async_fetch = fetch
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(THERMO_HYGRO)
+    await coordinator.async_set_polling(True)  # no change: no request
+    await coordinator.async_set_polling(False)
+    await coordinator.async_set_polling(False)
+    assert fetched == []
+
+    await coordinator.async_set_polling(True)
+
+    assert coordinator.polling
+    assert fetched == [[THERMO_HYGRO]]
+    await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize(
+    ("device_id", "fresh_for"),
+    [
+        (THERMO_HYGRO, timedelta(minutes=21)),  # type 09: 6 x 3.5 minutes
+        ("030005AC99E2", timedelta(minutes=42)),  # type 03: 6 x 7 minutes
+        ("080005AC99E2", timedelta(hours=12)),  # rain: 6 x 2 hours
+    ],
+)
+async def test_polling_off_current_while_recent(
+    hass: HomeAssistant, freezer, device_id: str, fresh_for: timedelta
+):
+    """Polling off: current for 6 transmit periods of the sensor type."""
+    coordinator = _offline_coordinator(hass)
+    coordinator.add_device(device_id)
+    coordinator.add_gateway_readings([_seen_ago(device_id, timedelta(0))])
+    await coordinator.async_set_polling(False)
+
+    freezer.tick(fresh_for - timedelta(seconds=1))
+    assert coordinator.is_current(device_id)
+    freezer.tick(timedelta(seconds=1))
+    assert not coordinator.is_current(device_id)
+
+
+@pytest.mark.parametrize("device_id", [CONTACT, UNKNOWN, "100005AC99E2"])
+async def test_polling_off_event_sensors_stay_current(
+    hass: HomeAssistant, device_id: str
+):
+    """Sensors that send only on events (or of unknown type) don't expire."""
+    coordinator = _offline_coordinator(hass)
+    coordinator.add_device(device_id)
+    coordinator.add_readings({device_id: _seen_ago(device_id, timedelta(days=30))})
+    await coordinator.async_set_polling(False)
+
+    assert coordinator.is_current(device_id)
+
+
+async def test_polling_off_ignores_failed_poll(hass: HomeAssistant, freezer):
+    """Polling off: the reading's age counts, not a failed cloud read."""
+    api = MagicMock()
+
+    async def fail(device_ids):
+        raise ApiError("HTTP 500")
+
+    api.async_fetch = fail
+    coordinator = MobileAlertsCoordinator(hass, api)
+    device_id = "030005AC99E2"  # type 03: 6 x 7 minutes
+    coordinator.add_device(device_id)
+    coordinator.add_device(THERMOMETER)
+    await coordinator.async_refresh()
+    coordinator.add_gateway_readings([_seen_ago(device_id, timedelta(0))])
+    freezer.tick(timedelta(minutes=25))
+    assert not coordinator.is_current(device_id)  # polling: heard > 20 min ago
+
+    await coordinator.async_set_polling(False)
+
+    assert coordinator.is_current(device_id)
+    assert not coordinator.is_current(THERMOMETER)  # no reading at all
+
+
+async def test_polling_off_reading_without_time(hass: HomeAssistant):
+    coordinator = _offline_coordinator(hass)
+    coordinator.add_device(THERMO_HYGRO)
+    coordinator.add_readings({THERMO_HYGRO: _reading(THERMO_HYGRO)})
+    await coordinator.async_set_polling(False)
+
+    assert coordinator.is_current(THERMO_HYGRO)

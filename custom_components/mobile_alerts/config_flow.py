@@ -30,6 +30,7 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     ConfigSubentry,
     ConfigSubentryFlow,
+    OptionsFlow,
     SubentryFlowResult,
 )
 from homeassistant.const import CONF_DEVICE_ID, CONF_NAME
@@ -49,6 +50,7 @@ from .const import (
     CONF_DEVICES,
     CONF_MODEL_ID,
     CONF_PHONE_ID,
+    CONF_POLL_CLOUD,
     CONFIG_ENTRY_VERSION,
     DOMAIN,
     HUB_TITLE,
@@ -58,7 +60,7 @@ from .const import (
 )
 from .coordinator import async_keep_pending_readings
 from .device import DEVICE_MODELS, find_all_matching_models
-from .entries import is_hub, ui_device_ids, yaml_device_ids
+from .entries import gateway_subentries, is_hub, ui_device_ids, yaml_device_ids
 from .gateway_flow import GatewaySubentryFlow
 from .models import DeviceConfig, Reading
 from .web_viewer import (
@@ -495,6 +497,18 @@ class MobileAlertsConfigFlow(_DeviceSteps, ConfigFlow, domain=DOMAIN):
             SUBENTRY_GATEWAY: GatewaySubentryFlow,
         }
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> HubOptionsFlow:
+        """The hub's options."""
+        return HubOptionsFlow()
+
+    @classmethod
+    @callback
+    def async_supports_options_flow(cls, config_entry: ConfigEntry) -> bool:
+        """Only the hub has options (not 2.x entries left over)."""
+        return is_hub(config_entry)
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -516,6 +530,31 @@ class MobileAlertsConfigFlow(_DeviceSteps, ConfigFlow, domain=DOMAIN):
                 }
                 for device in devices
             ],
+        )
+
+
+class HubOptionsFlow(OptionsFlow):
+    """The hub's options: whether to read the cloud at every update."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Polling the cloud can be turned off once a gateway is set up."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if not user_input[CONF_POLL_CLOUD] and not gateway_subentries(
+                self.config_entry
+            ):
+                errors["base"] = "no_gateway"
+            else:
+                return self.async_create_entry(data=user_input)
+        poll_cloud = self.config_entry.options.get(CONF_POLL_CLOUD, True)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {vol.Required(CONF_POLL_CLOUD, default=poll_cloud): bool}
+            ),
+            errors=errors,
         )
 
 

@@ -315,6 +315,22 @@
       }
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Mobile Alerts options",
+        "data": {
+          "poll_cloud": "Poll the Mobile Alerts cloud"
+        },
+        "data_description": {
+          "poll_cloud": "Off: Home Assistant reads the cloud only when it starts and when you add a device. After that only your gateways update the values, and a device that no gateway hears becomes unavailable. While no gateway is running, the cloud is polled anyway."
+        }
+      }
+    },
+    "error": {
+      "no_gateway": "Add a gateway first (Add gateway): without one, all values come from the cloud."
+    }
+  },
   "issues": {
     "foreign_config_entry": {
       "title": "Mobile Alerts entry from another integration",

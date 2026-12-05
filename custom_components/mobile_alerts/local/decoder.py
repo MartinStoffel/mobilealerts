@@ -44,7 +44,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from ..models import SOURCE_GATEWAY, Reading
@@ -405,3 +405,28 @@ _LAYOUTS: Final[dict[int, _Layout]] = {
 }
 
 SUPPORTED_TYPES: Final = frozenset(_LAYOUTS)
+
+# How often a sensor type sends when nothing happens, from python-mobilealerts
+# 0.1.13. Missing: types that send only on events (contacts, buttons) or whose
+# period isn't known.
+TRANSMIT_PERIODS: Final[dict[int, timedelta]] = {
+    0x01: timedelta(minutes=7),
+    0x02: timedelta(minutes=7),
+    0x03: timedelta(minutes=7),
+    0x04: timedelta(minutes=7),
+    0x05: timedelta(minutes=7),
+    0x06: timedelta(minutes=7),
+    0x07: timedelta(minutes=6),
+    0x08: timedelta(hours=2),
+    0x09: timedelta(minutes=3, seconds=30),
+    0x0B: timedelta(minutes=7),
+    0x0E: timedelta(minutes=3, seconds=30),
+    0x0F: timedelta(minutes=7),
+    0x11: timedelta(minutes=7),
+    0x18: timedelta(minutes=6),
+}
+
+
+def transmit_period(device_id: str) -> timedelta | None:
+    """How often a device sends when nothing happens; None: unknown or never."""
+    return TRANSMIT_PERIODS.get(int(device_id[:2], 16))

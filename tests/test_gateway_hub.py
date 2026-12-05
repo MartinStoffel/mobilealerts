@@ -35,7 +35,7 @@ from tests.mock_gateway import (
     sensor_block,
     type09_block,
 )
-from tests.setup_helpers import entity_id_for, hub_entry, setup_hub
+from tests.setup_helpers import entity_id_for, hub_entry, poll, setup_hub, ui_entry
 
 GW1 = "0A1B2C3D4E01"
 GW2 = "0A1B2C3D4E02"
@@ -499,7 +499,9 @@ async def test_hub_not_loaded(hass: HomeAssistant, lan: MockGateways) -> None:
 # --- The hub with gateways -------------------------------------------------
 
 
-async def _setup_hub_with_gateway(hass: HomeAssistant, lan: MockGateways, port: int):
+async def _setup_hub_with_gateway(
+    hass: HomeAssistant, lan: MockGateways, port: int, options=None
+):
     """A hub stored with a gateway subentry, the gateway pointing at port."""
     entry = hub_entry((SENSOR, "MA10300"))
     settings = GatewaySettings(
@@ -512,6 +514,7 @@ async def _setup_hub_with_gateway(hass: HomeAssistant, lan: MockGateways, port: 
         original=OFF,
     )
     entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, options=options or {})
     hass.config_entries.async_add_subentry(
         entry,
         ConfigSubentry(
@@ -654,6 +657,150 @@ async def test_restore_fails(
         f"(off, 192.168.1.1:8080) back" in caplog.text
     )
     assert f"({LOCAL}:{port})" in caplog.text
+
+
+# --- Poll the cloud (hub option) ---------------------------------------------
+
+
+async def set_poll_cloud(hass: HomeAssistant, entry, poll_cloud: bool) -> FlowResult:
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["step_id"] == "init"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"poll_cloud": poll_cloud}
+    )
+    await hass.async_block_till_done()
+    return result
+
+
+async def test_poll_off_needs_gateway(hass: HomeAssistant, mock_api) -> None:
+    """Without a gateway, polling can't be turned off."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    assert entry.supports_options
+    leftover = ui_entry("090005AC99E1", "MA10100")  # 2.x, not converted
+    leftover.add_to_hass(hass)
+    assert not leftover.supports_options
+
+    result = await set_poll_cloud(hass, entry, False)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "no_gateway"}
+    assert entry.runtime_data.coordinator.polling
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"poll_cloud": True}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == {"poll_cloud": True}
+
+
+async def test_poll_off_only_gateways(
+    hass: HomeAssistant, lan: MockGateways, mock_api, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Polling off: no cloud requests, the gateway updates the entities."""
+    caplog.set_level(logging.INFO)
+    entry = await _setup_hub_with_gateway(hass, lan, free_port())
+    temperature = entity_id_for(hass, f"{SENSOR}t1")
+
+    result = await set_poll_cloud(hass, entry, False)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == {"poll_cloud": False}
+    assert entry.state is ConfigEntryState.LOADED  # no reload
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    (key,) = result["data_schema"].schema
+    assert key.default() is False  # the dialog shows the choice
+    hass.config_entries.options.async_abort(result["flow_id"])
+    assert await poll(hass, mock_api) is None  # no request
+    hass.config_entries.async_update_entry(entry, title="Renamed")  # a hub change
+    await hass.async_block_till_done()
+    assert caplog.text.count("Not reading the cloud at every update any more") == 1
+    assert await lan.upload(
+        GW1, type09_block(SENSOR, int(time.time()) + 5, 9, 22.2, 18.5, 61)
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(temperature).state == "22.2"
+
+    requests = len(mock_api.state.requests)
+    await set_poll_cloud(hass, entry, True)
+
+    assert len(mock_api.state.requests) == requests + 1  # read at once
+    assert "Reading the cloud at every update again" in caplog.text
+
+
+async def test_poll_off_from_the_start(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Polling off: the cloud is read once when the hub starts, then no more."""
+    entry = await _setup_hub_with_gateway(
+        hass, lan, free_port(), options={"poll_cloud": False}
+    )
+
+    assert len(mock_api.state.requests) == 1
+    assert not entry.runtime_data.coordinator.polling
+    assert hass.states.get(entity_id_for(hass, f"{SENSOR}t1")).state != "unavailable"
+    assert await poll(hass, mock_api) is None
+
+
+async def test_poll_off_no_gateway_running(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Polling off but the gateway's port is taken: the cloud is polled."""
+    with socket.socket() as sock:
+        sock.bind(("0.0.0.0", 0))
+        sock.listen()
+        entry = await _setup_hub_with_gateway(
+            hass, lan, sock.getsockname()[1], options={"poll_cloud": False}
+        )
+
+    assert entry.runtime_data.coordinator.polling
+    assert await poll(hass, mock_api) == [SENSOR]
+
+
+async def test_last_gateway_removed_polls_again(
+    hass: HomeAssistant, lan: MockGateways, mock_api, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Removing the only gateway with polling off: polled again, warned."""
+    entry = await _setup_hub_with_gateway(
+        hass, lan, free_port(), options={"poll_cloud": False}
+    )
+    requests = len(mock_api.state.requests)
+
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.runtime_data.coordinator.polling
+    assert len(mock_api.state.requests) == requests + 1
+    assert "although that's turned off: no gateway is running" in caplog.text
+    assert entry.options == {"poll_cloud": False}  # the choice stays
+
+
+async def test_hub_with_gateway_starts_without_cloud(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """The cloud fails at the start: the hub still starts and takes gateway data."""
+    mock_api.state.mode = "http500"
+    entry = await _setup_hub_with_gateway(hass, lan, free_port())
+    temperature = entity_id_for(hass, f"{SENSOR}t1")
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(temperature).state == "unavailable"
+    assert await lan.upload(
+        GW1, type09_block(SENSOR, int(time.time()) + 5, 9, 22.2, 18.5, 61)
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(temperature).state == "22.2"
+
+
+async def test_hub_without_gateway_needs_cloud(hass: HomeAssistant, mock_api) -> None:
+    """Without gateways, the cloud failing at the start retries the setup."""
+    mock_api.state.mode = "http500"
+    entry = hub_entry((SENSOR, "MA10300"))
+    entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
 # --- Settings and routes ---------------------------------------------------

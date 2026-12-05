@@ -20,7 +20,13 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
 from .api import ApiError, MobileAlertsApi
-from .const import CONFIG_ENTRY_VERSION, DOMAIN, LEGACY_ENTRY_VERSION, MANUAL_URL
+from .const import (
+    CONF_POLL_CLOUD,
+    CONFIG_ENTRY_VERSION,
+    DOMAIN,
+    LEGACY_ENTRY_VERSION,
+    MANUAL_URL,
+)
 from .coordinator import (
     MobileAlertsConfigEntry,
     MobileAlertsCoordinator,
@@ -102,21 +108,27 @@ async def _async_setup_hub(hass: HomeAssistant, entry: MobileAlertsConfigEntry) 
         hass, MobileAlertsApi(async_get_clientsession(hass)), config_entry=entry
     )
     devices = _configured_devices(entry)
+    gateways = _configured_gateways(entry)
     for cfg in devices.values():
         coordinator.add_device(cfg.device_id)
     pending = async_take_pending_readings(hass, coordinator.device_ids)
     if pending and pending.keys() == set(coordinator.device_ids):
         # A new hub: the add dialog has just read all its devices
         coordinator.async_set_updated_data(pending)
+    elif gateways:
+        # The gateways' data doesn't need the cloud: if it fails, the hub
+        # starts anyway and reads it again at the next update
+        await coordinator.async_refresh()
     else:
         # Raises ConfigEntryNotReady if the API fails: HA retries the setup
         await coordinator.async_config_entry_first_refresh()
     runtime = RuntimeData(coordinator=coordinator, devices=devices)
     entry.runtime_data = runtime
     entry.async_on_unload(lambda: _stop_gateways(runtime))
-    runtime.gateways = _configured_gateways(entry)
+    runtime.gateways = gateways
     for subentry_id, settings in runtime.gateways.items():
         await _async_start_gateway(hass, runtime, subentry_id, settings)
+    await _async_apply_polling(entry, runtime)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Devices added, removed or changed
@@ -219,6 +231,33 @@ async def _async_gateways_changed(
             await _async_start_gateway(hass, runtime, subentry_id, settings)
 
 
+async def _async_apply_polling(
+    entry: MobileAlertsConfigEntry, runtime: RuntimeData
+) -> None:
+    """Read the cloud at every update, unless the option is off.
+
+    Off counts only while a gateway runs: without one, the cloud is the only
+    source.
+    """
+    wanted = entry.options.get(CONF_POLL_CLOUD, True)
+    polling = wanted or not runtime.gateway_stops
+    if polling == runtime.coordinator.polling:
+        return
+    if not polling:
+        _LOGGER.info(
+            "Not reading the cloud at every update any more: the gateways "
+            "update the readings"
+        )
+    elif wanted:
+        _LOGGER.info("Reading the cloud at every update again")
+    else:
+        _LOGGER.warning(
+            "Reading the cloud at every update again, although that's turned "
+            "off: no gateway is running"
+        )
+    await runtime.coordinator.async_set_polling(polling)
+
+
 async def _async_restore_then_stop(
     hass: HomeAssistant,
     settings: GatewaySettings,
@@ -297,7 +336,8 @@ async def _async_hub_changed(
       have are deleted, then reload
     - another device ID: reload
 
-    Gateways added or removed are started or stopped (no reload either).
+    Gateways added or removed are started or stopped (no reload either);
+    the options (poll the cloud) apply at once.
 
     Adding several devices at once changes the hub once per device; each
     change calls this, and the first call sees all of them.
@@ -309,6 +349,9 @@ async def _async_hub_changed(
         return
     runtime = entry.runtime_data
     await _async_gateways_changed(hass, entry, runtime)
+    if entry.state is not ConfigEntryState.LOADED or entry.runtime_data is not runtime:
+        return
+    await _async_apply_polling(entry, runtime)
     if entry.state is not ConfigEntryState.LOADED or entry.runtime_data is not runtime:
         return
     before = runtime.devices

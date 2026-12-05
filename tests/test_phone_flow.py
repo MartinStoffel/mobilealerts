@@ -5,6 +5,7 @@ API (tests/mock_api_server.py, fixture ``mock_api``).
 """
 
 import logging
+from datetime import timedelta
 
 import pytest
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
@@ -370,6 +371,28 @@ async def test_add_one_device(hass: HomeAssistant, mock_api):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Dach Wind"
     assert subentry_for(entry, WIND).data[CONF_MODEL_ID] == "MA10660"
+
+
+async def test_dialog_open_too_long(hass: HomeAssistant, mock_api, freezer):
+    """The list stayed open longer than a poll interval: its readings are too
+    old, the hub reads the new device itself."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+
+    result = await start_add_device(hass, entry, way="phone")
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_PHONE_ID: VIEWER_PHONE_ID}
+    )
+    before = len(mock_api.state.requests)
+    freezer.tick(timedelta(minutes=10, seconds=1))
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_DEVICES: [WIND]}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    # The hub's request for it (a poll may follow: the clock jumped)
+    assert mock_api.state.requests[before]["deviceids"] == [WIND]
+    assert hass.states.get(entity_id_for(hass, f"{WIND}ws")).state != "unavailable"
 
 
 async def test_all_devices_already_added(hass: HomeAssistant, mock_api):

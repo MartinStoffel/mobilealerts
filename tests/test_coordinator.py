@@ -11,9 +11,12 @@ from unittest.mock import MagicMock
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import dt as dt_util
 
 from custom_components.mobile_alerts.api import ApiError, MobileAlertsApi
+from custom_components.mobile_alerts.const import DOMAIN
 from custom_components.mobile_alerts.coordinator import (
+    PENDING_READINGS,
     MobileAlertsCoordinator,
     async_keep_pending_readings,
     async_take_pending_readings,
@@ -194,7 +197,10 @@ async def test_device_added_during_a_poll_keeps_its_reading(hass: HomeAssistant)
 
 async def test_pending_readings_taken_once(hass: HomeAssistant):
     """Handed readings are taken once, only those asked for."""
-    async_keep_pending_readings(hass, [_reading(THERMOMETER), _reading(CONTACT)])
+    now = dt_util.utcnow()
+    async_keep_pending_readings(
+        hass, [(_reading(THERMOMETER), now), (_reading(CONTACT), now)]
+    )
 
     taken = async_take_pending_readings(hass, [THERMOMETER, UNKNOWN])
 
@@ -204,14 +210,36 @@ async def test_pending_readings_taken_once(hass: HomeAssistant):
 
 
 async def test_old_pending_readings_dropped(hass: HomeAssistant, freezer):
-    """Readings older than one poll interval are dropped, not used."""
-    async_keep_pending_readings(hass, [_reading(THERMOMETER), _reading(CONTACT)])
+    """Readings read more than one poll interval ago are not used.
+
+    What counts is when they were read, not when they were handed over
+    (the add dialog may stay open for a while).
+    """
+    read_at = dt_util.utcnow()
     freezer.tick(timedelta(minutes=9))
-    async_keep_pending_readings(hass, [_reading(CONTACT)])
+    async_keep_pending_readings(
+        hass,
+        [(_reading(THERMOMETER), read_at), (_reading(CONTACT), dt_util.utcnow())],
+    )
     freezer.tick(timedelta(minutes=1, seconds=1))
 
     assert list(async_take_pending_readings(hass, [THERMOMETER, CONTACT])) == [CONTACT]
-    assert async_take_pending_readings(hass, [THERMOMETER]) == {}
+
+
+async def test_unused_pending_readings_dropped(hass: HomeAssistant, freezer):
+    """Readings never taken don't pile up: old ones go when new ones come."""
+    async_keep_pending_readings(hass, [(_reading(THERMOMETER), dt_util.utcnow())])
+    freezer.tick(timedelta(minutes=10, seconds=1))
+
+    async_keep_pending_readings(
+        hass,
+        [
+            (_reading(CONTACT), dt_util.utcnow()),
+            (_reading(UNKNOWN), dt_util.utcnow() - timedelta(minutes=11)),
+        ],
+    )
+
+    assert list(hass.data[DOMAIN][PENDING_READINGS]) == [CONTACT]
 
 
 # ---------------------------------------------------------------------------

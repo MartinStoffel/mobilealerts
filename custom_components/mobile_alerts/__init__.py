@@ -108,6 +108,11 @@ async def _async_setup_hub(hass: HomeAssistant, entry: MobileAlertsConfigEntry) 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Devices added, removed or changed
     entry.async_on_unload(entry.add_update_listener(_async_hub_changed))
+    if _configured_devices(entry) != devices:
+        # Changed while setting up, before the listener was there: what is
+        # polled and what has entities may differ. Rare, so start over.
+        _LOGGER.debug("Reloading the hub: its devices changed while it was set up")
+        hass.config_entries.async_schedule_reload(entry.entry_id)
 
     domain_data = hass.data.setdefault(DOMAIN, {})
     if "services_registered" not in domain_data:
@@ -233,6 +238,8 @@ async def _async_add_devices(
     for device_id in device_ids:
         coordinator.add_device(device_id)
     readings = async_take_pending_readings(hass, device_ids)
+    # Before the request below: a poll ending meanwhile has fresher readings
+    coordinator.add_readings(readings)
     if missing := [device_id for device_id in device_ids if device_id not in readings]:
         try:
             await coordinator.async_fetch_devices(missing)
@@ -243,7 +250,12 @@ async def _async_add_devices(
                 ", ".join(missing),
                 err,
             )
-    coordinator.add_readings(readings)
+        except Exception:
+            # Their entities must be added anyway: later changes take these
+            # devices as set up
+            _LOGGER.exception(
+                "Unexpected error reading the new devices %s", ", ".join(missing)
+            )
 
     # The hub may have been reloaded, or a device removed, meanwhile
     if entry.state is not ConfigEntryState.LOADED or entry.runtime_data is not runtime:

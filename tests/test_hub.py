@@ -2,6 +2,7 @@
 
 import logging
 from types import MappingProxyType
+from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
@@ -9,8 +10,14 @@ from homeassistant.const import EVENT_STATE_CHANGED, STATE_UNAVAILABLE
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from custom_components.mobile_alerts.const import DOMAIN, SUBENTRY_DEVICE
+from custom_components.mobile_alerts.coordinator import (
+    MobileAlertsCoordinator,
+    async_keep_pending_readings,
+)
+from custom_components.mobile_alerts.models import Reading
 from tests.registry_helpers import device_subentries, get_device
 from tests.setup_helpers import (
     entity_id_for,
@@ -185,6 +192,82 @@ async def test_add_device_when_cloud_fails(hass: HomeAssistant, mock_api, caplog
     mock_api.state.mode = "ok"
     assert await poll(hass, mock_api) == [ROOM_CLIMATE, WIND]
     assert hass.states.get(wind).state != "unavailable"
+
+
+async def test_add_device_unexpected_error(hass: HomeAssistant, mock_api, caplog):
+    """An unexpected error reading the new device: its entities are added
+    anyway, unavailable until the next poll."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+
+    with patch.object(
+        MobileAlertsCoordinator, "async_fetch_devices", side_effect=KeyError("x")
+    ):
+        hass.config_entries.async_add_subentry(entry, _device(WIND, "MA10660"))
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert f"Unexpected error reading the new devices {WIND}" in caplog.text
+    wind = entity_id_for(hass, f"{WIND}ws")
+    assert hass.states.get(wind).state == "unavailable"
+    assert await poll(hass, mock_api) == [ROOM_CLIMATE, WIND]
+    assert hass.states.get(wind).state != "unavailable"
+
+
+async def test_dialog_readings_kept_before_the_request(hass: HomeAssistant, mock_api):
+    """Devices with and without the dialog's reading added at once: the
+    dialog's readings are kept before the others are requested, so a poll
+    ending meanwhile isn't overwritten with them."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    coordinator = entry.runtime_data.coordinator
+    handed = Reading(device_id=PRESSURE, measurement={"t1": 20.0, "h": 50, "ap": 1000})
+    async_keep_pending_readings(hass, [(handed, dt_util.utcnow())])
+    original = MobileAlertsCoordinator.async_fetch_devices
+    seen_when_requesting = []
+
+    async def fetch(self, device_ids):
+        seen_when_requesting.append(self.get_reading(PRESSURE))
+        await original(self, device_ids)
+
+    with patch.object(MobileAlertsCoordinator, "async_fetch_devices", fetch):
+        hass.config_entries.async_add_subentry(entry, _device(PRESSURE, "MA10238"))
+        hass.config_entries.async_add_subentry(entry, _device(WIND, "MA10660"))
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert seen_when_requesting == [handed]
+    assert coordinator.get_reading(PRESSURE) is handed
+    assert coordinator.get_reading(WIND) is not None
+
+
+async def test_device_added_while_hub_sets_up(hass: HomeAssistant, mock_api, caplog):
+    """A device added while the hub waits for the cloud at setup (before its
+    listener exists): the hub starts over, and the device is polled once."""
+    entry = hub_entry((ROOM_CLIMATE, "MA10230"))
+    entry.add_to_hass(hass)
+    original = MobileAlertsCoordinator.async_config_entry_first_refresh
+    added = []
+
+    async def first_refresh(self):
+        if not added:
+            added.append(True)
+            hass.config_entries.async_add_subentry(entry, _device(WIND, "MA10660"))
+        await original(self)
+
+    with patch.object(
+        MobileAlertsCoordinator, "async_config_entry_first_refresh", first_refresh
+    ):
+        # Returns before the hub is loaded again: the reload has begun
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.coordinator.device_ids == [ROOM_CLIMATE, WIND]
+    assert hass.states.get(entity_id_for(hass, f"{WIND}ws")).state != "unavailable"
+    # A later change doesn't add its entities a second time
+    hass.config_entries.async_update_subentry(
+        entry, subentry_for(entry, ROOM_CLIMATE), title="Kitchen"
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "already exists" not in caplog.text
+    assert await poll(hass, mock_api) == [ROOM_CLIMATE, WIND]
 
 
 async def test_rename_device(hass: HomeAssistant, mock_api):

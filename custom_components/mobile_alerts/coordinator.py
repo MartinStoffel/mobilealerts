@@ -194,15 +194,22 @@ PENDING_READINGS: Final = "pending_readings"
 
 @callback
 def async_keep_pending_readings(
-    hass: HomeAssistant, readings: Iterable[Reading]
+    hass: HomeAssistant, readings: Iterable[tuple[Reading, datetime]]
 ) -> None:
-    """Hand readings of devices about to be added to the hub."""
+    """Hand readings of devices about to be added, with when they were read.
+
+    Readings handed earlier and never taken (e.g. adding the device was
+    refused at the last moment) are dropped once they are too old.
+    """
     pending: dict[str, tuple[datetime, Reading]] = hass.data.setdefault(
         DOMAIN, {}
     ).setdefault(PENDING_READINGS, {})
-    now = dt_util.utcnow()
-    for reading in readings:
-        pending[reading.device_id] = (now, reading)
+    oldest = _oldest_usable_reading()
+    for device_id in [key for key, (read_at, _) in pending.items() if read_at < oldest]:
+        del pending[device_id]
+    for reading, read_at in readings:
+        if read_at >= oldest:
+            pending[reading.device_id] = (read_at, reading)
 
 
 @callback
@@ -211,17 +218,23 @@ def async_take_pending_readings(
 ) -> dict[str, Reading]:
     """Take the handed readings of these devices, if fresh enough.
 
-    A reading at most one poll interval old is as good as a poll: entities
-    show readings that old between polls anyway. Older ones (e.g. the hub
-    was not loaded when the device was added) are dropped.
+    A reading read at most one poll interval ago is as good as a poll:
+    entities show readings that old between polls anyway. Older ones (e.g.
+    the add dialog stayed open, or the hub was not loaded when the device
+    was added) are dropped.
     """
     pending: dict[str, tuple[datetime, Reading]] = hass.data.get(DOMAIN, {}).get(
         PENDING_READINGS, {}
     )
-    oldest = dt_util.utcnow() - timedelta(seconds=scan_interval_seconds())
+    oldest = _oldest_usable_reading()
     taken: dict[str, Reading] = {}
     for device_id in device_ids:
         handed = pending.pop(device_id, None)
         if handed is not None and handed[0] >= oldest:
             taken[device_id] = handed[1]
     return taken
+
+
+def _oldest_usable_reading() -> datetime:
+    """Handed readings read before this are too old to use."""
+    return dt_util.utcnow() - timedelta(seconds=scan_interval_seconds())

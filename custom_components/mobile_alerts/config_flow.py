@@ -94,6 +94,7 @@ class _Detection:
     error: str | None = None
     candidates: ModelCandidates = field(default_factory=list)
     reading: Reading | None = None
+    read_at: datetime | None = None  # when the API returned the reading
 
 
 @dataclass
@@ -105,6 +106,7 @@ class _NewDevice:
     candidates: ModelCandidates
     # Read to recognize the model; the hub uses it instead of a request
     reading: Reading | None = None
+    read_at: datetime | None = None  # when the API returned the reading
     model_id: str | None = None  # once known
 
     @property
@@ -141,6 +143,7 @@ async def _async_detect_model(hass: HomeAssistant, device_id: str) -> _Detection
     try:
         api = MobileAlertsApi(async_get_clientsession(hass))
         reading = (await api.async_fetch([device_id])).get(device_id)
+        read_at = dt_util.utcnow()
     except ApiError as err:
         _LOGGER.error("API error validating device %s: %s", device_id, err)
         return _Detection(error="api_error")
@@ -163,7 +166,7 @@ async def _async_detect_model(hass: HomeAssistant, device_id: str) -> _Detection
     if not candidates:
         return _Detection(error="device_not_supported")
     _LOGGER.debug("Device %s matches models %s", device_id, [m for m, _ in candidates])
-    return _Detection(candidates=candidates, reading=reading)
+    return _Detection(candidates=candidates, reading=reading, read_at=read_at)
 
 
 def _matching_models(reading: Reading) -> ModelCandidates:
@@ -242,7 +245,11 @@ class _DeviceSteps:
                     errors["base"] = detection.error
                 else:
                     device = _NewDevice(
-                        device_id, device_name, detection.candidates, detection.reading
+                        device_id,
+                        device_name,
+                        detection.candidates,
+                        detection.reading,
+                        detection.read_at,
                     )
                     self._chosen = [device]
                     self._prepare_models()
@@ -304,6 +311,7 @@ class _DeviceSteps:
         try:
             api = MobileAlertsApi(async_get_clientsession(self.hass))
             readings = await api.async_fetch(sensor.device_id for sensor in new)
+            read_at = dt_util.utcnow()
         except ApiError as err:
             _LOGGER.error("API error reading the devices of the phone: %s", err)
             errors["base"] = "api_error"
@@ -318,7 +326,7 @@ class _DeviceSteps:
                 self._no_data.append(sensor)
             elif candidates := _matching_models(reading):
                 self._offered[sensor.device_id] = _NewDevice(
-                    sensor.device_id, sensor.name, candidates, reading
+                    sensor.device_id, sensor.name, candidates, reading, read_at
                 )
             else:
                 self._unsupported.append(sensor)
@@ -403,7 +411,12 @@ class _DeviceSteps:
         if self._to_ask:
             return await self.async_step_select_model()
         async_keep_pending_readings(
-            self.hass, (device.reading for device in self._chosen if device.reading)
+            self.hass,
+            (
+                (device.reading, device.read_at)
+                for device in self._chosen
+                if device.reading and device.read_at
+            ),
         )
         return self._async_create_devices(self._chosen)
 

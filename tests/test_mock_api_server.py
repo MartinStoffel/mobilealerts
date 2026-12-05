@@ -2,7 +2,17 @@
 
 import pytest
 
-from tests.mock_api_server import MockAPIServer
+from custom_components.mobile_alerts.web_viewer import (
+    BROWSER_HEADERS,
+    UnknownPhoneIdError,
+    parse_sensor_list,
+)
+from tests.mock_api_server import (
+    STALE_AGE_SECONDS,
+    VIEWER_PHONE_ID,
+    VIEWER_SENSORS,
+    MockAPIServer,
+)
 
 API_PATH = "/api/pv1/device/lastmeasurement"
 THERMO_HYGRO = "090005AC99E2"  # t1, t2, h
@@ -163,6 +173,99 @@ async def test_reset(client):
         "mode": "ok",
         "dropped": [],
         "low_battery": [],
+        "stale": [],
         "poll_count": 0,
+        "web": "ok",
         "logged_requests": 0,
+        "logged_web_requests": 0,
     }
+
+
+async def test_stale_device(client):
+    """A stale device's reading is 3 days old; fresh undoes it."""
+    await client.post("/control", json={"stale": THERMOMETER})
+    _, body = await _poll(client, THERMOMETER, THERMO_HYGRO)
+    stale, fresh = body["devices"]
+    assert fresh["lastseen"] - stale["lastseen"] == STALE_AGE_SECONDS
+    assert stale["measurement"]["c"] == stale["lastseen"]
+
+    await client.post("/control", json={"fresh": THERMOMETER})
+    _, body = await _poll(client, THERMOMETER, THERMO_HYGRO)
+    assert body["devices"][0]["lastseen"] == body["devices"][1]["lastseen"]
+
+
+# ---------------------------------------------------------------------------
+# Web viewer
+# ---------------------------------------------------------------------------
+
+
+async def _viewer(client, phone_id=None, headers=BROWSER_HEADERS):
+    if phone_id is None:
+        response = await client.get("/", headers=headers)
+    else:
+        response = await client.post("/", data={"phoneid": phone_id}, headers=headers)
+    return response.status, await response.text()
+
+
+async def test_viewer_lists_the_phone_sensors(client):
+    """The known phone ID gets its sensors, readable by the integration's parser."""
+    status, page = await _viewer(client, VIEWER_PHONE_ID)
+
+    assert status == 200
+    sensors = parse_sensor_list(page)
+    assert {sensor.device_id: sensor.name for sensor in sensors} == VIEWER_SENSORS
+    assert "Büro &amp; Werkstatt" in page  # escaped like a real page
+
+
+async def test_viewer_start_page_for_unknown_phone_id(client):
+    """Start page and unknown phone ID: the phone ID form."""
+    for phone_id in (None, "999"):
+        status, page = await _viewer(client, phone_id)
+        assert status == 200
+        with pytest.raises(UnknownPhoneIdError):
+            parse_sensor_list(page)
+
+
+async def test_viewer_refuses_non_browsers(client):
+    """Like the real site: 403 without a browser User-Agent."""
+    for phone_id in (None, VIEWER_PHONE_ID):
+        status, _ = await _viewer(client, phone_id, headers={"User-Agent": "curl/8"})
+        assert status == 403
+
+
+@pytest.mark.parametrize(
+    ("web", "status"), [("blocked", 403), ("down", 503), ("changed", 200)]
+)
+async def test_viewer_faults(client, web, status):
+    """The web control breaks the viewer; a changed page has neither list nor form."""
+    await client.post("/control", json={"web": web})
+
+    got, page = await _viewer(client, VIEWER_PHONE_ID)
+
+    assert got == status
+    if web == "changed":
+        assert "MeasurementDetails" not in page
+        assert 'name="phoneid"' not in page
+
+
+async def test_viewer_request_log(client):
+    """Viewer requests are logged apart from API requests, and cleared with them."""
+    await _viewer(client)
+    await _viewer(client, VIEWER_PHONE_ID, headers={"User-Agent": "curl/8"})
+
+    log = (await (await client.get("/requests")).json())["web_requests"]
+    assert [(entry["method"], entry["browser"]) for entry in log] == [
+        ("GET", True),
+        ("POST", False),
+    ]
+
+    await client.post("/control", json={"clear_requests": True})
+    assert (await (await client.get("/requests")).json())["web_requests"] == []
+
+
+async def test_unknown_web_mode(client):
+    """An unknown web mode is refused."""
+    response = await client.post("/control", json={"web": "sideways"})
+
+    assert response.status == 400
+    assert (await response.json())["web"] == "ok"

@@ -85,14 +85,18 @@ if [ "$USE_MOCK_API" = true ]; then
 
     # Set environment variable for Mock API
     export MOBILE_ALERTS_API_URL="http://localhost:${MOCK_SERVER_PORT}/api/pv1/device/lastmeasurement"
-    echo -e "${GREEN}✓ Environment variable set:${NC}"
+    # Web viewer for "Choose from phone ID" (mock phone ID 123456789012)
+    export MOBILE_ALERTS_WEB_URL="http://localhost:${MOCK_SERVER_PORT}"
+    echo -e "${GREEN}✓ Environment variables set:${NC}"
     echo "  MOBILE_ALERTS_API_URL=http://localhost:${MOCK_SERVER_PORT}/api/pv1/device/lastmeasurement"
+    echo "  MOBILE_ALERTS_WEB_URL=http://localhost:${MOCK_SERVER_PORT}"
     echo ""
 else
     # Real API - unset environment variable so integration uses default
     unset MOBILE_ALERTS_API_URL
+    unset MOBILE_ALERTS_WEB_URL
     echo -e "${GREEN}✓ Using default Mobile Alerts API${NC}"
-    echo "  (no MOBILE_ALERTS_API_URL set - using production API)"
+    echo "  (no MOBILE_ALERTS_API_URL/MOBILE_ALERTS_WEB_URL set - using production API and website)"
     echo ""
 fi
 
@@ -172,6 +176,7 @@ else
     # Start with env variable (if set for mock API) or without (for real API)
     if [ "$USE_MOCK_API" = true ]; then
         MOBILE_ALERTS_API_URL="http://localhost:${MOCK_SERVER_PORT}/api/pv1/device/lastmeasurement" \
+        MOBILE_ALERTS_WEB_URL="http://localhost:${MOCK_SERVER_PORT}" \
         hass --config "$HA_CONFIG_DIR" --debug &
     else
         hass --config "$HA_CONFIG_DIR" --debug &

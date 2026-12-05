@@ -1,5 +1,6 @@
 """Mobile Alerts integration."""
 
+import asyncio
 import functools
 import logging
 from datetime import UTC, datetime
@@ -144,7 +145,7 @@ async def _async_setup_hub(hass: HomeAssistant, entry: MobileAlertsConfigEntry) 
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     # Devices added, removed or changed: set up again
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    entry.async_on_unload(entry.add_update_listener(_async_reload_hub))
 
     domain_data = hass.data.setdefault(DOMAIN, {})
     if "services_registered" not in domain_data:
@@ -214,6 +215,29 @@ def _async_check_newer_entries(
         translation_placeholders={"entries": ", ".join(e.title for e in newer)},
         learn_more_url=f"{MANUAL_URL}#repair-notices",
     )
+
+
+async def _async_reload_hub(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload the hub after its devices changed: once for a burst of changes.
+
+    Adding several devices at once (from the phone ID) changes the hub once
+    per device, and each change calls this. One reload is enough, and each
+    reload reads all devices from the API (rate limit).
+    """
+    pending: set[str] = hass.data.setdefault(DOMAIN, {}).setdefault(
+        "hub_reload_pending", set()
+    )
+    if entry.entry_id in pending:
+        return
+    pending.add(entry.entry_id)
+    try:
+        # The burst's changes are made without a pause (no await): their
+        # calls return above. Changes after this get a reload of their own.
+        await asyncio.sleep(0)
+    finally:
+        pending.discard(entry.entry_id)
+    _LOGGER.debug("Reloading the hub, its devices changed")
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

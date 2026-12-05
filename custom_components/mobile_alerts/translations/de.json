@@ -3,10 +3,32 @@
     "step": {
       "user": {
         "title": "Mobile Alerts einrichten",
+        "description": "Wie möchten Sie Ihre ersten Geräte hinzufügen? Weitere Geräte fügen Sie später mit **Gerät hinzufügen** auf der Seite der Mobile-Alerts-Integration hinzu.",
+        "menu_options": {
+          "device": "Geräte-ID eingeben",
+          "phone": "Aus meiner Phone ID auswählen"
+        }
+      },
+      "device": {
+        "title": "Mobile Alerts einrichten",
         "description": "Geben Sie die ID Ihres ersten Geräts ein, z. B. 090005AC99E2. Weitere Geräte fügen Sie danach mit **Gerät hinzufügen** auf der Seite der Mobile-Alerts-Integration hinzu.",
         "data": {
           "device_id": "Geräte-ID",
           "name": "Name (optional)"
+        }
+      },
+      "phone": {
+        "title": "Aus meiner Phone ID auswählen",
+        "description": "Home Assistant liest die Liste Ihrer Geräte mit Ihrer Phone ID von der Mobile-Alerts-Website (measurements.mobile-alerts.eu). Die Phone ID finden Sie in der Mobile-Alerts-App unter Einstellungen.\n\nDie Phone ID wird nur für diese eine Abfrage verwendet und nicht gespeichert. Wer sie kennt, kann Ihre Sensoren lesen. Das Aktionsprotokoll der App zeigt die Abfrage als „Abfragen des Dashboards“.\n\nAntwortet die Website nicht, wählen Sie stattdessen **Geräte-ID eingeben**.",
+        "data": {
+          "phone_id": "Phone ID"
+        }
+      },
+      "select": {
+        "title": "Geräte auswählen",
+        "description": "Vorausgewählt: Geräte, die sich in den letzten 24 Stunden gemeldet haben. Bereits eingerichtete Geräte sind nicht aufgeführt.\n\nNicht angeboten, die Cloud hat keine Daten: {no_data}\n\nNicht angeboten, Modell nicht unterstützt (Details im Protokoll): {unsupported}",
+        "data": {
+          "devices": "Geräte"
         }
       },
       "select_model": {
@@ -27,7 +49,13 @@
       "api_error": "API-Fehler bei der Validierung",
       "unknown_error": "Ein unerwarteter Fehler ist aufgetreten",
       "already_configured": "Dieses Gerät ist bereits eingerichtet",
-      "yaml_configured": "Dieses Gerät ist in configuration.yaml eingerichtet. Entfernen Sie es dort und starten Sie Home Assistant neu, dann fügen Sie es hier hinzu. Die Entitäts-IDs bleiben erhalten."
+      "yaml_configured": "Dieses Gerät ist in configuration.yaml eingerichtet. Entfernen Sie es dort und starten Sie Home Assistant neu, dann fügen Sie es hier hinzu. Die Entitäts-IDs bleiben erhalten.",
+      "invalid_phone_id": "Die Phone ID besteht nur aus Ziffern.",
+      "phone_unknown": "Für diese Phone ID wurden keine Geräte gefunden. Prüfen Sie sie in der Mobile-Alerts-App unter Einstellungen.",
+      "web_viewer_error": "Die Geräteliste konnte nicht von der Mobile-Alerts-Website gelesen werden: Sie ist nicht erreichbar, hat die Abfrage abgelehnt oder wurde geändert. Fügen Sie Ihre Geräte stattdessen mit **Geräte-ID eingeben** hinzu.",
+      "no_new_devices": "Alle Geräte dieser Phone ID sind bereits eingerichtet.",
+      "no_addable_devices": "Die noch nicht eingerichteten Geräte dieser Phone ID können nicht hinzugefügt werden: Die Cloud hat keine Daten für sie, oder ihr Modell wird nicht unterstützt (Details im Protokoll).",
+      "select_at_least_one": "Wählen Sie mindestens ein Gerät aus."
     },
     "abort": {
       "device_not_supported": "Gerät wird noch nicht unterstützt. Bitte öffnen Sie ein Issue auf GitHub und fügen Sie die vollständige Protokollausgabe hinzu.",
@@ -43,11 +71,33 @@
       "entry_type": "Gerät",
       "step": {
         "user": {
+          "title": "Mobile Alerts Geräte hinzufügen",
+          "description": "Wie möchten Sie Geräte hinzufügen?",
+          "menu_options": {
+            "device": "Geräte-ID eingeben",
+            "phone": "Aus meiner Phone ID auswählen"
+          }
+        },
+        "device": {
           "title": "Mobile Alerts Gerät hinzufügen",
           "description": "Geben Sie die Geräte-ID ein. Beispiel: 090005AC99E2",
           "data": {
             "device_id": "Geräte-ID",
             "name": "Name (optional)"
+          }
+        },
+        "phone": {
+          "title": "Aus meiner Phone ID auswählen",
+          "description": "Home Assistant liest die Liste Ihrer Geräte mit Ihrer Phone ID von der Mobile-Alerts-Website (measurements.mobile-alerts.eu). Die Phone ID finden Sie in der Mobile-Alerts-App unter Einstellungen.\n\nDie Phone ID wird nur für diese eine Abfrage verwendet und nicht gespeichert. Wer sie kennt, kann Ihre Sensoren lesen. Das Aktionsprotokoll der App zeigt die Abfrage als „Abfragen des Dashboards“.\n\nAntwortet die Website nicht, wählen Sie stattdessen **Geräte-ID eingeben**.",
+          "data": {
+            "phone_id": "Phone ID"
+          }
+        },
+        "select": {
+          "title": "Geräte auswählen",
+          "description": "Vorausgewählt: Geräte, die sich in den letzten 24 Stunden gemeldet haben. Bereits eingerichtete Geräte sind nicht aufgeführt.\n\nNicht angeboten, die Cloud hat keine Daten: {no_data}\n\nNicht angeboten, Modell nicht unterstützt (Details im Protokoll): {unsupported}",
+          "data": {
+            "devices": "Geräte"
           }
         },
         "select_model": {
@@ -76,12 +126,19 @@
         "api_error": "API-Fehler bei der Validierung",
         "unknown_error": "Ein unerwarteter Fehler ist aufgetreten",
         "already_configured": "Dieses Gerät ist bereits eingerichtet",
-        "yaml_configured": "Dieses Gerät ist in configuration.yaml eingerichtet. Entfernen Sie es dort und starten Sie Home Assistant neu, dann fügen Sie es hier hinzu. Die Entitäts-IDs bleiben erhalten."
+        "yaml_configured": "Dieses Gerät ist in configuration.yaml eingerichtet. Entfernen Sie es dort und starten Sie Home Assistant neu, dann fügen Sie es hier hinzu. Die Entitäts-IDs bleiben erhalten.",
+        "invalid_phone_id": "Die Phone ID besteht nur aus Ziffern.",
+        "phone_unknown": "Für diese Phone ID wurden keine Geräte gefunden. Prüfen Sie sie in der Mobile-Alerts-App unter Einstellungen.",
+        "web_viewer_error": "Die Geräteliste konnte nicht von der Mobile-Alerts-Website gelesen werden: Sie ist nicht erreichbar, hat die Abfrage abgelehnt oder wurde geändert. Fügen Sie Ihre Geräte stattdessen mit **Geräte-ID eingeben** hinzu.",
+        "no_new_devices": "Alle Geräte dieser Phone ID sind bereits eingerichtet.",
+        "no_addable_devices": "Die noch nicht eingerichteten Geräte dieser Phone ID können nicht hinzugefügt werden: Die Cloud hat keine Daten für sie, oder ihr Modell wird nicht unterstützt (Details im Protokoll).",
+        "select_at_least_one": "Wählen Sie mindestens ein Gerät aus."
       },
       "abort": {
         "device_not_supported": "Gerät wird noch nicht unterstützt. Bitte öffnen Sie ein Issue auf GitHub und fügen Sie die vollständige Protokollausgabe hinzu.",
         "already_configured": "Dieses Gerät ist bereits eingerichtet",
-        "reconfigure_successful": "Das Gerät wurde geändert."
+        "reconfigure_successful": "Das Gerät wurde geändert.",
+        "devices_added": "{count} Geräte hinzugefügt: {devices}"
       }
     }
   },

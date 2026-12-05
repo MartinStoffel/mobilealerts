@@ -1,5 +1,6 @@
 """Tests for the config flows: the hub with its first device, and Add device.
 
+Here the device ID way; choosing from the phone ID: tests/test_phone_flow.py.
 Devices are read from tests/mock_api_server.py (fixture ``mock_api``).
 """
 
@@ -57,9 +58,30 @@ def _unload(unload_all):
 
 
 async def _start_hub_flow(hass: HomeAssistant):
-    return await hass.config_entries.flow.async_init(
+    """Add the integration, choose "Enter a device ID"."""
+    result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
+    if result["type"] is not FlowResultType.MENU:
+        return result
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "device"}
+    )
+
+
+async def test_flows_start_with_menu(hass: HomeAssistant, mock_api):
+    """Both flows offer the device ID and the phone ID."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "user"
+    assert result["menu_options"] == ["device", "phone"]
+
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    result = await start_add_device(hass, entry, way=None)
+    assert result["type"] is FlowResultType.MENU
+    assert result["menu_options"] == ["device", "phone"]
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +93,7 @@ async def test_hub_with_first_device(hass: HomeAssistant, mock_api):
     """Adding the integration creates the hub, the device as its subentry."""
     result = await _start_hub_flow(hass)
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
+    assert result["step_id"] == "device"
 
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE.lower(), CONF_NAME: "Living"}
@@ -118,7 +140,7 @@ async def test_hub_asks_for_ambiguous_model(hass: HomeAssistant, mock_api):
     )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "select_model"
-    assert result["description_placeholders"] == {"device_id": WATER}
+    assert result["description_placeholders"] == {"device_id": f"Basement ({WATER})"}
 
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_MODEL_ID: "MA10350"}
@@ -248,7 +270,7 @@ async def test_add_device(hass: HomeAssistant, mock_api):
 
     result = await start_add_device(hass, entry)
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
+    assert result["step_id"] == "device"
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {CONF_DEVICE_ID: PRESSURE, CONF_NAME: "Hall"}
     )

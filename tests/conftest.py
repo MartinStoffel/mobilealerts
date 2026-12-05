@@ -6,6 +6,7 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
+from custom_components.mobile_alerts import web_viewer
 from custom_components.mobile_alerts.api import MobileAlertsApi
 from custom_components.mobile_alerts.const import DOMAIN, SCAN_INTERVAL_OVERRIDE_ENV
 from tests.mock_api_server import MockAPIServer
@@ -261,7 +262,8 @@ def fake_config():
 async def mock_api(aiohttp_client, socket_enabled, monkeypatch):
     """Serve tests/mock_api_server.py and point the integration at it.
 
-    The integration polls every 10 minutes, whatever the test shell sets.
+    API and web viewer (phone ID device list). The integration polls every
+    10 minutes, whatever the test shell sets.
     """
     monkeypatch.delenv(SCAN_INTERVAL_OVERRIDE_ENV, raising=False)
     server = MockAPIServer(timeout_delay=0)
@@ -271,6 +273,7 @@ async def mock_api(aiohttp_client, socket_enabled, monkeypatch):
         "API_URL",
         str(client.make_url("/api/pv1/device/lastmeasurement")),
     )
+    monkeypatch.setattr(web_viewer, "WEB_URL", str(client.make_url("")).rstrip("/"))
     return server
 
 

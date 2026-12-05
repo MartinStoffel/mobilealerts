@@ -1,13 +1,14 @@
 """Tests for the hub entry at runtime: its devices, polling, YAML next to it."""
 
 import logging
+from types import MappingProxyType
 
 import pytest
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from custom_components.mobile_alerts.const import DOMAIN
+from custom_components.mobile_alerts.const import DOMAIN, SUBENTRY_DEVICE
 from tests.registry_helpers import device_subentries, get_device
 from tests.setup_helpers import (
     entity_id_for,
@@ -90,6 +91,37 @@ async def test_remove_device(hass: HomeAssistant, mock_api):
     assert hass.states.get(entity_id_for(hass, f"{ROOM_CLIMATE}t1")).state != (
         "unavailable"
     )
+
+
+async def test_burst_of_changes_reloads_once(hass: HomeAssistant, mock_api):
+    """Devices added one right after the other: one reload reads them all."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    before = len(mock_api.state.requests)
+
+    for device_id, model_id in ((PRESSURE, "MA10238"), (WIND, "MA10660")):
+        hass.config_entries.async_add_subentry(
+            entry,
+            ConfigSubentry(
+                data=MappingProxyType({"device_id": device_id, "model_id": model_id}),
+                subentry_type=SUBENTRY_DEVICE,
+                title=f"Dev {device_id}",
+                unique_id=device_id,
+            ),
+        )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert [r["deviceids"] for r in list(mock_api.state.requests)[before:]] == [
+        [ROOM_CLIMATE, PRESSURE, WIND]
+    ]
+    assert hass.states.get(entity_id_for(hass, f"{WIND}ws")).state != "unavailable"
+
+    # A later change gets its own reload
+    hass.config_entries.async_remove_subentry(
+        entry, subentry_for(entry, PRESSURE).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert mock_api.state.requests[-1]["deviceids"] == [ROOM_CLIMATE, WIND]
+    assert len(mock_api.state.requests) == before + 2
 
 
 async def test_setup_retried_when_cloud_fails(hass: HomeAssistant, mock_api):

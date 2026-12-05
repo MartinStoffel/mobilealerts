@@ -3,10 +3,32 @@
     "step": {
       "user": {
         "title": "Set up Mobile Alerts",
+        "description": "How do you want to add your first devices? You can add more devices later with **Add device** on the Mobile Alerts integration page.",
+        "menu_options": {
+          "device": "Enter a device ID",
+          "phone": "Choose from my phone ID"
+        }
+      },
+      "device": {
+        "title": "Set up Mobile Alerts",
         "description": "Enter the ID of your first device, e.g. 090005AC99E2. You can add more devices afterwards with **Add device** on the Mobile Alerts integration page.",
         "data": {
           "device_id": "Device ID",
           "name": "Name (optional)"
+        }
+      },
+      "phone": {
+        "title": "Choose from my phone ID",
+        "description": "Home Assistant reads the list of your devices from the Mobile Alerts website (measurements.mobile-alerts.eu) with your phone ID. You find the phone ID in the Mobile Alerts app under Settings.\n\nThe phone ID is used for this one request and not stored. Anyone who knows it can read your sensors. The app's action log shows the request as a dashboard query.\n\nIf the website doesn't answer, choose **Enter a device ID** instead.",
+        "data": {
+          "phone_id": "Phone ID"
+        }
+      },
+      "select": {
+        "title": "Choose devices",
+        "description": "Preselected: devices that reported in the last 24 hours. Devices already set up are not listed.\n\nNot offered, the cloud has no data for them: {no_data}\n\nNot offered, model not supported (details in the log): {unsupported}",
+        "data": {
+          "devices": "Devices"
         }
       },
       "select_model": {
@@ -27,7 +49,13 @@
       "unknown_error": "An unexpected error occurred",
       "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
       "already_configured": "This device is already configured",
-      "yaml_configured": "This device is configured in configuration.yaml. Remove it there and restart Home Assistant, then add it here. Its entity IDs are kept."
+      "yaml_configured": "This device is configured in configuration.yaml. Remove it there and restart Home Assistant, then add it here. Its entity IDs are kept.",
+      "invalid_phone_id": "The phone ID consists of digits only.",
+      "phone_unknown": "No devices found for this phone ID. Check it in the Mobile Alerts app under Settings.",
+      "web_viewer_error": "Couldn't read the device list from the Mobile Alerts website: it can't be reached, refused the request or has changed. Add your devices with **Enter a device ID** instead.",
+      "no_new_devices": "All devices of this phone ID are already set up.",
+      "no_addable_devices": "The devices of this phone ID that aren't set up yet can't be added: the cloud has no data for them, or their model is not supported (details in the log).",
+      "select_at_least_one": "Choose at least one device."
     },
     "abort": {
       "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
@@ -43,11 +71,33 @@
       "entry_type": "Device",
       "step": {
         "user": {
+          "title": "Add Mobile Alerts devices",
+          "description": "How do you want to add devices?",
+          "menu_options": {
+            "device": "Enter a device ID",
+            "phone": "Choose from my phone ID"
+          }
+        },
+        "device": {
           "title": "Add Mobile Alerts device",
           "description": "Enter the device ID. Example: 090005AC99E2",
           "data": {
             "device_id": "Device ID",
             "name": "Name (optional)"
+          }
+        },
+        "phone": {
+          "title": "Choose from my phone ID",
+          "description": "Home Assistant reads the list of your devices from the Mobile Alerts website (measurements.mobile-alerts.eu) with your phone ID. You find the phone ID in the Mobile Alerts app under Settings.\n\nThe phone ID is used for this one request and not stored. Anyone who knows it can read your sensors. The app's action log shows the request as a dashboard query.\n\nIf the website doesn't answer, choose **Enter a device ID** instead.",
+          "data": {
+            "phone_id": "Phone ID"
+          }
+        },
+        "select": {
+          "title": "Choose devices",
+          "description": "Preselected: devices that reported in the last 24 hours. Devices already set up are not listed.\n\nNot offered, the cloud has no data for them: {no_data}\n\nNot offered, model not supported (details in the log): {unsupported}",
+          "data": {
+            "devices": "Devices"
           }
         },
         "select_model": {
@@ -76,12 +126,19 @@
         "unknown_error": "An unexpected error occurred",
         "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
         "already_configured": "This device is already configured",
-        "yaml_configured": "This device is configured in configuration.yaml. Remove it there and restart Home Assistant, then add it here. Its entity IDs are kept."
+        "yaml_configured": "This device is configured in configuration.yaml. Remove it there and restart Home Assistant, then add it here. Its entity IDs are kept.",
+        "invalid_phone_id": "The phone ID consists of digits only.",
+        "phone_unknown": "No devices found for this phone ID. Check it in the Mobile Alerts app under Settings.",
+        "web_viewer_error": "Couldn't read the device list from the Mobile Alerts website: it can't be reached, refused the request or has changed. Add your devices with **Enter a device ID** instead.",
+        "no_new_devices": "All devices of this phone ID are already set up.",
+        "no_addable_devices": "The devices of this phone ID that aren't set up yet can't be added: the cloud has no data for them, or their model is not supported (details in the log).",
+        "select_at_least_one": "Choose at least one device."
       },
       "abort": {
         "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
         "already_configured": "This device is already configured",
-        "reconfigure_successful": "The device was changed."
+        "reconfigure_successful": "The device was changed.",
+        "devices_added": "{count} devices added: {devices}"
       }
     }
   },

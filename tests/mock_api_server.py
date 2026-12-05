@@ -22,9 +22,22 @@ Control endpoints (for manual testing, see "scripts/Manual Testing Scripts.md"):
                       {"restore": "<device id>"}      undo "drop"
                       {"low_battery": "<device id>"}  report low battery
                       {"battery_ok": "<device id>"}   undo "low_battery"
-                      {"clear_requests": true}        empty the request log
+                      {"stale": "<device id>"}        last reading 3 days old
+                      {"fresh": "<device id>"}        undo "stale"
+                      {"web": "ok" | "blocked" | "down" | "changed"}  web viewer
+                      {"clear_requests": true}        empty the request logs
                       {"reset": true}                 back to defaults
-    GET  /requests  The last requests: time, requested device ids, mode.
+    GET  /requests  The last requests: time, requested device ids, mode; and
+                    the last web viewer requests.
+
+Web viewer (like measurements.mobile-alerts.eu, for "Choose from phone ID"):
+    GET  /          Start page with the phone ID form.
+    POST /          phoneid=123456789012: overview of that phone's sensors
+                    (VIEWER_SENSORS: invented app names, plus a device the API
+                    has no data for). Any other phone ID: the start page again.
+    Like the real site, both answer 403 without a browser User-Agent.
+    Control "web": "blocked" = 403, "down" = 503, "changed" = a page with
+    neither sensors nor form.
 
 Test devices (id: model, measurement keys):
 - 090005AC99E1: MA10100 Thermometer (t1)
@@ -39,11 +52,13 @@ Test devices (id: model, measurement keys):
 - 150005AC99E5: MA10650 Rain Gauge (t1, r, rf)
 - 1200099803A1: MA10800 Window/Door Contact (w)
 - 1200099803A2: MA10880 Wireless Switch (kp1t ... kp4c)
+- 0F0005AC99F1: values no model has (unsupported)
 """
 
 import argparse
 import asyncio
 import copy
+import html
 import json
 import logging
 import os
@@ -228,7 +243,39 @@ TEST_DEVICES: dict[str, dict[str, Any]] = {
             "kp4c": 23,  # Key press 4 counter
         },
     },
+    "0F0005AC99F1": {
+        "name": "Unsupported sensor",
+        "model": None,
+        "measurement": {
+            "idx": 1,
+            "ts": int(datetime.now(timezone.utc).timestamp()),
+            "c": int(datetime.now(timezone.utc).timestamp()) + 5,
+            "xq1": 7,  # a key no model has
+        },
+    },
 }
+
+# Web viewer: the phone ID it knows and that phone's sensors as named in the
+# app (invented names, with characters HTML must escape).
+VIEWER_PHONE_ID = "123456789012"
+VIEWER_DEAD_DEVICE = "0A0005AC99D0"  # listed, but the API has no data for it
+VIEWER_SENSORS: dict[str, str] = {
+    "090005AC99E1": "Gewächshaus",
+    "090005AC99E2": "Küche",
+    "090005AC99E3": "Wohnzimmer / Sofa",
+    "090005AC99E4": "Büro & Werkstatt",
+    "030005AC99E8": "Schlafzimmer",
+    "0B0005AC99E6": "Dach Wind",
+    "180005AC99E7": "Kühltruhe Strom",
+    "107EEEB46F00": "Teich (Kabel)",
+    "107EEEB46F02": "Keller Wasser",
+    "150005AC99E5": "Garten Regen",
+    "1200099803A1": "Haustür",
+    "1200099803A2": "Schalter Flur",
+    "0F0005AC99F1": "Neuer Sensor",
+    VIEWER_DEAD_DEVICE: "Alte Station",
+}
+WEB_MODES = ("ok", "blocked", "down", "changed")
 
 
 MODES = ("ok", "http400", "http500", "http429", "success_false", "timeout")
@@ -244,6 +291,9 @@ DEFAULT_TIMEOUT_DELAY = 35.0
 
 REQUEST_LOG_SIZE = 50
 
+# How old the readings of "stale" devices are
+STALE_AGE_SECONDS = 3 * 24 * 3600
+
 
 @dataclass
 class MockState:
@@ -252,8 +302,13 @@ class MockState:
     mode: str = "ok"
     dropped: set[str] = field(default_factory=set)
     low_battery: set[str] = field(default_factory=set)
+    stale: set[str] = field(default_factory=set)
     poll_count: int = 0
+    web: str = "ok"
     requests: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=REQUEST_LOG_SIZE)
+    )
+    web_requests: deque[dict[str, Any]] = field(
         default_factory=lambda: deque(maxlen=REQUEST_LOG_SIZE)
     )
 
@@ -263,9 +318,49 @@ class MockState:
             "mode": self.mode,
             "dropped": sorted(self.dropped),
             "low_battery": sorted(self.low_battery),
+            "stale": sorted(self.stale),
             "poll_count": self.poll_count,
+            "web": self.web,
             "logged_requests": len(self.requests),
+            "logged_web_requests": len(self.web_requests),
         }
+
+
+def _viewer_page(content: str, menu: str = "") -> str:
+    """A web viewer page around some content (structure like the real site)."""
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8" /><title>Mobile Alerts</title></head>
+<body>
+<div class="navbar"><a href="/">Mobile Alerts</a>{menu}</div>
+<div class="container body-content">
+{content}
+<footer><a href="/Home/Imprint">Imprint</a></footer>
+</div></body></html>"""
+
+
+def _viewer_start_page(message: str = "") -> str:
+    """Start page with the phone ID form, optionally with a message."""
+    notice = f'<p class="text-danger">{html.escape(message)}</p>' if message else ""
+    return _viewer_page(
+        f"""{notice}
+<form action="/" method="post">
+<input class="form-control" id="phoneid" maxlength="12" name="phoneid" type="number" value="" />
+<button type="submit" class="btn btn-primary btn-lg">Show</button>
+</form>"""
+    )
+
+
+def _viewer_overview(phone_id: str) -> str:
+    """Overview of a phone's sensors: per sensor a header linking its details."""
+    sensors = "\n".join(
+        f"""<div class="sensor"> <div class="sensor-header"> <h3> <a href="/Home/MeasurementDetails?deviceid={device_id}&amp;vendorid=00000000-0000-0000-0000-000000000000&amp;appbundle=de.synertronixx.remotemonitor">{html.escape(name)}</a> </h3> <div class="sensor-component"> <h5>Timestamp</h5> <h4>05.12.2026 14:03:00</h4> </div> </div> </div>"""
+        for device_id, name in VIEWER_SENSORS.items()
+    )
+    menu = "".join(
+        f'<a href="/Home/{page}?phoneid={phone_id}">{page}</a>'
+        for page in ("SensorsOverview", "Actions")
+    )
+    return _viewer_page(sensors, menu)
 
 
 class MockAPIServer:
@@ -289,12 +384,16 @@ class MockAPIServer:
         self.app.router.add_get("/control", self.handle_get_control)
         self.app.router.add_post("/control", self.handle_post_control)
         self.app.router.add_get("/requests", self.handle_requests)
+        self.app.router.add_get("/", self.handle_viewer_start)
+        self.app.router.add_post("/", self.handle_viewer_form)
 
     def _device_payload(self, device_id: str, now: int) -> dict[str, Any]:
         """Build the response entry for one device, like the real API."""
         # Deep copy so the static test data is never modified
         device_data = copy.deepcopy(TEST_DEVICES[device_id])
         low_battery = device_id in self.state.low_battery
+        if device_id in self.state.stale:
+            now -= STALE_AGE_SECONDS
         device_data["id"] = device_id
         device_data["deviceid"] = device_id
         device_data["lastseen"] = now
@@ -390,6 +489,14 @@ class MockAPIServer:
             self.state = MockState()
         if body.get("clear_requests"):
             self.state.requests.clear()
+            self.state.web_requests.clear()
+        if "web" in body:
+            if body["web"] in WEB_MODES:
+                self.state.web = body["web"]
+            else:
+                errors.append(
+                    f"unknown web mode {body['web']!r}, use one of {WEB_MODES}"
+                )
         if "mode" in body:
             if body["mode"] in MODES:
                 self.state.mode = body["mode"]
@@ -400,6 +507,8 @@ class MockAPIServer:
             ("restore", self.state.dropped, False),
             ("low_battery", self.state.low_battery, True),
             ("battery_ok", self.state.low_battery, False),
+            ("stale", self.state.stale, True),
+            ("fresh", self.state.stale, False),
         ):
             if key not in body:
                 continue
@@ -420,7 +529,62 @@ class MockAPIServer:
 
     async def handle_requests(self, request: web.Request) -> web.Response:
         """Return the request log (oldest first)."""
-        return web.json_response({"requests": list(self.state.requests)})
+        return web.json_response(
+            {
+                "requests": list(self.state.requests),
+                "web_requests": list(self.state.web_requests),
+            }
+        )
+
+    def _viewer_refusal(self, request: web.Request) -> web.Response | None:
+        """Log a web viewer request; the refusal if it isn't answered normally."""
+        browser = "Mozilla/5.0" in request.headers.get("User-Agent", "")
+        self.state.web_requests.append(
+            {
+                "time": datetime.now(timezone.utc).isoformat(),
+                "method": request.method,
+                "browser": browser,
+                "web": self.state.web,
+            }
+        )
+        _LOGGER.info(
+            "Web viewer: %s / (browser=%s, web=%s)",
+            request.method,
+            browser,
+            self.state.web,
+        )
+        if not browser or self.state.web == "blocked":
+            return web.Response(
+                status=403,
+                text=_viewer_page("<h1>403 Forbidden</h1>"),
+                content_type="text/html",
+            )
+        if self.state.web == "down":
+            return web.Response(status=503, text="Service Unavailable")
+        if self.state.web == "changed":
+            return web.Response(
+                text=_viewer_page("<p>Our new dashboard is coming soon.</p>"),
+                content_type="text/html",
+            )
+        return None
+
+    async def handle_viewer_start(self, request: web.Request) -> web.Response:
+        """Web viewer start page: the phone ID form."""
+        if refusal := self._viewer_refusal(request):
+            return refusal
+        return web.Response(text=_viewer_start_page(), content_type="text/html")
+
+    async def handle_viewer_form(self, request: web.Request) -> web.Response:
+        """Web viewer form: the phone's sensors, or the start page again."""
+        if refusal := self._viewer_refusal(request):
+            return refusal
+        phone_id = (await request.post()).get("phoneid", "")
+        if phone_id != VIEWER_PHONE_ID:
+            return web.Response(
+                text=_viewer_start_page("The given phone ID is unknown."),
+                content_type="text/html",
+            )
+        return web.Response(text=_viewer_overview(phone_id), content_type="text/html")
 
     async def handle_register(self, request: web.Request) -> web.Response:
         """Handle device registration."""
@@ -485,6 +649,12 @@ class MockAPIServer:
             self.port,
         )
         _LOGGER.info("  curl localhost:%d/requests", self.port)
+        _LOGGER.info("")
+        _LOGGER.info(
+            "Web viewer for phone ID %s: export MOBILE_ALERTS_WEB_URL=http://localhost:%d",
+            VIEWER_PHONE_ID,
+            self.port,
+        )
         _LOGGER.info("=" * 70)
 
     async def stop(self) -> None:

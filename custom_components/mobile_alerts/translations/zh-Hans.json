@@ -1,7 +1,7 @@
 {
   "config": {
     "step": {
-      "user": {
+      "device": {
         "title": "设置 Mobile Alerts",
         "description": "输入第一个设备的 ID，例如 090005AC99E2。之后可在 Mobile Alerts 集成页面通过 **Add device** 添加更多设备。",
         "data": {

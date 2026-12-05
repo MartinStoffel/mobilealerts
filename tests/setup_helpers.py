@@ -75,10 +75,20 @@ def subentry_for(entry: MockConfigEntry, device_id: str):
     return next(s for s in entry.subentries.values() if s.unique_id == device_id)
 
 
-async def start_add_device(hass: HomeAssistant, entry: MockConfigEntry) -> FlowResult:
-    """Open "Add device" on the hub."""
-    return await hass.config_entries.subentries.async_init(
+async def start_add_device(
+    hass: HomeAssistant, entry: MockConfigEntry, way: str | None = "device"
+) -> FlowResult:
+    """Open "Add device" on the hub; choose a way from the menu (None: don't).
+
+    "device": Enter a device ID, "phone": Choose from my phone ID.
+    """
+    result = await hass.config_entries.subentries.async_init(
         (entry.entry_id, SUBENTRY_DEVICE), context={"source": SOURCE_USER}
+    )
+    if way is None:
+        return result
+    return await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"next_step_id": way}
     )
 
 

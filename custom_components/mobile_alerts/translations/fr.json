@@ -1,7 +1,7 @@
 {
   "config": {
     "step": {
-      "user": {
+      "device": {
         "title": "Configurer Mobile Alerts",
         "description": "Entrez l'ID de votre premier appareil, par ex. 090005AC99E2. Vous pourrez ensuite ajouter d'autres appareils avec **Add device** sur la page de l'intégration Mobile Alerts.",
         "data": {

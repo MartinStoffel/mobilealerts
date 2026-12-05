@@ -144,6 +144,17 @@ curl -X POST localhost:8888/control -d '{"restore": "090005AC99E2"}'
 curl -X POST localhost:8888/control -d '{"low_battery": "090005AC99E1"}'
 curl -X POST localhost:8888/control -d '{"battery_ok": "090005AC99E1"}'
 
+# A device's last reading is 3 days old / current again
+curl -X POST localhost:8888/control -d '{"stale": "0B0005AC99E6"}'
+curl -X POST localhost:8888/control -d '{"fresh": "0B0005AC99E6"}'
+
+# Web viewer (phone ID list): refuses (HTTP 403) / is down (HTTP 503) /
+# shows a page without the list (website changed) / back to normal
+curl -X POST localhost:8888/control -d '{"web": "blocked"}'
+curl -X POST localhost:8888/control -d '{"web": "down"}'
+curl -X POST localhost:8888/control -d '{"web": "changed"}'
+curl -X POST localhost:8888/control -d '{"web": "ok"}'
+
 # Show the current state / reset everything
 curl localhost:8888/control
 curl -X POST localhost:8888/control -d '{"reset": true}'
@@ -165,6 +176,16 @@ curl -s -X POST localhost:8888/control -d '{"clear_requests": true}'; echo
 ```
 
 HA keeps polling while you look: with poll interval 30, a new request can arrive a moment after clearing. Check the times.
+
+The web viewer requests ("Choose from my phone ID") are logged separately, under `web_requests`. One line per request, web viewer first, then API:
+
+```bash
+curl -s localhost:8888/requests | python3 -c 'import json, sys; d = json.load(sys.stdin); [print("web", r["time"][11:19], r["method"], "browser" if r["browser"] else "NOT A BROWSER", r["web"]) for r in d["web_requests"]]; [print("api", r["time"][11:19], r["mode"], ",".join(r["deviceids"])) for r in d["requests"]]'
+```
+
+### Mock web viewer (phone ID)
+
+The mock also plays the Mobile Alerts website `measurements.mobile-alerts.eu`, which "Choose from my phone ID" reads. `start-ha.sh` points the integration at it (`MOBILE_ALERTS_WEB_URL`). Its phone ID is **`123456789012`**; any other phone ID gets "unknown". The list has all mock devices with invented app names (table below), plus two that can't be added: **Alte Station** `0A0005AC99D0` (the API has no data for it) and **Neuer Sensor** `0F0005AC99F1` (values no model has). Like the real website, the mock answers HTTP 403 to requests without a browser User-Agent.
 
 ---
 
@@ -414,6 +435,45 @@ Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML s
 9. **Setup error:** `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, then reload the hub (its ⋮ → Reload). → **Retrying setup**. `{"mode": "ok"}` → it recovers by itself within a couple of minutes.
 10. **Old entries untouched:** run the [Upgrade test procedure](#upgrade-test-procedure) with `BASE=main` → `No differences.` The 2.x entries keep working as they are; the migration comes in Step 10.
 
+### Step 9b — Add devices from the phone ID
+
+Adding the integration and **Add device** now start with a menu: **Enter a device ID** (as in Step 9) or **Choose from my phone ID** (German: *Geräte-ID eingeben* / *Aus meiner Phone ID auswählen*).
+
+- **Choose from my phone ID:** Home Assistant reads the device list of the phone from the Mobile Alerts website (`measurements.mobile-alerts.eu`), then all listed devices in one API request. You choose from a list: name from the app · device ID · model(s) · last report.
+- **Preselected:** devices that reported in the last 24 hours. Devices already set up (hub, 2.x entries, YAML) are not listed. Devices without data in the cloud, or with a model the integration doesn't know, are named above the list and can't be chosen.
+- **Model question:** for each chosen device with several matching models, one after the other, with the device's name.
+- **Names:** the devices get their names from the app.
+- **Several devices at once:** the hub reloads once, not once per device.
+- **The phone ID** is used for this one request; it is not stored or logged. The form says so, and that the app's action log shows the request as a dashboard query.
+- **The website** answers only browsers, so this request sends a fixed browser User-Agent. If the website refuses anyway, is down or has changed, the form shows an error that points to **Enter a device ID**.
+- Texts in English and German; the other languages show the new steps in English.
+
+Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML sensors for `090005AC99E1` and `090005AC99E2`), `bash scripts/start-ha.sh` with Mock API and poll interval **30**. The start output lists `MOBILE_ALERTS_WEB_URL=http://localhost:8888`. Then:
+
+```bash
+curl -X POST localhost:8888/control -d '{"stale": "0B0005AC99E6"}'
+curl -s -X POST localhost:8888/control -d '{"clear_requests": true}'; echo
+```
+
+1. `python -m pytest tests` → all pass. New: `test_web_viewer.py`, `test_phone_flow.py`; `test_mock_api_server.py` covers the mock web viewer.
+2. **Menu:** Settings → Devices & services → Add integration → **Mobile Alerts** → *Set up Mobile Alerts* with **Enter a device ID** and **Choose from my phone ID**.
+3. **The list:** choose **Choose from my phone ID**. The form explains the website, the action log and that the phone ID isn't stored. Enter `123456789012` → *Choose devices*:
+   - 10 devices (the 12 mock devices without the 2 YAML ones), e.g. *Wohnzimmer / Sofa · 090005AC99E3 · MA10230 · 2026-12-05 15:40* and *Büro & Werkstatt · 090005AC99E4 · MA10238 · …*. Ambiguous ones show both models, e.g. *Keller Wasser · 107EEEB46F02 · MA10300 / MA10350 · …*.
+   - All are checked except **Dach Wind** (stale: last report 3 days ago).
+   - Above the list: no data *Alte Station (0A0005AC99D0)*; model not supported *Neuer Sensor (0F0005AC99F1)*. The HA log has `Could not detect device model for device 0F0005AC99F1`.
+4. **Choose and create:** uncheck all, check **Wohnzimmer / Sofa**, **Büro & Werkstatt**, **Kühltruhe Strom** and **Keller Wasser** → Submit. → Model question for *Kühltruhe Strom (180005AC99E7)*: **MA10870**; then for *Keller Wasser (107EEEB46F02)*: **MA10350**. → The hub with these 4 devices, named as in the app. Kühltruhe Strom has **Power**, Keller Wasser has **Moisture**.
+5. **Requests:** print the log (command under *Request log* above). → `web` GET and POST, both `browser`; then one `api` line with the 12 listed devices that aren't in YAML (the list), one with the 4 chosen devices (the hub's setup), and the YAML sensors' polls `090005AC99E1,090005AC99E2`.
+6. **Add several:** clear the log. Hub → **Add device** → **Choose from my phone ID** → `123456789012`. → Only the remaining 6 devices are listed. Check only **Dach Wind** and **Haustür** → Submit → *2 devices added: Dach Wind, Haustür*. Both appear under the hub with values. The log has one `api` line for the list and **one** for the hub's reload, with all 6 hub devices (not one reload per device).
+7. **Add one:** Add device → phone ID → check only **Garten Regen** → the usual *Created* dialog; the device is called **Garten Regen**.
+8. **Errors** (Add device → Choose from my phone ID):
+   - `12345678901a` → *The phone ID consists of digits only.*
+   - `999999999999` → *No devices found for this phone ID …*
+   - `curl -X POST localhost:8888/control -d '{"web": "blocked"}'`, phone ID `123456789012` → *Couldn't read the device list from the Mobile Alerts website … **Enter a device ID** instead.* The HA log has `Could not read the device list from the Mobile Alerts website: HTTP 403: the website refused the request`. The same with `{"web": "down"}` (`HTTP 503`) and `{"web": "changed"}` (`unexpected page`).
+   - Still with `{"web": "changed"}`: close the dialog, Add device → **Enter a device ID** → `030005AC99E8` → works (model question). Then `{"web": "ok"}`.
+9. **Phone ID not kept:** `grep -c 123456789012 config/home-assistant.log` → `0`. `grep -rl 123456789012 config/.storage` → prints nothing.
+10. **German:** profile language Deutsch → Add device → *Geräte-ID eingeben* / *Aus meiner Phone ID auswählen*; the phone step and the list are in German.
+11. **Live, with your phone ID (optional):** `bash scripts/reset-ha.sh`, `bash scripts/start-ha.sh` with the **real API** (the website is then the real one too). Add integration → **Choose from my phone ID** → your phone ID → your sensors with their app names. Wohnung ALT (no data since 2021) is either listed but not checked, or named under *no data*. Cancel, or add a few. The Mobile Alerts app's action log shows a dashboard query at that time.
+
 ---
 
 ## Test Device IDs (Mock API Only)
@@ -422,20 +482,22 @@ When using **Mock API** (Option 1), these test devices are available:
 
 The mock server provides these test devices:
 
-| Device ID      | Model   | Type                                | Test Case                        |
-| -------------- | ------- | ----------------------------------- | -------------------------------- |
-| `090005AC99E1` | MA10100 | Thermometer                         | t1                               |
-| `090005AC99E2` | MA10300 | Thermo-Hygrometer                   | t1,t2,h                          |
-| `090005AC99E3` | MA10230 | Room Climate Station                | Many keys + averages             |
-| `090005AC99E4` | MA10238 | Air Pressure Station                | t1, h, ap                        |
-| `030005AC99E8` | MA10200 | Thermo-Hygrometer                   | **Ambiguous** - t1, h            |
-| `0B0005AC99E6` | MA10660 | Anemometer                          | ws, wg, wd (direction 0-15)      |
-| `180005AC99E7` | MA10870 | Voltage Monitor                     | **Ambiguous** - t2 = AC power    |
-| `107EEEB46F00` | MA10300 | Thermo-Hygrometer with Cable Sensor | t2 = cable temp                  |
-| `107EEEB46F02` | MA10350 | Water Detector                      | **Ambiguous** - t2 = water level |
-| `150005AC99E5` | MA10650 | Wireless Rain Gauge                 | Rain sensors (r, rf, rr)         |
-| `1200099803A1` | MA10800 | Window/Door Contact                 | Boolean sensor                   |
-| `1200099803A2` | MA10880 | Wireless Switch                     | Key press events                 |
+| Device ID      | Model   | Type                                | Test Case                        | App name (web viewer) |
+| -------------- | ------- | ----------------------------------- | -------------------------------- | --------------------- |
+| `090005AC99E1` | MA10100 | Thermometer                         | t1                               | Gewächshaus           |
+| `090005AC99E2` | MA10300 | Thermo-Hygrometer                   | t1,t2,h                          | Küche                 |
+| `090005AC99E3` | MA10230 | Room Climate Station                | Many keys + averages             | Wohnzimmer / Sofa     |
+| `090005AC99E4` | MA10238 | Air Pressure Station                | t1, h, ap                        | Büro & Werkstatt      |
+| `030005AC99E8` | MA10200 | Thermo-Hygrometer                   | **Ambiguous** - t1, h            | Schlafzimmer          |
+| `0B0005AC99E6` | MA10660 | Anemometer                          | ws, wg, wd (direction 0-15)      | Dach Wind             |
+| `180005AC99E7` | MA10870 | Voltage Monitor                     | **Ambiguous** - t2 = AC power    | Kühltruhe Strom       |
+| `107EEEB46F00` | MA10300 | Thermo-Hygrometer with Cable Sensor | t2 = cable temp                  | Teich (Kabel)         |
+| `107EEEB46F02` | MA10350 | Water Detector                      | **Ambiguous** - t2 = water level | Keller Wasser         |
+| `150005AC99E5` | MA10650 | Wireless Rain Gauge                 | Rain sensors (r, rf, rr)         | Garten Regen          |
+| `1200099803A1` | MA10800 | Window/Door Contact                 | Boolean sensor                   | Haustür               |
+| `1200099803A2` | MA10880 | Wireless Switch                     | Key press events                 | Schalter Flur         |
+| `0F0005AC99F1` | –       | Unsupported                         | Values no model has              | Neuer Sensor          |
+| `0A0005AC99D0` | –       | Only in the web viewer              | No API data                      | Alte Station          |
 
 ### Important: MA10300 vs MA10350 Ambiguity
 
@@ -673,6 +735,10 @@ unset MOBILE_ALERTS_API_URL
 # Use mock server
 export MOBILE_ALERTS_API_URL="http://localhost:8888/api/pv1/device/lastmeasurement"
 ```
+
+### `MOBILE_ALERTS_WEB_URL`
+
+The website "Choose from my phone ID" reads the device list from. Not set: the real `https://measurements.mobile-alerts.eu`. `start-ha.sh` sets it to the mock (`http://localhost:8888`) with Mock API and unsets it with the real API. Testing aid only, like `MOBILE_ALERTS_API_URL`.
 
 ### `MOCK_API_PORT`
 

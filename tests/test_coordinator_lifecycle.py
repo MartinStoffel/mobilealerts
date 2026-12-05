@@ -12,7 +12,6 @@ Regression tests for:
 from datetime import timedelta
 
 import pytest
-from homeassistant.components.sensor import DATA_COMPONENT as SENSOR_COMPONENT
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
@@ -26,7 +25,7 @@ from custom_components.mobile_alerts.const import (
     DOMAIN,
     UI_DEVICES_PHONE_ID,
 )
-from tests.setup_helpers import poll, setup_one_by_one, ui_entry
+from tests.setup_helpers import poll, setup_one_by_one, setup_yaml, ui_entry
 
 THERMOMETER = "090005AC99E1"  # MA10100
 THERMO_HYGRO = "090005AC99E2"  # MA10300
@@ -173,20 +172,7 @@ async def test_api_error_during_setup_is_retried(
 
 
 async def _setup_yaml(hass: HomeAssistant) -> None:
-    """Set up a YAML sensor platform now (at startup HA does this from YAML).
-
-    Through the sensor component, because it may already be loaded by a UI
-    entry, and then async_setup_component would not set up YAML platforms.
-    """
-    assert await async_setup_component(hass, "sensor", {})
-    await hass.data[SENSOR_COMPONENT].async_setup_platform(
-        DOMAIN,
-        {
-            "platform": DOMAIN,
-            "devices": [{"device_id": CONTACT, "name": "Door", "type": "w"}],
-        },
-    )
-    await hass.async_block_till_done()
+    await setup_yaml(hass, [{"device_id": CONTACT, "name": "Door", "type": "w"}])
 
 
 @pytest.mark.parametrize("yaml_first", [True, False])

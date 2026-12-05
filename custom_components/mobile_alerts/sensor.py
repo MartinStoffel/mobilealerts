@@ -117,14 +117,14 @@ async def async_setup_platform(
 
     devices_config = config.get(CONF_DEVICES, [])
 
-    # Check for duplicate device IDs in config entries
-    duplicate_device_ids = set()
-    if DOMAIN in hass.data and "entries" in hass.data[DOMAIN]:
-        # Collect all device_ids from config entries
-        for entry in hass.data[DOMAIN]["entries"].values():
-            entry_device_id = entry.data.get(CONF_DEVICE_ID)
-            if entry_device_id:
-                duplicate_device_ids.add(entry_device_id)
+    # Devices that also have a config entry (UI) are skipped: the UI wins.
+    # All entries count, loaded or not: at startup this can run before the
+    # entries are set up, and a disabled entry still owns its entities.
+    duplicate_device_ids = {
+        entry.data[CONF_DEVICE_ID]
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.data.get(CONF_DEVICE_ID)
+    }
 
     # Filter out devices that exist in config entries and warn about them
     warned_devices = set()

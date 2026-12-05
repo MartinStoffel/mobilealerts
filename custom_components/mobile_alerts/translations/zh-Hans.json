@@ -26,6 +26,10 @@
       "sensor_type_detection_failed": "无法检测到传感器类型",
       "api_error": "验证期间出现 API 错误",
       "unknown_error": "发生意外错误"
+    },
+    "abort": {
+      "device_not_supported": "设备尚不支持。请在 GitHub 上打开 Issue 并包含完整的日志输出。",
+      "already_configured": "此设备已配置"
     }
   },
   "entity": {

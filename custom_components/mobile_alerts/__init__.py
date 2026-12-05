@@ -8,12 +8,19 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_DEVICE_ID, Platform
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
 from .api import ApiError
-from .const import CONF_PHONE_ID, DOMAIN, UI_DEVICES_PHONE_ID
+from .const import (
+    CONF_PHONE_ID,
+    CONFIG_ENTRY_VERSION,
+    DOMAIN,
+    MANUAL_URL,
+    UI_DEVICES_PHONE_ID,
+)
 from .coordinator import MobileAlertsCoordinator, async_get_coordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,6 +30,10 @@ PLATFORMS = [Platform.SENSOR]
 # Service schemas
 DUMP_RAW_RESPONSE_SCHEMA = vol.Schema({})
 
+# Repair issues (texts: "issues" in strings.json)
+ISSUE_NEWER_ENTRIES = "newer_config_entries"
+ISSUE_FOREIGN_ENTRY = "foreign_config_entry"
+
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the Mobile Alerts component from YAML configuration."""
@@ -30,6 +41,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     # Initialize domain data
     hass.data.setdefault(DOMAIN, {})
+    # Runs before any entry is set up, so also when they all fail to load
+    _async_check_newer_entries(hass)
 
     # Store YAML config if present
     if DOMAIN in config:
@@ -57,13 +70,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     device_id = entry.data.get(CONF_DEVICE_ID)
     if not device_id:
-        _LOGGER.error(
-            "Config entry '%s' has no device id and can't be set up", entry.title
+        # Not one of ours: e.g. a gateway entry of ha_mobilealerts, which uses
+        # the same domain. Explain in Repairs, leave the entry as it is.
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            f"{ISSUE_FOREIGN_ENTRY}_{entry.entry_id}",
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_FOREIGN_ENTRY,
+            translation_placeholders={"title": entry.title or entry.entry_id},
+            learn_more_url=f"{MANUAL_URL}#repair-notices",
         )
-        return False
+        raise ConfigEntryError(
+            "Entry has no device id: not created by this integration "
+            "(see Settings > Repairs)"
+        )
 
     domain_data = hass.data.setdefault(DOMAIN, {})
-    domain_data.setdefault("entries", {})[entry.entry_id] = entry
 
     phone_id = entry.data.get(CONF_PHONE_ID) or UI_DEVICES_PHONE_ID
     coordinator = await async_get_coordinator(hass, phone_id)
@@ -120,13 +144,43 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     _LOGGER.debug("Mobile Alerts: async_unload_entry called for %s", entry.entry_id)
 
-    # Unload platforms
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
-    if unload_ok:
-        hass.data[DOMAIN]["entries"].pop(entry.entry_id, None)
 
-    return unload_ok
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove the repair issues about a deleted entry."""
+    ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_FOREIGN_ENTRY}_{entry.entry_id}")
+    if entry.version > CONFIG_ENTRY_VERSION:
+        _async_check_newer_entries(hass, removed_entry_id=entry.entry_id)
+
+
+@callback
+def _async_check_newer_entries(
+    hass: HomeAssistant, removed_entry_id: str | None = None
+) -> None:
+    """Raise a repair issue for entries of a newer version (a downgrade).
+
+    Home Assistant itself refuses to set up such entries ("Migration error")
+    before async_setup_entry runs, without saying what to do.
+    """
+    newer = [
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.version > CONFIG_ENTRY_VERSION and entry.entry_id != removed_entry_id
+    ]
+    if not newer:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_NEWER_ENTRIES)
+        return
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        ISSUE_NEWER_ENTRIES,
+        is_fixable=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key=ISSUE_NEWER_ENTRIES,
+        translation_placeholders={"entries": ", ".join(e.title for e in newer)},
+        learn_more_url=f"{MANUAL_URL}#repair-notices",
+    )
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -161,11 +215,13 @@ async def _register_services(hass: HomeAssistant) -> None:
                 "error": "No Mobile Alerts entries found",
             }
 
-        # Trigger refresh and collect data from all entries
-        results = {}
-        for entry_id, coordinator in coordinators_by_entry.items():
+        # Entries share coordinators: refresh each one once (one API request)
+        for coordinator in dict.fromkeys(coordinators_by_entry.values()):
             await coordinator.async_request_refresh()
-            results[entry_id] = coordinator.data
+        results = {
+            entry_id: coordinator.data
+            for entry_id, coordinator in coordinators_by_entry.items()
+        }
 
         return {
             "success": True,

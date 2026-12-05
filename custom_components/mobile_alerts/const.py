@@ -15,6 +15,13 @@ UI_DEVICES_PHONE_ID = "ui_devices"
 
 ATTRIBUTION = "Data from MobileAlerts"
 
+# Version of the config entries this integration creates and reads. Entries
+# with a higher version come from a newer release (a downgrade).
+CONFIG_ENTRY_VERSION = 1
+
+# User manual, linked from repair notices
+MANUAL_URL = "https://github.com/CestLaGalere/mobilealerts/blob/main/docs/manual.md"
+
 # Scan interval in minutes
 SCAN_INTERVAL_MINUTES = 10
 

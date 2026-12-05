@@ -26,6 +26,10 @@
       "sensor_type_detection_failed": "Le type de capteur n'a pas pu être détecté",
       "api_error": "Erreur API lors de la validation",
       "unknown_error": "Une erreur inattendue s'est produite"
+    },
+    "abort": {
+      "device_not_supported": "Appareil non encore pris en charge. Veuillez ouvrir un problème sur GitHub et inclure l'intégralité de la sortie du journal.",
+      "already_configured": "Cet appareil est déjà configuré"
     }
   },
   "entity": {

@@ -2,8 +2,10 @@
 
 from datetime import timedelta
 
+from homeassistant.components.sensor import DATA_COMPONENT as SENSOR_COMPONENT
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -39,6 +41,19 @@ async def setup_one_by_one(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     return list(entries)
+
+
+async def setup_yaml(hass: HomeAssistant, devices: list[dict[str, str]]) -> None:
+    """Set up a YAML sensor platform now (at startup HA does this from YAML).
+
+    Through the sensor component, because it may already be loaded by a UI
+    entry, and then async_setup_component would not set up YAML platforms.
+    """
+    assert await async_setup_component(hass, "sensor", {})
+    await hass.data[SENSOR_COMPONENT].async_setup_platform(
+        DOMAIN, {"platform": DOMAIN, "devices": devices}
+    )
+    await hass.async_block_till_done()
 
 
 async def poll(hass: HomeAssistant, mock_api) -> list[str] | None:

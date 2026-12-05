@@ -1,13 +1,17 @@
 """Tests for Mobile Alerts dump_raw_response service."""
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_DEVICE_ID, CONF_NAME
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.mobile_alerts.const import CONF_MODEL_ID, CONF_PHONE_ID, DOMAIN
+from tests.setup_helpers import setup_one_by_one, ui_entry
 
 
 @pytest.fixture
@@ -220,3 +224,28 @@ async def test_dump_raw_response_has_timestamp(
     # Try to parse as ISO format
     parsed = datetime.fromisoformat(response["timestamp"])
     assert parsed is not None
+
+
+async def test_dump_raw_response_one_request_for_shared_coordinator(
+    hass: HomeAssistant, mock_api, unload_all, enable_custom_integrations
+):
+    """Devices share a coordinator: one API request, not one per device."""
+    entries = await setup_one_by_one(
+        hass, ui_entry("090005AC99E1", "MA10100"), ui_entry("090005AC99E2", "MA10300")
+    )
+    mock_api.state.requests.clear()
+
+    response = await hass.services.async_call(
+        DOMAIN, "dump_raw_response", {}, blocking=True, return_response=True
+    )
+    # A second refresh request within 10 s would run when that cooldown ends
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert len(mock_api.state.requests) == 1
+    assert response["entries_count"] == 2
+    for entry in entries:
+        device_ids = [
+            d["deviceid"] for d in response["data"][entry.entry_id]["devices"]
+        ]
+        assert device_ids == ["090005AC99E1", "090005AC99E2"]

@@ -1,0 +1,56 @@
+"""Every message the integration can show has a text in every language file.
+
+Home Assistant reads translations/*.json for custom integrations; a missing
+key shows up as a bare key (or nothing) in the UI.
+"""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from custom_components.mobile_alerts import ISSUE_FOREIGN_ENTRY, ISSUE_NEWER_ENTRIES
+
+PACKAGE = Path(__file__).parent.parent / "custom_components" / "mobile_alerts"
+LANGUAGE_FILES = [
+    PACKAGE / "strings.json",
+    *sorted(PACKAGE.glob("translations/*.json")),
+]
+CONFIG_FLOW = (PACKAGE / "config_flow.py").read_text(encoding="utf-8")
+
+ERRORS = set(re.findall(r'errors\["base"\] = "(\w+)"', CONFIG_FLOW))
+ABORTS = set(re.findall(r'async_abort\(reason="(\w+)"\)', CONFIG_FLOW))
+if "_abort_if_unique_id_configured()" in CONFIG_FLOW:
+    ABORTS.add("already_configured")
+
+
+def _load(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_reasons_found():
+    """The regexes still find the reasons in config_flow.py."""
+    assert {"api_error", "device_not_supported"} <= ERRORS
+    assert {"already_configured", "device_not_supported"} <= ABORTS
+
+
+@pytest.mark.parametrize("path", LANGUAGE_FILES, ids=lambda path: path.name)
+def test_config_flow_messages(path: Path):
+    """Config flow errors and aborts."""
+    config = _load(path)["config"]
+    assert ERRORS - set(config.get("error", {})) == set()
+    assert ABORTS - set(config.get("abort", {})) == set()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [PACKAGE / "strings.json", PACKAGE / "translations" / "en.json"],
+    ids=lambda path: path.name,
+)
+def test_repair_notices(path: Path):
+    """Repair notices (other languages fall back to English)."""
+    issues = _load(path)["issues"]
+    for key in (ISSUE_FOREIGN_ENTRY, ISSUE_NEWER_ENTRIES):
+        assert issues[key]["title"]
+        assert issues[key]["description"]

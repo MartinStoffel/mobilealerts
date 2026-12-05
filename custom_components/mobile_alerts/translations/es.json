@@ -26,6 +26,10 @@
       "sensor_type_detection_failed": "No se pudo detectar el tipo de sensor",
       "api_error": "Error de API durante la validación",
       "unknown_error": "Ocurrió un error inesperado"
+    },
+    "abort": {
+      "device_not_supported": "Dispositivo no compatible aún. Por favor, abra un problema en GitHub e incluya la salida completa del registro.",
+      "already_configured": "Este dispositivo ya está configurado"
     }
   },
   "entity": {

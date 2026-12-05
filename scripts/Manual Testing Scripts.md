@@ -339,6 +339,34 @@ Setup: `bash scripts/reset-ha.sh` (option 2, the default mock config with the YA
 
 6. **API errors:** `{"mode": "success_false"}` → all Mobile Alerts entities **Unavailable**; `{"mode": "ok"}` → back within 30 s.
 
+### Step 7 — Edge cases, docs, release 2.3.3
+
+- A device in YAML and in the UI ended up with duplicate or missing entities depending on what Home Assistant set up first. Now the UI entry always wins.
+- New repair notices for entries this version can't use: one created by another integration with the same domain (ha_mobilealerts), and one from a newer version after a downgrade.
+- `dump_raw_response` makes one API request instead of one per device.
+- The add-device dialog had no text for "Device not yet supported" (English) and "already configured" (all languages).
+- Version 2.3.3, CHANGELOG, user manual `docs/manual.md`, shorter README.
+
+Setup: `bash scripts/reset-ha.sh` (option 2: the default mock config, with YAML sensors for `090005AC99E1` and `090005AC99E2`), `bash scripts/start-ha.sh` with Mock API and poll interval **30**.
+
+1. `python -m pytest tests` → all pass (new: `test_edge_cases.py`, `test_translations.py`, one-request test in `test_service_dump_raw_response.py`).
+2. **YAML and UI, same device:** add `090005AC99E2` in the UI with the name **Garden** (if asked for the model: MA10300). → The Garden device has no entities yet, because the YAML sensors still hold them (expected, see the manual). Restart Home Assistant (Settings → System → ⋮ → Restart Home Assistant). →
+   - The log warns once: `grep "configured in both YAML" config/home-assistant.log`.
+   - Garden has its entities with values, and they kept the entity IDs of the YAML sensors (`sensor.temperature_t1_2`, `sensor.temperature_t2_2`, `sensor.humidity`, `sensor.battery_2`, `sensor.last_seen_2`), not new `sensor.garden_…` IDs.
+   - `grep -c "does not generate unique IDs" config/home-assistant.log` → `0`.
+   - The request log has `090005AC99E2` once per poll.
+
+   Restart two more times: same result each time. Home Assistant sets things up in a different order now and then; before, that could lose Garden's entities.
+3. **Disabled UI entry:** disable Garden (⋮ → Disable), restart. → Garden's entities are still listed under Garden (disabled), not as loose YAML entities, and the requests contain only `090005AC99E1`. Enable Garden again → back with values.
+4. **Entry from another integration:** `bash scripts/stop-services.sh`, `python3 scripts/fake_config_entry.py foreign`, `bash scripts/start-ha.sh`. →
+   - Settings → Repairs shows **Mobile Alerts entry from another integration** (German UI: *Mobile-Alerts-Eintrag einer anderen Integration*), naming *Gateway 001D8C0E1234 (fake)*.
+   - On the Mobile Alerts page that entry shows **Failed to set up**; Garden keeps working.
+   - Delete the fake entry (⋮ → Delete) → the notice is gone (reload the Repairs page).
+5. **Downgrade:** stop, `python3 scripts/fake_config_entry.py newer`, start. → Settings → Repairs shows **Mobile Alerts was downgraded** (*Mobile Alerts wurde auf eine ältere Version zurückgesetzt*), naming *Mobile Alerts (fake 3.0 hub)*; the entry shows a migration error; Garden keeps working. Delete the fake entry → the notice is gone.
+6. **dump_raw_response:** clear the request log and note the time (`date -u +%T`), then Developer tools → Actions → **Mobile Alerts: Dump Raw API Response** → Perform action. → The response lists all devices. The request log has **one** line at the time of the action (and the regular polls every 30 s); before, a second request followed 10 s later.
+7. **Upgrade test procedure** (above) from `main` to this branch → `registry_snapshot.py --compare` prints **No differences**.
+8. **Docs:** after pushing, read `docs/manual.md` and `README.md` on GitHub: links work, images show, and it makes sense to someone who doesn't know the code.
+
 ---
 
 ## Test Device IDs (Mock API Only)

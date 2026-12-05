@@ -2,7 +2,33 @@
 
 [Back](./README.md)
 
-## Unreleased
+## v2.3.3 (Dec 05 2026)
+
+Bug fixes. Updating keeps your devices, entities, entity IDs and history. New: a [user manual](docs/manual.md).
+
+- **fix**: Renaming, reloading, disabling or deleting the device that was added first stopped updates for **all** devices, while their entities kept showing the old values as current. All devices share one poll again, independent of each device's entry.
+- **fix**: Deleted or disabled devices were still requested on every poll.
+- **fix**: Devices set up at the same time could start several polls in parallel.
+- **fix**: An API error while a device was being set up left it without entities and without retrying. The entry now shows "Retrying setup" and recovers by itself.
+- **fix**: Errors the Mobile Alerts API reports in its answer (`success: false`) were ignored, so the entities kept showing old values. Now they are unavailable until the next successful poll.
+- **fix**: A device missing from the API response showed its entities as "unknown" or with old values. Now they are unavailable.
+- **fix**: The Battery entity always showed "OK": it read a field the API doesn't send. It now reads the low-battery flag the API reports.
+- **fix**: Adding a device could remove the stored readings of all other devices until the next poll.
+- **fix**: A value the device doesn't report (e.g. YAML `type: t2` on a sensor without external probe) logged `Invalid value for entity ...: unknown` on every poll. The entity is now unavailable, without warnings.
+- **fix**: A device configured in YAML and in the UI could end up with duplicate or missing entities, depending on what Home Assistant set up first. The UI entry now always wins, and YAML never takes over the entities of a disabled UI entry.
+- **fix**: The action `mobile_alerts.dump_raw_response` made one API request per device; now one in total.
+- **fix**: "Device ... not found in API response" is no longer logged as an error on every poll.
+- **fix**: Messages "Device not yet supported" (English) and "already configured" (all languages) were missing in the add-device dialog.
+- **feat**: Repair notices for an entry created by another integration with the same name (e.g. ha_mobilealerts), and for entries of a newer version after a downgrade.
+- **fix**: Air pressure (`ap`) and CO2 / air quality (`ppm`) sensors now report units (`hPa` and `ppm`), device classes (`ATMOSPHERIC_PRESSURE`, `CO2`) and state class `MEASUREMENT`. Previously they used the generic sensor class without a unit, so Home Assistant showed bare numbers and recorded no long-term statistics.
+- **fix**: Use `UnitOfRatio.PARTS_PER_MILLION` instead of the deprecated `CONCENTRATION_PARTS_PER_MILLION` (removed in Home Assistant 2027.8). Older Home Assistant versions without `UnitOfRatio` fall back to the old constant.
+- **chore**: Requests use Home Assistant's shared HTTP session, with a 30 s timeout.
+
+For developers:
+
+- **chore**: CI runs ruff and pytest on Home Assistant 2025.3, 2026.7.4 and the latest release.
+- **feat**: The mock API server can simulate API errors, timeouts, missing devices and low battery, and logs the requests (see [Manual Testing Scripts](scripts/Manual%20Testing%20Scripts.md)). `MOBILE_ALERTS_SCAN_INTERVAL_SECONDS` polls faster for manual tests.
+- **feat**: `scripts/registry_snapshot.py` compares what Home Assistant stores about Mobile Alerts before and after an update; an upgrade-contract test keeps unique IDs and entity IDs stable.
 
 - **fix**: Air pressure (`ap`) and CO2 / air quality (`ppm`) sensors now report units (`hPa` and `ppm`), device classes (`ATMOSPHERIC_PRESSURE`, `CO2`) and state class `MEASUREMENT`. Previously they used the generic sensor class without a unit, so Home Assistant showed bare numbers and recorded no long-term statistics.
 - **fix**: Use `UnitOfRatio.PARTS_PER_MILLION` instead of the deprecated `CONCENTRATION_PARTS_PER_MILLION` (removed in Home Assistant 2027.8). Older Home Assistant versions without `UnitOfRatio` fall back to the old constant.

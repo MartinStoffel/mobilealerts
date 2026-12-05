@@ -24,7 +24,12 @@
       "device_offline_no_data": "Device is offline or has not sent any data yet",
       "sensor_type_detection_failed": "Sensor type could not be detected",
       "api_error": "API error during validation",
-      "unknown_error": "An unexpected error occurred"
+      "unknown_error": "An unexpected error occurred",
+      "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output."
+    },
+    "abort": {
+      "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
+      "already_configured": "This device is already configured"
     }
   },
   "entity": {
@@ -133,6 +138,16 @@
       "contact": {
         "name": "Window Contact"
       }
+    }
+  },
+  "issues": {
+    "foreign_config_entry": {
+      "title": "Mobile Alerts entry from another integration",
+      "description": "The Mobile Alerts entry **{title}** has no device ID, so it wasn't created by this integration (Mobile Alerts cloud). It probably comes from ha_mobilealerts, which uses the same name, or from an early test build. This integration can't use it and leaves it unchanged.\n\nIf you don't need it any more, delete it: **Settings → Devices & services → Mobile Alerts**, entry **{title}**, ⋮ → **Delete**. You can add your sensors by their device ID."
+    },
+    "newer_config_entries": {
+      "title": "Mobile Alerts was downgraded",
+      "description": "These Mobile Alerts entries were converted by a newer version of Mobile Alerts, and the installed version can't read them: {entries}.\n\nTheir devices stay unavailable until you either:\n- update Mobile Alerts again in HACS and restart Home Assistant, or\n- restore the backup you made before the update.\n\nDon't delete the entries: that would also delete the settings of their devices and entities."
     }
   }
 }

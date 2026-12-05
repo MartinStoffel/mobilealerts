@@ -11,6 +11,7 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_DEVICE_ID, CONF_NAME, CONF_TYPE
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
@@ -161,7 +162,7 @@ async def async_setup_platform(
         return
 
     # Create API instance
-    api = MobileAlertsApi(phone_id)
+    api = MobileAlertsApi(phone_id, async_get_clientsession(hass))
 
     # Register all devices with API and build device info mapping
     device_info_map = {}  # Maps device_id to device info
@@ -169,9 +170,7 @@ async def async_setup_platform(
     for device in devices_config:
         device_id = device[CONF_DEVICE_ID]
         # Only add to list, don't fetch yet - we'll fetch after coordinator is ready
-        if device_id not in api._device_ids:
-            api._device_ids.append(device_id)
-            _LOGGER.debug("Device %s added to API", device_id)
+        api.add_device(device_id)
 
         # Create device info for each unique device_id (only once per device)
         if device_id not in device_info_map:
@@ -327,8 +326,9 @@ async def async_setup_entry(
 
         if phone_id not in hass.data[DOMAIN]["coordinators"]:
             # Create new API instance for new coordinator
-            api = MobileAlertsApi(phone_id=phone_id)
-            await api.register_device(device_id)
+            api = MobileAlertsApi(phone_id, async_get_clientsession(hass))
+            api.add_device(device_id)
+            await api.fetch_device(device_id)
             coordinator = MobileAlertsCoordinator(hass, api)
             hass.data[DOMAIN]["coordinators"][phone_id] = coordinator
             hass.data[DOMAIN]["coordinators_by_entry"][config_entry.entry_id] = (
@@ -343,7 +343,8 @@ async def async_setup_entry(
                 coordinator
             )
             # Register device and fetch its data
-            await coordinator._api.register_device(device_id)
+            coordinator._api.add_device(device_id)
+            await coordinator._api.fetch_device(device_id)
             _LOGGER.debug(
                 "Reusing existing coordinator for phone_id=%s, registered device %s",
                 phone_id,

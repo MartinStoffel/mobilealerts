@@ -8,6 +8,7 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_DEVICE_ID, CONF_NAME
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import ApiError, MobileAlertsApi
 from .const import CONF_MODEL_ID, CONF_PHONE_ID, DOMAIN
@@ -48,9 +49,8 @@ class MobileAlertsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 try:
                     # Test API call with empty phone_id (uses public test data)
                     _LOGGER.debug("Validating device %s via API", device_id)
-                    api = MobileAlertsApi(phone_id="")
-                    # Register device in API (this also fetches its data)
-                    await api.register_device(device_id)
+                    api = MobileAlertsApi("", async_get_clientsession(self.hass))
+                    await api.fetch_device(device_id)
 
                     # Check if device was found in response
                     device_data = api.get_reading(device_id)

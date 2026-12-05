@@ -1,6 +1,7 @@
 """Tests for the polling interval and its testing override."""
 
 from datetime import timedelta
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -37,7 +38,9 @@ async def test_coordinator_uses_default_interval(hass, monkeypatch):
     """Without the override the coordinator polls every 10 minutes."""
     monkeypatch.delenv(SCAN_INTERVAL_OVERRIDE_ENV, raising=False)
 
-    coordinator = MobileAlertsCoordinator(hass, MobileAlertsApi("ui_devices"))
+    coordinator = MobileAlertsCoordinator(
+        hass, MobileAlertsApi("ui_devices", MagicMock())
+    )
 
     assert coordinator.update_interval == timedelta(minutes=10)
 
@@ -46,7 +49,9 @@ async def test_coordinator_uses_override(hass, monkeypatch, caplog):
     """The override changes the interval and is logged as a warning."""
     monkeypatch.setenv(SCAN_INTERVAL_OVERRIDE_ENV, "30")
 
-    coordinator = MobileAlertsCoordinator(hass, MobileAlertsApi("ui_devices"))
+    coordinator = MobileAlertsCoordinator(
+        hass, MobileAlertsApi("ui_devices", MagicMock())
+    )
 
     assert coordinator.update_interval == timedelta(seconds=30)
     assert SCAN_INTERVAL_OVERRIDE_ENV in caplog.text

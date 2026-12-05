@@ -48,8 +48,7 @@ async def test_config_flow_user_step_api_error(hass):
 
         mock_api = AsyncMock()
         mock_api_class.return_value = mock_api
-        # register_device now does the fetch internally
-        mock_api.register_device = AsyncMock(side_effect=ApiError("API Error"))
+        mock_api.fetch_device = AsyncMock(side_effect=ApiError("API Error"))
 
         user_input = {
             CONF_DEVICE_ID: "0B002FA7C3D3",

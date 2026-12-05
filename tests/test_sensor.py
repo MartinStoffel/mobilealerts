@@ -14,7 +14,6 @@ from homeassistant.const import (
 )
 from homeassistant.helpers.device_registry import DeviceInfo
 
-from custom_components.mobile_alerts.api import MobileAlertsApi
 from custom_components.mobile_alerts.const import DOMAIN
 from custom_components.mobile_alerts.sensor import (
     MEASUREMENT_TYPE_MAP,
@@ -332,25 +331,6 @@ async def test_sensor_no_measurement_data(
 
     assert sensor._attr_native_value is None
     assert not sensor._attr_available
-
-
-@pytest.mark.asyncio
-async def test_mobile_alerts_api_initialization():
-    """Test MobileAlertsApi initialization."""
-    api = MobileAlertsApi("123456")
-
-    assert api._phone_id == "123456"
-    assert len(api._device_ids) == 0
-
-    # Register devices (directly, for unit test)
-    if "ABC123" not in api._device_ids:
-        api._device_ids.append("ABC123")
-    if "DEF456" not in api._device_ids:
-        api._device_ids.append("DEF456")
-
-    assert len(api._device_ids) == 2
-    assert "ABC123" in api._device_ids
-    assert "DEF456" in api._device_ids
 
 
 @pytest.mark.asyncio

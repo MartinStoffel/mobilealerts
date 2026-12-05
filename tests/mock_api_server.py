@@ -17,7 +17,7 @@ Behaviour:
 Control endpoints (for manual testing, see "scripts/Manual Testing Scripts.md"):
     GET  /control   Current state (mode, dropped devices, low-battery devices).
     POST /control   JSON body with one or more of:
-                      {"mode": "ok" | "http500" | "http429" | "success_false" | "timeout"}
+                      {"mode": "ok" | "http400" | "http500" | "http429" | "success_false" | "timeout"}
                       {"drop": "<device id>"}         device missing from responses
                       {"restore": "<device id>"}      undo "drop"
                       {"low_battery": "<device id>"}  report low battery
@@ -231,7 +231,7 @@ TEST_DEVICES: dict[str, dict[str, Any]] = {
 }
 
 
-MODES = ("ok", "http500", "http429", "success_false", "timeout")
+MODES = ("ok", "http400", "http500", "http429", "success_false", "timeout")
 
 # Values added to t1/h on successive polls, so every poll shows a change.
 DRIFT_STEPS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.4, 0.3, 0.2, 0.1)
@@ -331,6 +331,10 @@ class MockAPIServer:
             )
             _LOGGER.info("API: request for %s (mode=%s)", device_ids, mode)
 
+            if mode == "http400":
+                return web.json_response(
+                    {"success": False, "error": "Mock HTTP 400"}, status=400
+                )
             if mode == "http500":
                 return web.json_response(
                     {"success": False, "error": "Mock HTTP 500"}, status=500

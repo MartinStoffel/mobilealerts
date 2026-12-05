@@ -83,7 +83,7 @@ class MobileAlertsCoordinator(DataUpdateCoordinator):
                 self._is_initial_update = False
             return result
         except Exception as err:
-            raise UpdateFailed("Error communicating with API") from err
+            raise UpdateFailed(f"Error communicating with API: {err}") from err
 
     def get_reading(self, sensor_id: str) -> dict[str, Any] | None:
         """Extract sensor reading from coordinator data.

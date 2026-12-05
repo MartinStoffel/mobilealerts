@@ -61,7 +61,7 @@ async def test_unknown_device_is_omitted(client):
 
 @pytest.mark.parametrize(
     ("mode", "expected_status"),
-    [("http500", 500), ("http429", 429), ("success_false", 200)],
+    [("http400", 400), ("http500", 500), ("http429", 429), ("success_false", 200)],
 )
 async def test_fault_modes(client, mode, expected_status):
     """Fault modes produce the matching API failure, and "ok" recovers."""

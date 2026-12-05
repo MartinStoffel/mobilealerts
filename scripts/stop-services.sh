@@ -42,7 +42,11 @@ if [ -f /tmp/ha_server.pid ]; then
     if kill -0 $PID 2>/dev/null; then
         echo -e "${YELLOW}Stopping Home Assistant (PID: $PID)...${NC}"
         kill $PID 2>/dev/null || true
-        sleep 2
+        # Wait for a clean shutdown: HA writes pending registry changes on exit
+        for _ in $(seq 1 30); do
+            kill -0 $PID 2>/dev/null || break
+            sleep 1
+        done
         if kill -0 $PID 2>/dev/null; then
             echo -e "${YELLOW}Force killing Home Assistant...${NC}"
             kill -9 $PID 2>/dev/null || true

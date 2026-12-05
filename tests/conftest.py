@@ -5,6 +5,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from custom_components.mobile_alerts.api import MobileAlertsApi
+from tests.mock_api_server import MockAPIServer
+
 # Fake device IDs and phone_id for testing
 FAKE_PHONE_ID = "582614729539"
 
@@ -283,3 +286,16 @@ def mock_api_client():
         )
     )
     return mock_client
+
+
+@pytest.fixture
+async def mock_api(aiohttp_client, socket_enabled, monkeypatch):
+    """Serve tests/mock_api_server.py and point the integration at it."""
+    server = MockAPIServer(timeout_delay=0)
+    client = await aiohttp_client(server.app)
+    monkeypatch.setattr(
+        MobileAlertsApi,
+        "API_URL",
+        str(client.make_url("/api/pv1/device/lastmeasurement")),
+    )
+    return server

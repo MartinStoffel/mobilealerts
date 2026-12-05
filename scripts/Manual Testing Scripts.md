@@ -161,6 +161,72 @@ curl -X POST localhost:8888/control -d '{"clear_requests": true}'
 
 ---
 
+## Upgrade test procedure
+
+Checks that updating keeps what users have: entity IDs, devices, names, areas, disabled and hidden entities, units and automations. You run the integration code of an older release (`BASE`) with the test tools of your current branch, set it up like a real user, then switch to the current code and compare what Home Assistant stored.
+
+**Before you start:** commit your work. Step 1 overwrites uncommitted changes in `custom_components/mobile_alerts`.
+
+**1. Old version on a fresh HA**
+
+```bash
+BASE=main   # the release users update from (main = 2.3.2)
+bash scripts/reset-ha.sh   # option 2
+git restore --source="$BASE" -- custom_components/mobile_alerts
+bash scripts/start-ha.sh   # 1 (Mock API), Enter at the poll interval prompt
+```
+
+**2. Set it up like a real user** (http://localhost:8123)
+
+Add these devices (Settings → Devices & services → Add integration → Mobile Alerts):
+
+| Device ID      | Model question  | Name          |
+| -------------- | --------------- | ------------- |
+| `090005AC99E3` | none            | Living Room   |
+| `107EEEB46F02` | choose MA10350  | Basement      |
+| `0B0005AC99E6` | none            | Roof Wind     |
+| `1200099803A1` | none            | Front Door    |
+| `180005AC99E7` | choose MA10870  | Freezer Power |
+
+Then customize:
+
+- **Basement**, water entity (`sensor.basement_moisture`): change the entity ID to `sensor.basement_water_alarm` and the name to `Water alarm`.
+- **Roof Wind**, Wind Direction (Degrees): disable it.
+- **Freezer Power**, Temperature T1: hide it (Visible off).
+- **Living Room** device: rename it to `Wohnzimmer` and set the area **Living Room**.
+- Create an automation: trigger = state of `sensor.basement_water_alarm` changes to `on`, action = a persistent notification. Save it.
+
+Wait one minute: HA saves registry changes with a delay.
+
+**3. Snapshot of the old version**
+
+```bash
+bash scripts/stop-services.sh   # waits until HA has saved everything and exited
+python3 scripts/registry_snapshot.py -o config/upgrade-before.json
+```
+
+It prints `5 config entries, 5 devices, 22 entities`.
+
+**4. Current version**
+
+```bash
+git restore -- custom_components/mobile_alerts   # back to your branch's code
+git status --short custom_components             # must print nothing
+bash scripts/start-ha.sh                         # 1 (Mock API)
+```
+
+In HA: all devices show values; the automation still finds `sensor.basement_water_alarm`; the history of `sensor.living_room_temperature_t1` (now shown as *Wohnzimmer Temperature T1*) contains the values from before the switch.
+
+```bash
+bash scripts/stop-services.sh
+python3 scripts/registry_snapshot.py -o config/upgrade-after.json
+python3 scripts/registry_snapshot.py --compare config/upgrade-before.json config/upgrade-after.json
+```
+
+Expected: `No differences.` Each line otherwise names one changed field, for example `entities: ~ sensor/107EEEB46F02water (sensor.basement_water_alarm) entity_id: ...`. Send me the output if anything shows up. (From the 3.0 migration on, config entry fields are expected to change; that step's card lists exactly which.)
+
+---
+
 ## Test cards for the refactoring steps
 
 Each step of the current refactoring ends with a test card. Run the automated tests first (VS Code task **Pytest**, or `python -m pytest tests`), then the manual checks.
@@ -193,6 +259,18 @@ Then on GitHub:
 3. All six are green. In each pytest job, the step **Installed versions** shows the Home Assistant version that was tested: 2025.3.x, 2026.7.4, and 2026.8 or newer.
 4. If a single pytest job fails, the others still finish (`fail-fast: false`). Please send me the failing job's log.
 
+### Step 3 — Upgrade contract
+
+1. `python -m pytest tests` → all pass, including `test_upgrade_contract.py` (2 tests) and `test_registry_snapshot.py` (2 tests).
+2. Run the [Upgrade test procedure](#upgrade-test-procedure) with `BASE=main` → `No differences.`
+3. Check that the compare does catch changes: start HA again, rename any Mobile Alerts entity ID, stop HA, then
+   ```bash
+   python3 scripts/registry_snapshot.py -o config/upgrade-renamed.json
+   python3 scripts/registry_snapshot.py --compare config/upgrade-after.json config/upgrade-renamed.json
+   ```
+   → exactly one line with the old and the new entity ID, exit code 1 (`echo $?`).
+4. `bash scripts/stop-services.sh` now waits up to 30 s for HA to exit before it force-kills it (before: 2 s, which could lose the last registry changes).
+
 ---
 
 ## Test Device IDs (Mock API Only)
@@ -207,6 +285,9 @@ The mock server provides these test devices:
 | `090005AC99E2` | MA10300 | Thermo-Hygrometer                   | t1,t2,h                          |
 | `090005AC99E3` | MA10230 | Room Climate Station                | Many keys + averages             |
 | `090005AC99E4` | MA10238 | Air Pressure Station                | t1, h, ap                        |
+| `030005AC99E8` | MA10200 | Thermo-Hygrometer                   | **Ambiguous** - t1, h            |
+| `0B0005AC99E6` | MA10660 | Anemometer                          | ws, wg, wd (direction 0-15)      |
+| `180005AC99E7` | MA10870 | Voltage Monitor                     | **Ambiguous** - t2 = AC power    |
 | `107EEEB46F00` | MA10300 | Thermo-Hygrometer with Cable Sensor | t2 = cable temp                  |
 | `107EEEB46F02` | MA10350 | Water Detector                      | **Ambiguous** - t2 = water level |
 | `150005AC99E5` | MA10650 | Wireless Rain Gauge                 | Rain sensors (r, rf, rr)         |

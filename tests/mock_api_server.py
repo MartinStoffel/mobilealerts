@@ -26,25 +26,19 @@ Control endpoints (for manual testing, see "scripts/Manual Testing Scripts.md"):
                       {"reset": true}                 back to defaults
     GET  /requests  The last requests: time, requested device ids, mode.
 
-The server provides several test devices:
-- MA10100: Wireless Thermometer (only t1)
-- MA10200: Wireless Thermo-Hygrometer (t1, h)
-- MA10230: Wireless Room Climate Station (t1, h, h3havg, h24havg, h7davg, h30davg)
-- MA10300: Wireless Thermo-Hygrometer with Cable Sensor (t1, t2=cable_temp, h)
-- MA10350: Wireless Thermo-Hygrometer with Water Detector (t1, t2=water_level, h)
-- MA10800: Wireless Window/Door Contact (w=boolean)
-- MA10880: Wireless Switch (kp1t, kp1c)
-
-Test Device IDs:
-- 090005AC99E1: MA10100
-- 090005AC99E2: MA10200
-- 090005AC99E3: MA10230
-- 090005AC99E4: MA10238
-- 107EEEB46F00: MA10300 (cable temperature)
-- 107EEEB46F02: MA10350 (water level) ← Ambiguous with MA10300
-- 150005AC99E5: MA10650 (rain gauge)
-- 1200099803A1: MA10800 (window contact)
-- 1200099803A2: MA10880 (wireless switch)
+Test devices (id: model, measurement keys):
+- 090005AC99E1: MA10100 Thermometer (t1)
+- 090005AC99E2: MA10300 Thermo-Hygrometer (t1, t2, h)
+- 090005AC99E3: MA10230 Room Climate Station (t1, h, humidity averages)
+- 090005AC99E4: MA10238 Air Pressure Station (t1, h, ap)
+- 030005AC99E8: MA10200 Thermo-Hygrometer (t1, h)        <- model question
+- 0B0005AC99E6: MA10660 Anemometer (ws, wg, wd)
+- 180005AC99E7: MA10870 Voltage Monitor (t1, t2=AC power) <- model question
+- 107EEEB46F00: MA10300 with cable sensor (t2 = cable temperature)
+- 107EEEB46F02: MA10350 Water Detector (t2 = water)      <- model question
+- 150005AC99E5: MA10650 Rain Gauge (t1, r, rf)
+- 1200099803A1: MA10800 Window/Door Contact (w)
+- 1200099803A2: MA10880 Wireless Switch (kp1t ... kp4c)
 """
 
 import argparse
@@ -130,6 +124,40 @@ TEST_DEVICES: dict[str, dict[str, Any]] = {
             "apcf4": 0.6,
             "apcf5": 0.7,
             "apcf6": 0.9,
+        },
+    },
+    "030005AC99E8": {
+        "name": "MA10200 - Thermo-Hygrometer",
+        "model": "MA10200",
+        "measurement": {
+            "idx": 1200,
+            "ts": int(datetime.now(timezone.utc).timestamp()),
+            "c": int(datetime.now(timezone.utc).timestamp()) + 5,
+            "t1": 23.4,
+            "h": 51.0,
+        },
+    },
+    "0B0005AC99E6": {
+        "name": "MA10660 - Anemometer",
+        "model": "MA10660",
+        "measurement": {
+            "idx": 660,
+            "ts": int(datetime.now(timezone.utc).timestamp()),
+            "c": int(datetime.now(timezone.utc).timestamp()) + 5,
+            "ws": 3.2,  # Wind speed in m/s
+            "wg": 5.8,  # Gust in m/s
+            "wd": 6,  # Direction 0-15 (6 = ESE, 135 degrees)
+        },
+    },
+    "180005AC99E7": {
+        "name": "MA10870 - Voltage Monitor",
+        "model": "MA10870",
+        "measurement": {
+            "idx": 870,
+            "ts": int(datetime.now(timezone.utc).timestamp()),
+            "c": int(datetime.now(timezone.utc).timestamp()) + 5,
+            "t1": 6.5,
+            "t2": 0,  # AC power status, not a temperature
         },
     },
     "107EEEB46F00": {

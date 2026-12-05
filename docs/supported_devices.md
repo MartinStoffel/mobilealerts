@@ -30,10 +30,10 @@ This document lists all Mobile Alerts devices supported by this Home Assistant i
 
 | Model             | Name                                           | Measurement Keys        | Description                                                                |
 | ----------------- | ---------------------------------------------- | ----------------------- | -------------------------------------------------------------------------- |
-| MA10300 / MA10320 | Wireless Thermo-Hygrometer with Cable Sensor   | `t1`, `t2`, `h1`        | Temperature (internal/cable) and humidity                                  |
-| MA10350           | Wireless Thermo-Hygrometer with Water Detector | `t1`, `t2`, `h1`        | Temperature, humidity, and water detection (t2 indicates water presence)   |
-| MA10410           | Wheater station Thermo-Hygrometer (wireless)   | `t1`, `t2`, `h1`, `h2`  |Temperature indoor, humidity indoor, temperature outdoor, humidity outdoor  |
-| MA10700           | Wireless Thermo-Hygrometer with Pool Sensor    | `t1`, `h1`, `t2`        | Temperature, humidity, and pool temperature                                |
+| MA10300 / MA10320 | Wireless Thermo-Hygrometer with Cable Sensor   | `t1`, `t2`, `h`         | Temperature (internal/cable) and humidity                                  |
+| MA10350           | Wireless Thermo-Hygrometer with Water Detector | `t1`, `t2`, `h`         | Temperature, humidity, and water detection (t2 indicates water presence)   |
+| MA10410           | Wheater station Thermo-Hygrometer (wireless)   | `t1`, `t2`, `h`, `h2`   |Temperature indoor, humidity indoor, temperature outdoor, humidity outdoor  |
+| MA10700           | Wireless Thermo-Hygrometer with Pool Sensor    | `t1`, `h`, `t2`         | Temperature, humidity, and pool temperature (t2: floating pool sensor)     |
 
 ### Thermo-Hygrometer with Air Pressure
 
@@ -45,7 +45,7 @@ This document lists all Mobile Alerts devices supported by this Home Assistant i
 
 | Model   | Name                         | Measurement Keys | Description          |
 | ------- | ---------------------------- | ---------------- | -------------------- |
-| MA10450 | Wireless Temperature Station | `h1`             | Humidity sensor only |
+| MA10450 | Wireless Temperature Station | `t1`, `t2`       | Indoor and outdoor temperature (t2: outdoor sensor TX51-IT) |
 
 ### Rain Gauge
 
@@ -92,7 +92,7 @@ TFA Dostmann manufactures devices that use the same Mobile Alerts API and sensor
 
 - **t1**: Internal/primary temperature sensor (°C)
 - **t2**: External/cable temperature (°C), water detection flag (MA10350), or AC power status (MA10870: 0=on, 1=off)
-- **h1**: Relative humidity (%)
+- **h**: Relative humidity (%); **h2**: outdoor humidity (MA10410); **h1**–**h4**: humidity of sensors 1–4 (TFA 30.3060.01)
 - **ap**: Air pressure (hPa)
 - **r**: Rainfall accumulated (mm)
 - **rf**: Rain flip counter (each flip = 0.258mm)

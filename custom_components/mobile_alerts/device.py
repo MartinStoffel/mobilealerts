@@ -9,7 +9,8 @@ _LOGGER: Final = logging.getLogger(__name__)
 # Maps model identifiers to device specifications
 # Measurement keys reference:
 # - t1: Internal temperature, t2: Cable/external temperature or device-specific override
-# - h: Humidity (standard), h1: Humidity (alternative)
+# - h: Humidity, h2: outdoor humidity (MA10410), h1-h4: humidity of sensors
+#   1-4 (TFA 30.3060.01)
 # - ap: Air pressure
 # - r: Rainfall, rf: Rain flip counter
 # - ws: Wind speed, wg: Wind gust, wd: Wind direction
@@ -101,8 +102,8 @@ DEVICE_MODELS: Final = {
     "MA10450": {
         "name": "MA 10450",
         "display_name": "Wireless Temperature Station",
-        "measurement_keys": {"h1"},
-        "description": "Humidity sensor",
+        "measurement_keys": {"t1", "t2"},  # t2 = outdoor sensor (TX51-IT)
+        "description": "Indoor and outdoor temperature",
         "manufacturer": "Mobile Alerts",
     },
     "MA10650": {
@@ -122,7 +123,7 @@ DEVICE_MODELS: Final = {
     "MA10700": {
         "name": "MA 10700",
         "display_name": "Wireless Thermo-Hygrometer with Pool Sensor",
-        "measurement_keys": {"t1", "h1", "t2"},
+        "measurement_keys": {"t1", "h", "t2"},  # t2 = pool sensor
         "description": "Temperature, humidity, and pool temperature",
         "manufacturer": "Mobile Alerts",
     },

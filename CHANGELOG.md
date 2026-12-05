@@ -11,6 +11,7 @@ All sensors are now in one entry, **Mobile Alerts**, each as a device under it. 
 - **feat**: Adding, renaming or deleting a device doesn't interrupt the other devices, and a new device shows values right away without an extra request to the cloud.
 - **feat**: Your 2.x device entries are converted at the first start, before they load. If converting an entry fails, a repair notice says so, the entry stays as it was, and Home Assistant tries again at the next start.
 - **change**: A sensor that is in `configuration.yaml` can't be added in the UI until it's removed there; the dialog says so. Its entity IDs are kept ([Moving a sensor from YAML to the UI](docs/manual.md#moving-a-sensor-from-yaml-to-the-ui)).
+- **fix**: MA10450 (indoor and outdoor temperature) and MA10700 (pool sensor with thermo-hygro sensor) had a *Humidity 1* entity that never got a value. MA10450 now has its two temperatures, MA10700 its humidity. The old *Humidity 1* entity shows as no longer provided; delete it in its settings. Both models are now offered when the cloud's values fit them.
 - **fix**: The model question was missing its label in Spanish, French, Portuguese and Chinese.
 - **fix**: A second **Add integration** dialog for Mobile Alerts showed `already_in_progress` instead of a message.
 - **fix**: The action `mobile_alerts.dump_raw_response` returned the previous readings when called again within 10 seconds. It now waits for new ones; within 20 seconds of the last request it returns that request's readings (rate limit).

@@ -344,12 +344,8 @@ TYPE_OF_MODEL = {
     "MA10870": 0x17,
     "MA10238": 0x18,
 }
-# Model keys that local readings don't have. MA10700 and MA10450 list "h1",
-# which the cloud API documentation doesn't have for their sensor types (it
-# says "h" for type 06 and only temperatures for type 0F).
+# Model keys that local readings don't have
 MODEL_KEYS_NOT_DECODED = {
-    "MA10700": {"h1"},
-    "MA10450": {"h1"},
     "MA10880": {"kp1c", "kp2c", "kp3c", "kp4c"},
     "MA10870": {"t1", "t2"},
 }

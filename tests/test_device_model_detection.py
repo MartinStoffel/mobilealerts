@@ -191,6 +191,29 @@ class TestDeviceModelDetection:
         _model_id, model_info = find_model_by_id(result, expected_model_id)
         assert model_info["measurement_keys"] == {"t1", "t2", "h"}
 
+    def test_ma10700_pool_kit(self):
+        """MA10700: thermo-hygro sensor plus floating pool sensor (t2).
+
+        Same keys as MA10300 and MA10350 (cloud API, sensor type 06), so the
+        user chooses the model.
+        """
+        measurement = {"t1": 24.1, "h": 61.0, "t2": 26.5, "ts": 1704067200}
+
+        model_ids = [model_id for model_id, _ in find_all_matching_models(measurement)]
+
+        assert sorted(model_ids) == ["MA10300", "MA10350", "MA10700"]
+
+    def test_ma10450_temperature_station(self):
+        """MA10450: indoor and outdoor temperature (cloud API, sensor type 0F).
+
+        Same keys as MA10101 and MA10870, so the user chooses the model.
+        """
+        measurement = {"t1": 21.3, "t2": 4.8, "ts": 1704067200}
+
+        model_ids = [model_id for model_id, _ in find_all_matching_models(measurement)]
+
+        assert sorted(model_ids) == ["MA10101", "MA10450", "MA10870"]
+
     def test_ma10650_rain_gauge(self):
         """Test detection of MA10650 - Rain gauge."""
         expected_model_id = "MA10650"

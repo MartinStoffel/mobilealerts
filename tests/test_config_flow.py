@@ -375,7 +375,7 @@ async def test_change_model_and_name(hass: HomeAssistant, mock_api):
     result = await _start_reconfigure(hass, entry, WATER)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "reconfigure"
-    assert _model_choices(result) == ["MA10300", "MA10350"]
+    assert _model_choices(result) == ["MA10300", "MA10350", "MA10700"]
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {CONF_NAME: "Basement", CONF_MODEL_ID: "MA10350"}
     )
@@ -422,7 +422,7 @@ async def test_change_name_of_device_without_model(hass: HomeAssistant, mock_api
     await hass.async_block_till_done()
 
     result = await _start_reconfigure(hass, entry, WATER)
-    assert _model_choices(result) == ["MA10300", "MA10350"]
+    assert _model_choices(result) == ["MA10300", "MA10350", "MA10700"]
     model_key = next(k for k in result["data_schema"].schema if k == CONF_MODEL_ID)
     assert not isinstance(model_key, vol.Required)
     result = await hass.config_entries.subentries.async_configure(

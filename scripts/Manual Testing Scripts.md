@@ -631,6 +631,20 @@ New module `custom_components/mobile_alerts/local/decoder.py`. It turns the 64-b
 - which high bit belongs to wind speed and which to gust;
 - the layout of type 17 (MA10870).
 
+### MA10450 and MA10700 values
+
+`device.py` gave both models a *Humidity 1* value (`h1`) that the cloud never sends. That entry was a leftover from an early version, when most models had `h1` until real data showed `h`.
+- **MA10450:** indoor and outdoor temperature (outdoor sensor TX51-IT), cloud keys `t1`, `t2`.
+- **MA10700:** a floating pool sensor plus a thermo-hygro sensor, cloud keys `t1`, `h`, `t2` (pool).
+
+Both now match the cloud API documentation. When a device's values fit, both models are offered in the model question.
+
+Setup: `bash scripts/reset-ha.sh` (option 2), `bash scripts/start-ha.sh` with Mock API, Home Assistant restarted.
+
+1. `python -m pytest tests` → all pass.
+2. Add the integration with `090005AC99E1` (any device). **Add device** → **Enter a device ID** → `107EEEB46F02`. → The model question offers **MA10300**, **MA10350** and **MA10700**. Choose **MA10700** → the device has Temperature T1, Temperature T2 (the pool) and Humidity, and no *Humidity 1*.
+3. **Add device** → `180005AC99E7`. → The model question offers **MA10101**, **MA10450** and **MA10870**. Choose **MA10450** → Temperature T1 and Temperature T2 (outdoor), no *Humidity 1*.
+
 ---
 
 ## Test Device IDs (Mock API Only)

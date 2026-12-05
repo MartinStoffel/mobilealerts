@@ -113,7 +113,7 @@ async def test_hub_from_phone_id(hass: HomeAssistant, mock_api):
     assert options[ROOM_CLIMATE].startswith(
         f"Wohnzimmer / Sofa · {ROOM_CLIMATE} · MA10230 · "
     )
-    assert f" · {WATER} · MA10300 / MA10350 · " in options[WATER]
+    assert f" · {WATER} · MA10300 / MA10350 / MA10700 · " in options[WATER]
     assert _preselected(result) == SUPPORTED  # all reported just now
     assert result["description_placeholders"] == {
         "no_data": f"Alte Station ({VIEWER_DEAD_DEVICE})",

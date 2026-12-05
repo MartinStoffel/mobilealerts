@@ -410,8 +410,9 @@ SUPPORTED_TYPES: Final = frozenset(_LAYOUTS)
 # 0.1.13; 02, 03, 07, 09, 0B, 12 and 18 as measured with a real gateway
 # (December 2026; 07 and 12 differ from the library). Missing: types that
 # send only on events (contacts, buttons) or whose period isn't known. Also
-# the rain sensor (08): said to send every 2 hours when dry, but a real one
-# had sent nothing for 6 days, its last reading still in the cloud.
+# the rain sensor (08): said to send every 2 hours when dry, but a real
+# one's message while dry came nearly 6 days after the cloud's last reading.
+# A sensor may send early when a value jumps (the event bit is set then).
 TRANSMIT_PERIODS: Final[dict[int, timedelta]] = {
     0x01: timedelta(minutes=7),
     0x02: timedelta(minutes=7),

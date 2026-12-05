@@ -948,7 +948,7 @@ New:
 
 - **Option *Poll the Mobile Alerts cloud*** (Mobile Alerts → ⚙ **Configure**), on by default.
   - **Off:** Home Assistant reads the cloud only when it starts and when you add a device. After that only the gateways update the values.
-  - **Availability with polling off:** a device goes unavailable when its newest reading is older than 6 transmit periods of its sensor type. That's 42 min for most sensors, 21 min for MA10320/MA10250 (type 09/0E), 60 min for MA10230 (type 12). Sensors that send only on events (contacts, buttons, and the rain sensor, which sends nothing while it's dry) never go unavailable. The periods come from python-mobilealerts; for the types your gateway sent (02, 03, 07, 09, 0B, 12, 18) they're measured from its uploads.
+  - **Availability with polling off:** a device goes unavailable when its newest reading is older than 6 transmit periods of its sensor type. That's 42 min for most sensors, 21 min for MA10320/MA10250 (type 09/0E), 60 min for MA10230 (type 12). Contacts, buttons and the rain sensor never go unavailable: contacts and buttons send only on events, and your rain sensor's messages while dry came days apart. The periods come from python-mobilealerts; for the types your gateway sent (02, 03, 07, 09, 0B, 12, 18) they're measured from its uploads.
   - **Needs a gateway:** you can turn polling off only once a gateway is added. While no gateway runs (removed, or its port taken), the cloud is polled anyway.
   - **Applies at once:** no reload. Turning polling back on reads the cloud right away.
 - **Starting without the cloud:** with a gateway, a failed cloud read at start no longer stops Mobile Alerts. Before, it showed *Retrying setup*, and the gateway's data was refused meanwhile. Now the entities wait for the gateway's next upload or the next poll. Without gateways nothing changes.
@@ -967,7 +967,7 @@ Setup:
 
 1. `python -m pytest tests` → all pass.
    - New: `test_anonymise_capture.py`.
-   - New: `test_gateway_capture.py`, with real uploads of your gateway (`tests/fixtures/gateway_capture.jsonl`, anonymised: invented IDs, real values). It checks the decoded values, the transmit periods and the cloud's answers, compares the decoded values with the cloud's readings of the same messages (all 7 sensor types), and sends the uploads through the proxy into a hub.
+   - New: `test_gateway_capture.py`, with real uploads of your gateway (`tests/fixtures/gateway_capture.jsonl`, anonymised: invented IDs, real values). It checks the decoded values, the transmit periods and the cloud's answers, compares the decoded values with the cloud's readings of the same messages (7 sensor types) and the rain gauge's counter with the cloud's, and sends the uploads through the proxy into a hub.
    - More tests in `test_coordinator.py`, `test_gateway_hub.py`, `test_gateway_proxy.py`, `test_translations.py`.
 2. **Off needs a gateway.** Do this before adding a gateway: Mobile Alerts → ⚙ **Configure** → turn off **Poll the Mobile Alerts cloud** → Submit. → *Add a gateway first (Add gateway) …*. Close the dialog.
 3. **Add gateway** `803D4E01`, as in Step 14a, step 3.

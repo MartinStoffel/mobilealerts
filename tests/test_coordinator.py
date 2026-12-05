@@ -685,7 +685,7 @@ async def test_polling_off_event_sensors_stay_current(
 ):
     """Sensors that send only on events (or of unknown type) don't expire.
 
-    Also the rain sensor: a real one sent nothing for days while it was dry.
+    Also the rain sensor: a real one's messages while dry were days apart.
     """
     coordinator = _offline_coordinator(hass)
     coordinator.add_device(device_id)

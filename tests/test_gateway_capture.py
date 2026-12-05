@@ -1,16 +1,17 @@
 """Real gateway data: uploads of an MA10000 through Home Assistant's proxy.
 
-tests/fixtures/gateway_capture.jsonl holds 56 uploads of 33 minutes in
-December 2026 (the boot-up message and 55 sensor messages of 15 sensors of
-7 types) as captured with debug logging, and the cloud's readings of these
+tests/fixtures/gateway_capture.jsonl holds 92 uploads of 39 minutes in
+December 2026 (the boot-up message and 91 sensor messages of 16 sensors of
+8 types) as captured with debug logging, and the cloud's readings of these
 sensors from the same log, anonymised with scripts/anonymise_capture.py:
 the gateway's and the sensors' IDs are invented, the values and times are
 real. Every upload was forwarded and confirmed by the Mobile Alerts cloud;
 its answers are in the file too.
 
-14 messages, of all 7 types, are also among the cloud's readings: the
-decoder must read them as the cloud did. EXPECTED (the first 21 messages)
-keeps flags and tx counters from changing unnoticed.
+14 messages, of 7 types, are also among the cloud's readings: the decoder
+must read them as the cloud did. The rain gauge sent once, 6 days after the
+cloud's last reading of it. EXPECTED (the first 21 messages) keeps flags and
+tx counters from changing unnoticed.
 """
 
 import asyncio
@@ -64,8 +65,9 @@ EXPECTED = [
         "",
         {"t1": 22.0, "h": 54.0, "t2": 0.4, "h2": 88.0},
     ),
-    # Bit 22 of the 3-byte counter set (python-mobilealerts reads it alike);
-    # what it means for an MA10238 isn't known
+    # Bit 22 of the 3-byte counter (python-mobilealerts reads it alike): on
+    # type 09 a message sent early because a value jumped; the MA10238 sets
+    # it on every message, one period apart all the same
     ("18CAFE000008", "21:40:53", 4581, "event", {"t1": 16.1, "h": 54.0, "ap": 1035.9}),
     ("02CAFE000009", "21:40:58", 13549, "", {"t1": 20.2}),
     ("09CAFE000002", "21:42:01", 6074, "", {"t1": 29.6, "t2": 31.3, "h": 19.0}),
@@ -113,6 +115,7 @@ MODELS = {
     "02": "MA10100",
     "03": "MA10200",
     "07": "MA10410",
+    "08": "MA10650",
     "09": "MA10300",
     "0B": "MA10660",
     "12": "MA10230",
@@ -145,7 +148,7 @@ def test_values() -> None:
     ]
 
     assert decoded[: len(EXPECTED)] == EXPECTED
-    assert len(decoded) == 55
+    assert len(decoded) == 91
     assert all(packet.supported for packet in messages())
     assert {f"{packet.received_at:%Y-%m-%d}" for packet in messages()} == {"2026-12-05"}
 
@@ -170,24 +173,56 @@ def test_decoder_reads_as_the_cloud() -> None:
         extra = set(cloud) - set(packet.measurement) - CLOUD_ONLY
         assert all(re.fullmatch(r"apc[fr][1-6]", key) for key in extra)
     assert types == {"02", "03", "07", "09", "0B", "12", "18"}
-    assert len(CLOUD) == 16
+    assert len(CLOUD) == 17
+
+
+def test_rain_gauge_counts_as_the_cloud() -> None:
+    """The rain gauge's message while dry: the cloud's flip count of days ago.
+
+    It sends while dry too (no event), but the cloud's newest reading was
+    nearly 6 days old: such messages are rare, or rarely reach the gateway.
+    No rain since, so the counter is the same.
+    """
+    (packet,) = [p for p in messages() if p.device_id.startswith("08")]
+    (cloud,) = [
+        r["measurement"] for r in CLOUD if r["cloud_device"] == packet.device_id
+    ]
+
+    assert not packet.by_event
+    assert packet.measurement["rf"] == cloud["rf"] == 16748
+    assert packet.measurement["r"] == cloud["r"]
+    assert packet.measurement["t1"] != cloud["t1"]
+    assert packet.received_at.timestamp() - cloud["ts"] > 5 * 24 * 3600
+    assert transmit_period(packet.device_id) is None  # never unavailable
 
 
 def test_messages_one_period_apart() -> None:
-    """A sensor's messages come one transmit period apart (some get lost)."""
+    """A sensor's messages come one transmit period apart (some get lost).
+
+    A message with the event bit may come early: both type 09 sensors sent
+    one early when their probe temperature jumped by 2.1 °C, one of them by
+    25 s (the other's 7 s are within the tolerance).
+    """
     by_sensor: dict[str, list[GatewayPacket]] = defaultdict(list)
     for packet in messages():
         by_sensor[packet.device_id].append(packet)
-    gaps = lost = 0
+    gaps = lost = early = 0
     for device_id, packets in by_sensor.items():
         period = transmit_period(device_id)
+        if period is None:
+            continue  # the rain gauge: no fixed period
         for before, after in pairwise(packets):
             sent = after.tx_counter - before.tx_counter
             gap = after.received_at - before.received_at
-            assert abs(gap - sent * period) <= sent * period * 0.05, (device_id, gap)
+            due = sent * period
+            if after.by_event and gap < due * 0.95:
+                assert gap > due - period, (device_id, gap)
+                early += 1
+            else:
+                assert abs(gap - due) <= due * 0.05, (device_id, gap)
             gaps += 1
             lost += sent - 1
-    assert (gaps, lost) == (40, 2)
+    assert (gaps, lost, early) == (75, 3, 1)
 
 
 def test_cloud_answers_like_home_assistant() -> None:
@@ -328,4 +363,4 @@ async def test_replay_updates_entities(
                 state = hass.states.get(entity_id_for(hass, f"{device_id}{key}"))
                 assert state.state == str(packet.measurement[key]), (device_id, key)
                 checked += 1
-    assert checked == 30
+    assert checked == 31  # the rain gauge's t1 too

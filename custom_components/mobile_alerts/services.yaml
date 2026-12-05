@@ -1,4 +1,4 @@
 dump_raw_response:
   name: Dump Raw API Response
-  description: Trigger a refresh and dump the raw API response data for all Mobile Alerts entries
+  description: Read the devices of the Mobile Alerts entry from the cloud and return what the API sent for each (not the YAML sensors)
   fields: {}

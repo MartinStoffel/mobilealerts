@@ -59,7 +59,8 @@
     },
     "abort": {
       "device_not_supported": "Gerät wird noch nicht unterstützt. Bitte öffnen Sie ein Issue auf GitHub und fügen Sie die vollständige Protokollausgabe hinzu.",
-      "already_configured": "Mobile Alerts ist bereits eingerichtet. Um ein Gerät hinzuzufügen, öffnen Sie die Mobile-Alerts-Integration und wählen Sie **Gerät hinzufügen**."
+      "already_configured": "Mobile Alerts ist bereits eingerichtet. Um ein Gerät hinzuzufügen, öffnen Sie die Mobile-Alerts-Integration und wählen Sie **Gerät hinzufügen**.",
+      "already_in_progress": "Mobile Alerts wird bereits in einem anderen Fenster eingerichtet. Schließen Sie zuerst dieses ab oder brechen Sie es ab."
     }
   },
   "config_subentries": {

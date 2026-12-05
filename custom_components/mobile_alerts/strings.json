@@ -60,7 +60,8 @@
     "abort": {
       "not_implemented": "Options not yet implemented",
       "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
-      "already_configured": "Mobile Alerts is already set up. To add a device, open the Mobile Alerts integration and choose **Add device**."
+      "already_configured": "Mobile Alerts is already set up. To add a device, open the Mobile Alerts integration and choose **Add device**.",
+      "already_in_progress": "Mobile Alerts is already being set up in another window. Finish or close that one first."
     }
   },
   "config_subentries": {

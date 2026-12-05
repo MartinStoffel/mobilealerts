@@ -36,6 +36,9 @@ PHONE_ERRORS = {
 FULLY_TRANSLATED = {"strings.json", "en.json", "de.json"}
 if "_abort_if_unique_id_configured()" in CONFIG_FLOW:
     ABORTS.add("already_configured")
+# async_set_unique_id: another hub flow is open
+if "async_set_unique_id(HUB_UNIQUE_ID)" in CONFIG_FLOW:
+    ABORTS.add("already_in_progress")
 
 
 def _load(path: Path) -> dict:
@@ -46,7 +49,9 @@ def test_reasons_found():
     """The regexes still find the reasons in config_flow.py."""
     assert {"api_error", "device_not_supported", "yaml_configured"} <= ERRORS
     assert PHONE_ERRORS <= ERRORS
-    assert {"already_configured", "device_not_supported"} <= ABORTS
+    assert {"already_configured", "already_in_progress", "device_not_supported"} <= (
+        ABORTS
+    )
 
 
 @pytest.mark.parametrize("path", LANGUAGE_FILES, ids=lambda path: path.name)

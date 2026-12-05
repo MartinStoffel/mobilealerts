@@ -316,6 +316,10 @@ class _DeviceSteps:
             _LOGGER.error("API error reading the devices of the phone: %s", err)
             errors["base"] = "api_error"
             return
+        except Exception:
+            _LOGGER.exception("Unexpected error reading the devices of the phone")
+            errors["base"] = "unknown_error"
+            return
 
         self._offered = {}
         self._no_data = []
@@ -348,13 +352,19 @@ class _DeviceSteps:
         errors: dict[str, str] = {}
         if user_input is not None:
             selected = set(user_input.get(CONF_DEVICES, []))
+            # Added meanwhile, e.g. in another dialog: no longer offered
+            configured = ui_device_ids(self.hass) | yaml_device_ids(self.hass)
+            for device_id in configured:
+                self._offered.pop(device_id, None)
             # In list order
             self._chosen = [
                 device
                 for device_id, device in self._offered.items()
                 if device_id in selected
             ]
-            if not self._chosen:
+            if selected & configured:
+                errors["base"] = "already_configured"
+            elif not self._chosen:
                 errors["base"] = "select_at_least_one"
             else:
                 self._prepare_models()
@@ -514,6 +524,12 @@ class DeviceSubentryFlow(_DeviceSteps, ConfigSubentryFlow):
         return self._async_show_add_menu()
 
     def _async_create_devices(self, devices: list[_NewDevice]) -> SubentryFlowResult:
+        # Devices added meanwhile (e.g. in another dialog while the model
+        # questions were open) are left out: adding them would fail
+        configured = ui_device_ids(self.hass) | yaml_device_ids(self.hass)
+        devices = [device for device in devices if device.device_id not in configured]
+        if not devices:
+            return self.async_abort(reason="already_configured")
         if len(devices) == 1:
             (device,) = devices
             return self.async_create_entry(
@@ -569,8 +585,14 @@ class DeviceSubentryFlow(_DeviceSteps, ConfigSubentryFlow):
         }
         # No choice without a known model and without current values
         if choices := await self._async_model_choices(entry, cfg):
-            default = cfg.model_id if cfg.model_id in choices else next(iter(choices))
-            schema[vol.Required(CONF_MODEL_ID, default=default)] = vol.In(choices)
+            if cfg.model_id in choices:
+                schema[vol.Required(CONF_MODEL_ID, default=cfg.model_id)] = vol.In(
+                    choices
+                )
+            else:
+                # No model yet (devices from before 2.0): only if chosen; a
+                # default would set one when only the name is changed
+                schema[vol.Optional(CONF_MODEL_ID)] = vol.In(choices)
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=vol.Schema(schema),
@@ -593,6 +615,11 @@ class DeviceSubentryFlow(_DeviceSteps, ConfigSubentryFlow):
                     "Could not read device %s for its model choices: %s",
                     cfg.device_id,
                     err,
+                )
+            except Exception:
+                _LOGGER.exception(
+                    "Unexpected error reading device %s for its model choices",
+                    cfg.device_id,
                 )
         candidates = (
             dict(find_all_matching_models(reading.measurement)) if reading else {}

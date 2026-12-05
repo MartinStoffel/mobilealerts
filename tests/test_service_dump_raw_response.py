@@ -4,8 +4,6 @@ from datetime import datetime, timedelta
 
 import pytest
 from homeassistant.core import HomeAssistant
-from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.mobile_alerts import _register_services
 from custom_components.mobile_alerts.const import DOMAIN
@@ -31,15 +29,13 @@ async def _dump(hass: HomeAssistant) -> dict:
     )
 
 
-async def test_dump_returns_api_fields(hass: HomeAssistant, mock_api):
-    """Per device the fields of the API response, refreshed with one request."""
+async def test_dump_returns_api_fields(hass: HomeAssistant, mock_api, freezer):
+    """Per device the fields of the API response, read again in one request."""
     entry = await setup_hub(hass, (THERMOMETER, "MA10100"), (THERMO_HYGRO, "MA10300"))
+    freezer.tick(timedelta(seconds=21))
     mock_api.state.requests.clear()
 
     response = await _dump(hass)
-    # A second refresh request within 10 s would run when that cooldown ends
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
-    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert len(mock_api.state.requests) == 1
     assert response["success"] is True
@@ -49,6 +45,35 @@ async def test_dump_returns_api_fields(hass: HomeAssistant, mock_api):
     assert {"lastseen", "lowbattery", "measurement"} <= set(devices[1])
     assert devices[1]["measurement"]["h"] is not None
     assert datetime.fromisoformat(response["timestamp"]) is not None
+
+
+async def test_dump_waits_for_the_new_readings(hass: HomeAssistant, mock_api, freezer):
+    """Called again 21 s later: the response has the new readings, not the
+    ones from before (a debounced refresh would return before reading)."""
+    await setup_hub(hass, (THERMOMETER, "MA10100"))
+    freezer.tick(timedelta(seconds=21))
+    first = await _dump(hass)
+    freezer.tick(timedelta(seconds=21))
+
+    second = await _dump(hass)
+
+    (first_device,) = next(iter(first["data"].values()))["devices"]
+    (second_device,) = next(iter(second["data"].values()))["devices"]
+    assert second_device["measurement"]["idx"] > first_device["measurement"]["idx"]
+
+
+async def test_dump_right_after_a_request(hass: HomeAssistant, mock_api, freezer):
+    """Within 20 s of the last request: no new request (rate limit), the
+    readings of that request."""
+    await setup_hub(hass, (THERMOMETER, "MA10100"))
+    freezer.tick(timedelta(seconds=19))
+    mock_api.state.requests.clear()
+
+    response = await _dump(hass)
+
+    assert len(mock_api.state.requests) == 0
+    assert response["success"] is True
+    assert len(next(iter(response["data"].values()))["devices"]) == 1
 
 
 async def test_dump_without_loaded_hub(hass: HomeAssistant, mock_api):

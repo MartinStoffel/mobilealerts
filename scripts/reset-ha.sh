@@ -65,7 +65,7 @@ echo "  1) Keep current configuration.yaml"
 echo "  2) Restore default mockup configuration (tests/default_configuration mockup.yaml)"
 echo "  3) Restore default live configuration (tests/default_configuration live.yaml)"
 echo ""
-read -p "Choose option [1-4] (default: 1): " RESTORE_CHOICE
+read -p "Choose option [1-3] (default: 1): " RESTORE_CHOICE
 RESTORE_CHOICE=${RESTORE_CHOICE:-1}
 echo ""
 

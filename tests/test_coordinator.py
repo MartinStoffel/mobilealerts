@@ -120,16 +120,30 @@ async def test_remove_device_drops_its_reading(hass: HomeAssistant):
 
 async def test_fetch_devices_keeps_readings(coordinator, mock_api):
     """async_fetch_devices reads the devices in one request and keeps them."""
+    coordinator.add_device(THERMOMETER)
+    coordinator.add_device(CONTACT)
+
     await coordinator.async_fetch_devices([THERMOMETER, CONTACT])
 
     assert coordinator.get_reading(THERMOMETER).measurement["t1"] is not None
     assert coordinator.get_reading(CONTACT) is not None
-    assert coordinator.device_ids == []  # polling is add_device's business
     assert [r["deviceids"] for r in mock_api.state.requests] == [[THERMOMETER, CONTACT]]
+
+
+async def test_fetch_devices_of_device_removed_meanwhile(coordinator, mock_api):
+    """A device removed while it was read gets no reading back."""
+    coordinator.add_device(THERMOMETER)
+    coordinator.remove_device(THERMOMETER)
+
+    await coordinator.async_fetch_devices([THERMOMETER])
+
+    assert coordinator.get_reading(THERMOMETER) is None
 
 
 async def test_fetch_devices_keeps_other_readings(coordinator):
     """Fetching some devices doesn't drop readings of other devices."""
+    coordinator.add_device(THERMOMETER)
+    coordinator.add_device(THERMO_HYGRO)
     await coordinator.async_fetch_devices([THERMOMETER])
     await coordinator.async_fetch_devices([THERMO_HYGRO])
 
@@ -139,6 +153,8 @@ async def test_fetch_devices_keeps_other_readings(coordinator):
 
 async def test_fetch_devices_unknown_device(coordinator, caplog):
     """An id the API doesn't know: no reading, a warning, no exception."""
+    coordinator.add_device(UNKNOWN)
+    coordinator.add_device(THERMOMETER)
     await coordinator.async_fetch_devices([UNKNOWN, THERMOMETER])
 
     assert coordinator.get_reading(UNKNOWN) is None
@@ -155,18 +171,47 @@ async def test_fetch_devices_failure_raises(coordinator, mock_api):
 
 
 async def test_add_readings(hass: HomeAssistant):
-    """Readings are added to the others, no listener is told."""
+    """Readings of polled devices are added to the others, no listener is
+    told; a device that isn't polled (removed meanwhile) gets none."""
     coordinator = _offline_coordinator(hass)
     coordinator.data = {THERMOMETER: _reading(THERMOMETER)}
+    coordinator.add_device(CONTACT)
     told = []
-    coordinator.async_add_listener(lambda: told.append(True))
+    unsubscribe = coordinator.async_add_listener(lambda: told.append(True))
 
-    coordinator.add_readings({CONTACT: _reading(CONTACT)})
+    coordinator.add_readings({CONTACT: _reading(CONTACT), UNKNOWN: _reading(UNKNOWN)})
     coordinator.add_readings({})
 
     assert set(coordinator.data) == {THERMOMETER, CONTACT}
     assert told == []
+    unsubscribe()
     await coordinator.async_shutdown()
+
+
+async def test_device_added_after_failed_poll_is_current(hass: HomeAssistant):
+    """After a failed poll, a device read since then is current (its entities
+    available); the next poll decides again, and removing it ends it."""
+    api = MagicMock()
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(THERMOMETER)
+
+    async def fail(device_ids):
+        raise ApiError("HTTP 500")
+
+    api.async_fetch = fail
+    await coordinator.async_refresh()
+    coordinator.add_device(CONTACT)
+    coordinator.add_readings({CONTACT: _reading(CONTACT)})
+
+    assert not coordinator.is_current(THERMOMETER)
+    assert coordinator.is_current(CONTACT)
+    await coordinator.async_refresh()  # fails again
+    assert not coordinator.is_current(CONTACT)
+
+    coordinator.add_readings({CONTACT: _reading(CONTACT)})
+    coordinator.remove_device(CONTACT)
+    coordinator.add_device(CONTACT)
+    assert not coordinator.is_current(CONTACT)
 
 
 async def test_device_added_during_a_poll_keeps_its_reading(hass: HomeAssistant):

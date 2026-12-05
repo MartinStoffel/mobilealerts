@@ -7,6 +7,7 @@ Devices are read from tests/mock_api_server.py (fixture ``mock_api``).
 from unittest.mock import patch
 
 import pytest
+import voluptuous as vol
 from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
     SOURCE_USER,
@@ -16,6 +17,7 @@ from homeassistant.const import CONF_DEVICE_ID, CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
+from custom_components.mobile_alerts.api import MobileAlertsApi
 from custom_components.mobile_alerts.config_flow import (
     DeviceSubentryFlow,
     MobileAlertsConfigFlow,
@@ -162,6 +164,19 @@ async def test_only_one_hub(hass: HomeAssistant, mock_api):
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
+
+
+async def test_only_one_hub_dialog(hass: HomeAssistant, mock_api):
+    """A second "Add integration" while the first is open: a message."""
+    first = await _start_hub_flow(hass)
+    assert first["type"] is FlowResultType.FORM
+
+    second = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+
+    assert second["type"] is FlowResultType.ABORT
+    assert second["reason"] == "already_in_progress"
 
 
 @pytest.mark.parametrize(
@@ -392,3 +407,52 @@ async def test_change_offline_device_without_model(hass: HomeAssistant, mock_api
 
     assert result["reason"] == "reconfigure_successful"
     assert subentry_for(entry, ROOM_CLIMATE).title == "Old"
+
+
+async def test_change_name_of_device_without_model(hass: HomeAssistant, mock_api):
+    """A device without a model (from before 2.0): the model is offered but
+    not preset, so changing the name doesn't set one."""
+    entry = hub_entry((WATER, "MA10300"))
+    entry.add_to_hass(hass)
+    subentry = subentry_for(entry, WATER)
+    hass.config_entries.async_update_subentry(
+        entry, subentry, data={CONF_DEVICE_ID: WATER, "type": "t1"}
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _start_reconfigure(hass, entry, WATER)
+    assert _model_choices(result) == ["MA10300", "MA10350"]
+    model_key = next(k for k in result["data_schema"].schema if k == CONF_MODEL_ID)
+    assert not isinstance(model_key, vol.Required)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_NAME: "Basement"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["reason"] == "reconfigure_successful"
+    subentry = subentry_for(entry, WATER)
+    assert subentry.title == "Basement"
+    assert dict(subentry.data) == {CONF_DEVICE_ID: WATER, "type": "t1"}
+
+    result = await _start_reconfigure(hass, entry, WATER)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_NAME: "Basement", CONF_MODEL_ID: "MA10350"}
+    )
+    await hass.async_block_till_done()
+    assert subentry_for(entry, WATER).data[CONF_MODEL_ID] == "MA10350"
+
+
+async def test_model_choices_when_reading_fails_unexpectedly(
+    hass: HomeAssistant, mock_api
+):
+    """An unexpected error reading the device: the form still opens, with
+    the device's own model."""
+    entry = hub_entry((ROOM_CLIMATE, "MA10230"))
+    entry.add_to_hass(hass)  # not loaded: the device is read for the choices
+
+    with patch.object(MobileAlertsApi, "async_fetch", side_effect=KeyError("x")):
+        result = await _start_reconfigure(hass, entry, ROOM_CLIMATE)
+
+    assert result["type"] is FlowResultType.FORM
+    assert _model_choices(result) == ["MA10230"]

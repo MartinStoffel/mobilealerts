@@ -6,12 +6,14 @@
 
 All sensors are now in one entry, **Mobile Alerts**, each as a device under it. Updating converts your device entries automatically and keeps your devices, entities, entity IDs, names, areas, disabled settings and history. **Make a backup before updating**: going back to 2.x means restoring it. See [Upgrading to 3.0](docs/manual.md#upgrading-to-30). Needs Home Assistant 2025.3 or newer.
 
-- **feat**: One entry, **Mobile Alerts**, holds all sensors. Add more with **Add device** on it, change a device's name or model with **Change device**, delete a device on its own.
+- **feat**: One entry, **Mobile Alerts**, holds all sensors. Add more with **Add device** on it, change a device's name or model with **Change device** (entities the new model doesn't have are deleted), delete a device on its own.
 - **feat**: **Choose from my phone ID**: Home Assistant reads the list of your sensors from the Mobile Alerts website, with the names from the app, and you check the ones to add. The phone ID is used once and not stored. The website may stop answering at any time; entering the device ID always works. See [Choose from your phone ID](docs/manual.md#choose-from-your-phone-id).
 - **feat**: Adding, renaming or deleting a device doesn't interrupt the other devices, and a new device shows values right away without an extra request to the cloud.
 - **feat**: Your 2.x device entries are converted at the first start, before they load. If converting an entry fails, a repair notice says so, the entry stays as it was, and Home Assistant tries again at the next start.
 - **change**: A sensor that is in `configuration.yaml` can't be added in the UI until it's removed there; the dialog says so. Its entity IDs are kept ([Moving a sensor from YAML to the UI](docs/manual.md#moving-a-sensor-from-yaml-to-the-ui)).
 - **fix**: The model question was missing its label in Spanish, French, Portuguese and Chinese.
+- **fix**: A second **Add integration** dialog for Mobile Alerts showed `already_in_progress` instead of a message.
+- **fix**: The action `mobile_alerts.dump_raw_response` returned the previous readings when called again within 10 seconds. It now waits for new ones; within 20 seconds of the last request it returns that request's readings (rate limit).
 
 For developers:
 

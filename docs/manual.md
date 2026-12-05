@@ -105,7 +105,7 @@ On the Mobile Alerts integration page, each device has a ⋮ menu:
 
 - **Change device** changes its **name** and its **model**. Only models that match the values the device reports are offered.
   - A new name applies to the device and its entities at once. Their entity IDs stay as they are.
-  - Another model gives the device the entities of that model. Entities the new model doesn't have stay as *no longer provided*; delete them in their settings. The entry restarts for this, so all its devices are unavailable for a moment.
+  - Another model gives the device the entities of that model. Entities of the old model that the new one doesn't have are deleted. The entry restarts for this, so all its devices are unavailable for a moment.
 - **Delete** removes the device and its entities. Their recorded history stays until Home Assistant purges it.
 
 Changing the name and deleting a device don't interrupt the other devices.
@@ -248,7 +248,7 @@ logger:
 
 ### Raw data from the cloud
 
-The action `mobile_alerts.dump_raw_response` reads the devices of the Mobile Alerts entry once and returns what the cloud sent: **Developer tools → Actions**, choose **Mobile Alerts: Dump Raw API Response**, **Perform action**. Sensors configured in YAML are not included.
+The action `mobile_alerts.dump_raw_response` reads the devices of the Mobile Alerts entry and returns what the cloud sent: **Developer tools → Actions**, choose **Mobile Alerts: Dump Raw API Response**, **Perform action**. If they were read in the last 20 seconds, it returns those readings without asking the cloud again (the cloud allows 3 requests per sensor and minute). Sensors configured in YAML are not included.
 
 ```json
 {

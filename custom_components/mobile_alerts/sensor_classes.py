@@ -174,8 +174,11 @@ class MobileAlertsSensor(CoordinatorEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Available if the last poll worked and it had a value for this entity."""
-        return super().available and self._attr_available
+        """Available if the device's reading is current and has this value.
+
+        Current: the last poll worked, or the device was read after it.
+        """
+        return self.coordinator.is_current(self._device_id) and self._attr_available
 
     def extract_reading(self) -> None:
         """Extract sensor value from coordinator.
@@ -813,8 +816,11 @@ class MobileAlertsWaterSensor(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def available(self) -> bool:
-        """Available if the last poll worked and it had a value for this entity."""
-        return super().available and self._attr_available
+        """Available if the device's reading is current and has this value.
+
+        Current: the last poll worked, or the device was read after it.
+        """
+        return self.coordinator.is_current(self._device_id) and self._attr_available
 
     def extract_reading(self) -> None:
         """Extract reading from coordinator."""
@@ -923,8 +929,11 @@ class MobileAlertsACPowerSensor(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def available(self) -> bool:
-        """Available if the last poll worked and it had a value for this entity."""
-        return super().available and self._attr_available
+        """Available if the device's reading is current and has this value.
+
+        Current: the last poll worked, or the device was read after it.
+        """
+        return self.coordinator.is_current(self._device_id) and self._attr_available
 
     def extract_reading(self) -> None:
         """Extract AC power state from coordinator."""
@@ -1014,8 +1023,11 @@ class MobileAlertsContactSensor(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def available(self) -> bool:
-        """Available if the last poll worked and it had a value for this entity."""
-        return super().available and self._attr_available
+        """Available if the device's reading is current and has this value.
+
+        Current: the last poll worked, or the device was read after it.
+        """
+        return self.coordinator.is_current(self._device_id) and self._attr_available
 
     def extract_reading(self) -> None:
         """Extract contact state from coordinator."""

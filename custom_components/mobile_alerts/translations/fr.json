@@ -31,7 +31,8 @@
     },
     "abort": {
       "device_not_supported": "Appareil non encore pris en charge. Veuillez ouvrir un problème sur GitHub et inclure l'intégralité de la sortie du journal.",
-      "already_configured": "Mobile Alerts est déjà configuré. Pour ajouter un appareil, ouvrez l'intégration Mobile Alerts et choisissez **Add device**."
+      "already_configured": "Mobile Alerts est déjà configuré. Pour ajouter un appareil, ouvrez l'intégration Mobile Alerts et choisissez **Add device**.",
+      "already_in_progress": "Mobile Alerts est déjà en cours de configuration dans une autre fenêtre. Terminez-la ou fermez-la d'abord."
     }
   },
   "entity": {

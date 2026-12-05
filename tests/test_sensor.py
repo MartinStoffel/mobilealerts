@@ -41,6 +41,8 @@ def mock_coordinator():
     mock_coord = MagicMock(spec=MobileAlertsCoordinator)
     mock_coord.get_reading = MagicMock()
     mock_coord.last_update_success = True
+    # No device was added after the last poll: as good as that poll
+    mock_coord.is_current.side_effect = lambda device_id: mock_coord.last_update_success
     return mock_coord
 
 

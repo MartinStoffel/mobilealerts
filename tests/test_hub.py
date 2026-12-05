@@ -327,6 +327,60 @@ async def test_model_change_reloads(hass: HomeAssistant, mock_api):
     )
 
 
+async def test_model_change_deletes_entities_of_old_model(
+    hass: HomeAssistant, mock_api
+):
+    """Entities the new model doesn't have are deleted; entities left over
+    from elsewhere, and those both models have, stay."""
+    entry = await setup_hub(hass, (WATER, "MA10300"))
+    registry = er.async_get(hass)
+    t2 = entity_id_for(hass, f"{WATER}t2")
+    t1 = entity_id_for(hass, f"{WATER}t1")
+    leftover = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{WATER}old",
+        config_entry=entry,
+        config_subentry_id=subentry_for(entry, WATER).subentry_id,
+    )
+
+    hass.config_entries.async_update_subentry(
+        entry,
+        subentry_for(entry, WATER),
+        data={"device_id": WATER, "model_id": "MA10350"},
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert registry.async_get(t2) is None
+    assert hass.states.get(t2) is None
+    assert entity_id_for(hass, f"{WATER}t1") == t1
+    assert registry.async_get(leftover.entity_id) is not None
+    assert hass.states.get(entity_id_for(hass, f"{WATER}water")).state != (
+        "unavailable"
+    )
+
+
+async def test_device_added_after_failed_poll(hass: HomeAssistant, mock_api):
+    """The last poll failed, then a device is added with fresh readings: it
+    shows them; the others stay unavailable until the next good poll."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    room = entity_id_for(hass, f"{ROOM_CLIMATE}t1")
+    mock_api.state.mode = "http500"
+    await poll(hass, mock_api)
+    assert hass.states.get(room).state == "unavailable"
+    mock_api.state.mode = "ok"
+
+    hass.config_entries.async_add_subentry(entry, _device(WIND, "MA10660"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    wind = entity_id_for(hass, f"{WIND}ws")
+    assert hass.states.get(wind).state != "unavailable"
+    assert hass.states.get(room).state == "unavailable"
+    await poll(hass, mock_api)
+    assert hass.states.get(room).state != "unavailable"
+    assert hass.states.get(wind).state != "unavailable"
+
+
 async def test_device_removed_and_added_again_at_once(hass: HomeAssistant, mock_api):
     """Removed and added again in one go: the hub reloads, the device works."""
     entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"), (WIND, "MA10660"))

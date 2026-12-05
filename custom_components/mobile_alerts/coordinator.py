@@ -70,6 +70,11 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         )
         self._api = api
         self._device_ids: list[str] = []
+        # Devices read after the last poll began (added since): their
+        # readings are current even if that poll failed
+        self._read_after_poll: set[str] = set()
+        # When the last poll request was sent (rate limit)
+        self.last_request: datetime | None = None
 
     @property
     def device_ids(self) -> list[str]:
@@ -85,6 +90,7 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         """Stop polling a device and forget its last reading."""
         if device_id in self._device_ids:
             self._device_ids.remove(device_id)
+        self._read_after_poll.discard(device_id)
         if self.data and device_id in self.data:
             self.data = {
                 key: value for key, value in self.data.items() if key != device_id
@@ -99,10 +105,27 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             _LOGGER.debug("No reading for device %s", device_id)
         return reading
 
+    def is_current(self, device_id: str) -> bool:
+        """Whether a device's reading is current, so its entities available.
+
+        Yes if the last poll worked, or if the device was read after it (a
+        device added since then).
+        """
+        return self.last_update_success or device_id in self._read_after_poll
+
     def add_readings(self, readings: Mapping[str, Reading]) -> None:
-        """Keep readings of devices just added; other entities aren't updated."""
+        """Keep readings of devices just added; other entities aren't updated.
+
+        Only for polled devices: one removed meanwhile gets no reading back.
+        """
+        readings = {
+            device_id: reading
+            for device_id, reading in readings.items()
+            if device_id in self._device_ids
+        }
         if readings:
             self.data = {**(self.data or {}), **readings}
+            self._read_after_poll.update(readings)
 
     async def async_fetch_devices(self, device_ids: Iterable[str]) -> None:
         """Fetch some devices now, in one request, and keep their readings.
@@ -127,6 +150,8 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             UpdateFailed: If communication with the API fails
         """
         requested = list(self._device_ids)
+        if requested:
+            self.last_request = dt_util.utcnow()
         try:
             readings = await self._api.async_fetch(requested)
         except RateLimitError as err:
@@ -136,6 +161,9 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             ) from err
         except ApiError as err:
             raise UpdateFailed(f"Error communicating with API: {err}") from err
+        finally:
+            # This poll decides about them now, whether it worked or not
+            self._read_after_poll.difference_update(requested)
         # Devices added while the request ran keep the reading they were
         # added with; devices removed meanwhile are dropped
         added = {

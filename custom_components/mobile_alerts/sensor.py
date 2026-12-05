@@ -249,6 +249,17 @@ async def async_setup_platform(
     )
 
 
+def entity_unique_ids(
+    coordinator: MobileAlertsCoordinator, cfg: DeviceConfig
+) -> set[str]:
+    """The unique IDs of a device's entities."""
+    return {
+        entity.unique_id
+        for entity in build_entities(coordinator, cfg, device_info(cfg))
+        if entity.unique_id is not None
+    }
+
+
 def device_info(cfg: DeviceConfig) -> DeviceInfo:
     """Return the device of a device of the hub."""
     model_id = cfg.model_id or ""

@@ -3,7 +3,7 @@
 import asyncio
 import dataclasses
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import voluptuous as vol
@@ -12,9 +12,11 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util import dt as dt_util
 
 from .api import ApiError, MobileAlertsApi
 from .const import CONFIG_ENTRY_VERSION, DOMAIN, LEGACY_ENTRY_VERSION, MANUAL_URL
@@ -34,6 +36,7 @@ from .migration import (
     is_foreign_entry,
 )
 from .models import DeviceConfig
+from .sensor import entity_unique_ids
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,6 +44,9 @@ PLATFORMS = [Platform.SENSOR]
 
 # Service schemas
 DUMP_RAW_RESPONSE_SCHEMA = vol.Schema({})
+# The dump action reads the devices again only if the last request is this
+# old (rate limit: 3 requests per sensor and minute)
+DUMP_MIN_REQUEST_INTERVAL = timedelta(seconds=20)
 
 # Repair issues (texts: "issues" in strings.json); more in migration.py
 ISSUE_NEWER_ENTRIES = "newer_config_entries"
@@ -184,7 +190,9 @@ async def _async_hub_changed(
       the add dialog fetched, else with one request for the new devices
     - removed: no longer polled (Home Assistant removes their entities)
     - renamed: the device is renamed
-    - another model or device ID: reload, the entities differ
+    - another model: the entities of the old model that the new one doesn't
+      have are deleted, then reload
+    - another device ID: reload
 
     Adding several devices at once changes the hub once per device; each
     change calls this, and the first call sees all of them.
@@ -207,11 +215,17 @@ async def _async_hub_changed(
     replaced = {cfg.device_id for cfg in removed} & {
         cfg.device_id for cfg in added.values()
     }
-    if (
-        replaced
-        or runtime.add_device_entities is None
-        or any(dataclasses.replace(old, name=new.name) != new for old, new in kept)
-    ):
+    changed = [
+        (old, new)
+        for old, new in kept
+        if dataclasses.replace(old, name=new.name) != new
+    ]
+    if replaced or changed or runtime.add_device_entities is None:
+        for old, new in changed:
+            if old.device_id == new.device_id:
+                _remove_entities_of_old_model(
+                    hass, entry, runtime.coordinator, old, new
+                )
         _LOGGER.debug("Reloading the hub: the entities of a device change")
         hass.config_entries.async_schedule_reload(entry.entry_id)
         return
@@ -265,6 +279,33 @@ async def _async_add_devices(
         if (subentry := entry.subentries.get(subentry_id)) is not None:
             _LOGGER.debug("Device %s added to the hub", cfg.device_id)
             runtime.add_device_entities(subentry)
+
+
+@callback
+def _remove_entities_of_old_model(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    coordinator: MobileAlertsCoordinator,
+    old: DeviceConfig,
+    new: DeviceConfig,
+) -> None:
+    """Delete the entities a device had with its old model and not with the new.
+
+    Only those: entities left over from other versions are not touched.
+    """
+    ent_reg = er.async_get(hass)
+    gone = entity_unique_ids(coordinator, old) - entity_unique_ids(coordinator, new)
+    for unique_id in sorted(gone):
+        entity_id = ent_reg.async_get_entity_id("sensor", DOMAIN, unique_id)
+        entity = ent_reg.async_get(entity_id) if entity_id else None
+        if entity is not None and entity.config_entry_id == entry.entry_id:
+            _LOGGER.info(
+                "Deleting %s: device %s has no such value with model %s",
+                entity.entity_id,
+                new.device_id,
+                new.model_id,
+            )
+            ent_reg.async_remove(entity.entity_id)
 
 
 @callback
@@ -329,9 +370,10 @@ async def _register_services(hass: HomeAssistant) -> None:
     """Register Mobile Alerts services."""
 
     async def handle_dump_raw_response(call: ServiceCall) -> dict[str, Any]:
-        """Service: Trigger coordinator refresh and return raw API response from all entries.
+        """Read the hub's devices and return what the API sent for each.
 
-        Returns data from all Mobile Alerts entries in a single response.
+        The readings are at most DUMP_MIN_REQUEST_INTERVAL old: a request
+        just made isn't repeated.
         """
         coordinators_by_entry = _loaded_coordinators(hass)
 
@@ -341,8 +383,11 @@ async def _register_services(hass: HomeAssistant) -> None:
                 "error": "No Mobile Alerts entries found",
             }
 
+        # Read again, unless the last request was just now (rate limit)
+        oldest = dt_util.utcnow() - DUMP_MIN_REQUEST_INTERVAL
         for coordinator in coordinators_by_entry.values():
-            await coordinator.async_request_refresh()
+            if coordinator.last_request is None or coordinator.last_request < oldest:
+                await coordinator.async_refresh()
         # Same shape as the API response: {"devices": [...]}
         results = {
             entry_id: {

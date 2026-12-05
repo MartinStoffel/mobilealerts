@@ -6,18 +6,22 @@ API (tests/mock_api_server.py, fixture ``mock_api``).
 
 import logging
 from datetime import timedelta
+from types import MappingProxyType
+from unittest.mock import patch
 
 import pytest
-from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
+from homeassistant.config_entries import SOURCE_USER, ConfigEntryState, ConfigSubentry
 from homeassistant.const import CONF_DEVICE_ID
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
+from custom_components.mobile_alerts.api import MobileAlertsApi
 from custom_components.mobile_alerts.const import (
     CONF_DEVICES,
     CONF_MODEL_ID,
     CONF_PHONE_ID,
     DOMAIN,
+    SUBENTRY_DEVICE,
 )
 from tests.mock_api_server import (
     TEST_DEVICES,
@@ -61,6 +65,15 @@ async def _hub_flow_phone_step(hass: HomeAssistant):
     )
     return await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "phone"}
+    )
+
+
+def _subentry(device_id: str, model_id: str) -> ConfigSubentry:
+    return ConfigSubentry(
+        data=MappingProxyType({CONF_DEVICE_ID: device_id, CONF_MODEL_ID: model_id}),
+        subentry_type=SUBENTRY_DEVICE,
+        title=f"Dev {device_id}",
+        unique_id=device_id,
     )
 
 
@@ -393,6 +406,69 @@ async def test_dialog_open_too_long(hass: HomeAssistant, mock_api, freezer):
     # The hub's request for it (a poll may follow: the clock jumped)
     assert mock_api.state.requests[before]["deviceids"] == [WIND]
     assert hass.states.get(entity_id_for(hass, f"{WIND}ws")).state != "unavailable"
+
+
+async def test_device_added_meanwhile_in_another_dialog(hass: HomeAssistant, mock_api):
+    """A listed device was added meanwhile (another dialog): choosing it is
+    refused and it's no longer listed; nothing was added."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    result = await start_add_device(hass, entry, way="phone")
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_PHONE_ID: VIEWER_PHONE_ID}
+    )
+    hass.config_entries.async_add_subentry(entry, _subentry(WIND, "MA10660"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_DEVICES: [PRESSURE, WIND]}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "already_configured"}
+    assert WIND not in _options(result)
+    assert PRESSURE in _options(result)
+    assert len(entry.subentries) == 2  # Wohnzimmer, Dach Wind
+
+
+async def test_device_added_while_model_question_open(hass: HomeAssistant, mock_api):
+    """A chosen device added meanwhile (while the model question was open):
+    only the others are added, and the message names only those."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    result = await start_add_device(hass, entry, way="phone")
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_PHONE_ID: VIEWER_PHONE_ID}
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_DEVICES: [PRESSURE, WIND, WATER]}
+    )
+    assert result["step_id"] == "select_model"
+    hass.config_entries.async_add_subentry(entry, _subentry(WIND, "MA10660"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_MODEL_ID: "MA10350"}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert result["reason"] == "devices_added"
+    assert result["description_placeholders"]["count"] == "2"
+    assert "Dach Wind" not in result["description_placeholders"]["devices"]
+    assert subentry_for(entry, WIND).title == f"Dev {WIND}"  # the other one
+    assert subentry_for(entry, WATER).data[CONF_MODEL_ID] == "MA10350"
+
+
+async def test_phone_devices_unexpected_error(hass: HomeAssistant, mock_api):
+    """An unexpected error reading the phone's devices: a form error."""
+    entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
+    result = await start_add_device(hass, entry, way="phone")
+
+    with patch.object(MobileAlertsApi, "async_fetch", side_effect=KeyError("x")):
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"], {CONF_PHONE_ID: VIEWER_PHONE_ID}
+        )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "unknown_error"}
 
 
 async def test_all_devices_already_added(hass: HomeAssistant, mock_api):

@@ -31,7 +31,8 @@
     },
     "abort": {
       "device_not_supported": "设备尚不支持。请在 GitHub 上打开 Issue 并包含完整的日志输出。",
-      "already_configured": "Mobile Alerts 已设置。要添加设备，请打开 Mobile Alerts 集成并选择 **Add device**。"
+      "already_configured": "Mobile Alerts 已设置。要添加设备，请打开 Mobile Alerts 集成并选择 **Add device**。",
+      "already_in_progress": "Mobile Alerts 正在另一个窗口中进行设置。请先完成或关闭该窗口。"
     }
   },
   "entity": {

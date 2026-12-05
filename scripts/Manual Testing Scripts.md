@@ -429,7 +429,7 @@ Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML s
    - Add device `090005AC99E3` → *This device is already configured*.
    - Add device `090005AC99E1` (a YAML sensor) → *This device is configured in configuration.yaml …*.
    - Add device `090005AC99` → *Device ID must be 12 characters long*.
-6. **Change device:** ⋮ next to `107EEEB46F02` → **Change device**. The model list has MA10300 (selected) and MA10350. Choose **MA10350**, name `Basement` → Submit. → The device is called **Basement** and has **Moisture** instead of Temperature T2. The old Temperature T2 entity stays as *no longer provided*; delete it in its settings.
+6. **Change device:** ⋮ next to `107EEEB46F02` → **Change device**. The model list has MA10300 (selected) and MA10350. Choose **MA10350**, name `Basement` → Submit. → The device is called **Basement** and has **Moisture** instead of Temperature T2. The old Temperature T2 entity stays as *no longer provided*; delete it in its settings. (Since the Step 11 review fixes, it is deleted automatically.)
 7. **One request per poll:** clear the request log and print it after 65 s (commands in Step 5). → Each poll has one line `090005AC99E3,107EEEB46F02` for the hub, and one line `090005AC99E1,090005AC99E2` for the YAML sensors (they keep their own request).
 8. **Remove a device:** ⋮ next to Basement → **Delete**. → The device and its entities are gone (Settings → Entities, search `107EEEB46F02`), and the next requests contain only `090005AC99E3`.
 9. **Setup error:** `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, then reload the hub (its ⋮ → Reload). → **Retrying setup**. `{"mode": "ok"}` → it recovers by itself within a couple of minutes.
@@ -580,6 +580,30 @@ Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML s
 9. **Upgrade from 2.3.3 still works:** the [Upgrade test procedure](#upgrade-test-procedure) with `BASE=0996066`, as in Step 10 item 2 but without disabling Front Door. Compare with `--to-hub` → `No differences besides the move into the hub.`
 10. **Downgrade (optional):** stop HA, `git restore --source=0996066 -- custom_components/mobile_alerts`, start. → **Settings → Repairs** shows **Mobile Alerts was downgraded**; the Mobile Alerts entry shows **Migration error**; the YAML sensors work. Stop, `git restore -- custom_components/mobile_alerts`, start. → Everything works again: 2.3.3 didn't change the entry. (A real user restores the backup instead; the manual says so.)
 11. **Read:** `docs/manual.md` (chapters *Adding devices*, *Changing and deleting devices*, *Upgrading to 3.0*, *Repair notices*), the v3.0.0 section of `CHANGELOG.md`, and the README. The release date in the changelog is today's; change it when you release.
+
+### Step 11 review fixes — whole-integration review
+
+A review of the whole integration found these; all fixed, each with an automated test that fails without its fix:
+
+- **Change device, model:** the entities of the old model that the new one doesn't have are deleted (before: left as *no longer provided*). Only those: entities left over from older versions are not touched.
+- **Change device, devices without a model** (added before 2.0, only a value type stored): the model is offered but not preset, so changing only the name no longer sets one. Automated test only; such devices can't be created with the current dialog.
+- **Phone list in two dialogs:** a device added in the other dialog meanwhile can't be chosen (*This device is already configured*) and disappears from the list. If it is added while the model questions are open, only the others are added.
+- **Second "Add integration" dialog:** shows *Mobile Alerts is already being set up in another window …* instead of `already_in_progress`, in all languages.
+- **Dump action:** reads the devices again and waits for the answer. Before, a second call within 10 s returned the previous readings. Within 20 s of the last request it returns that request's readings (rate limit).
+- **Device added after a failed poll:** shows the values it was just read with; the other devices stay unavailable until the next good poll.
+- **Unexpected errors** in the phone step and in Change device show *An unexpected error occurred* (or the form with the device's own model) instead of closing the dialog.
+- **Deleted while being read:** a device deleted while its first read was running no longer gets that reading back.
+- Unused code removed from `device.py`; the action's description in `services.yaml` updated; `reset-ha.sh` asks for `[1-3]` (there is no option 4).
+
+Setup: `bash scripts/reset-ha.sh` (option 2), `bash scripts/start-ha.sh` with Mock API and poll interval **30**.
+
+1. `python -m pytest tests` → all pass. New tests in `test_hub.py`, `test_config_flow.py`, `test_phone_flow.py`, `test_coordinator.py`, `test_service_dump_raw_response.py`.
+2. **Two "Add integration" dialogs:** before the hub exists, open Add integration → **Mobile Alerts** in two browser tabs. → The second shows *Mobile Alerts is already being set up in another window. Finish or close that one first.* (German: *… wird bereits in einem anderen Fenster eingerichtet …*). Close it; in the first tab, add `090005AC99E3`, name `Living Room`.
+3. **Model change deletes the old entities:** **Add device** → **Enter a device ID** → `107EEEB46F00` → model **MA10300**. ⋮ next to it → **Change device** → **MA10350** → Submit. → It has **Moisture**; **Settings → Entities**, search `107EEEB46F00`: no Temperature T2 entity. The log has `Deleting sensor.…_temperature_t2: device 107EEEB46F00 has no such value with model MA10350`.
+4. **Phone list in two dialogs:** open **Add device** → **Choose from my phone ID** → `123456789012` in two tabs, up to the list. In tab 1 check only **Haustür** → Submit. In tab 2 check **Haustür** and **Garten Regen** → Submit. → *This device is already configured*, and Haustür is no longer in the list. Check only **Garten Regen** → Submit → it is added.
+5. **Dump action:** **Developer tools → Actions → Mobile Alerts: Dump Raw API Response → Perform action**; note a `measurement` `idx`. Perform again at once → the same `idx`, and the request log has no extra line. Wait 30 s and perform again → a higher `idx`.
+6. **Device added after a failed poll (optional, timing):** `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, wait until Living Room shows unavailable (up to 30 s), then `{"mode": "ok"}` and **at once** Add device → `0B0005AC99E6`. → Its values show while Living Room is still unavailable; at the next poll Living Room is back. If the poll came first, everything is simply available: try again.
+7. **Reset prompt:** `bash scripts/reset-ha.sh` asks `Choose option [1-3]`.
 
 ---
 

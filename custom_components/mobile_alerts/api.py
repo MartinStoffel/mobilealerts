@@ -4,9 +4,12 @@ import json
 import logging
 import os
 from asyncio import timeout
+from collections.abc import Iterable
 from typing import Any, Final
 
 import aiohttp
+
+from .models import Reading
 
 _LOGGER: Final = logging.getLogger(__name__)
 
@@ -15,12 +18,15 @@ class ApiError(Exception):
     """Mobile Alerts API Error."""
 
 
+class RateLimitError(ApiError):
+    """The API refused the request: more than 3 calls per sensor and minute."""
+
+
 class MobileAlertsApi:
     """Interact with Mobile Alerts API.
 
-    Devices added with :meth:`add_device` are polled together in one request
-    by :meth:`fetch_data`. :meth:`fetch_device` fetches a single device right
-    away, e.g. while it is being set up.
+    Stateless: :meth:`async_fetch` returns the readings of the requested
+    devices; the coordinator keeps the device list and the readings.
     """
 
     # Allow overriding API URL via environment variable (for testing)
@@ -44,132 +50,57 @@ class MobileAlertsApi:
         Note:
             The ``phone_id`` is **only** used by :meth:`discover_devices`.
             The ``lastmeasurement`` requests deliberately omit it (see
-            :meth:`fetch_device` / :meth:`fetch_data`) because the upstream
-            API returns ``HTTP 400`` for some accounts when ``phoneid`` is
-            included alongside ``deviceids`` (issue #54). The ``phone_id`` is
-            still stored on the instance so a future feature (e.g. surfacing
-            alert flags per issue #22) can opt back in without re-plumbing
-            configuration.
+            :meth:`async_fetch`) because the upstream API returns ``HTTP 400``
+            for some accounts when ``phoneid`` is included alongside
+            ``deviceids`` (issue #54).
         """
         self._phone_id = phone_id
         self._session = session
-        self._device_ids: list[str] = []
-        self._data: list[dict[str, Any]] | None = None
 
-    @property
-    def device_ids(self) -> list[str]:
-        """Return the devices that are polled by :meth:`fetch_data`."""
-        return list(self._device_ids)
+    async def async_fetch(self, device_ids: Iterable[str]) -> dict[str, Reading]:
+        """Fetch the latest readings of devices in one request.
 
-    def add_device(self, device_id: str) -> None:
-        """Poll a device from the next :meth:`fetch_data` on (no request now)."""
-        if device_id not in self._device_ids:
-            self._device_ids.append(device_id)
-
-    def remove_device(self, device_id: str) -> None:
-        """Stop polling a device and forget its last reading."""
-        if device_id in self._device_ids:
-            self._device_ids.remove(device_id)
-        if self._data:
-            self._data = [d for d in self._data if d.get("deviceid") != device_id]
-
-    def get_reading(self, device_id: str) -> dict[str, Any] | None:
-        """Get sensor reading for a specific device.
-
-        Args:
-            device_id: The device ID to fetch data for
-
-        Returns:
-            Device data dictionary or None if not found
-        """
-        if self._data is None:
-            _LOGGER.debug("No sensor data available yet")
-            return None
-
-        for sensor_data in self._data:
-            if device_id == sensor_data.get("deviceid"):
-                return sensor_data
-
-        # Normal for devices that haven't sent data recently: the API leaves
-        # them out of the response. The entities show this as unavailable.
-        _LOGGER.debug("Device %s not found in API response", device_id)
-        return None
-
-    async def fetch_device(self, device_id: str) -> None:
-        """Fetch one device now and keep its reading.
-
-        Used while a device is being set up, so its entities have data right
-        away without re-fetching all other devices. The device does not need
-        to be added first.
+        Devices the API doesn't return (unknown, or no recent data) are
+        missing from the result. No devices: no request.
 
         Note:
             We intentionally do **not** send ``phoneid`` with ``lastmeasurement``
             requests. The Mobile Alerts API is inconsistent across accounts:
             when the supplied ``phoneid`` is not linked to the queried
             ``deviceids`` in MA's database the endpoint returns ``HTTP 400``
-            (issue #54). The ``phoneid`` is only required by
-            :meth:`discover_devices` and is therefore only attached there.
-
-            Side effect: response ``measurement`` payloads will not include
-            the alert-flag fields that are gated behind ``phoneid``. The HA
-            integration does not currently expose those flags as entities, so
-            this is a no-op for users. Re-introducing ``phoneid`` here is a
-            future opt-in (issue #22 follow-up) and should be guarded against
-            the same ``HTTP 400`` case before being shipped.
+            (issue #54). The ``phoneid`` would only add alert flags, which the
+            integration doesn't use.
 
         Args:
-            device_id: The device ID to fetch
-
-        Raises:
-            ApiError: If the request fails or the API reports an error
-        """
-        _LOGGER.debug("Fetching data for device %s", device_id)
-        response = await self._post_api_request({"deviceids": device_id})
-        devices = response.get("devices", [])
-        if not devices:
-            _LOGGER.warning("No data returned for device %s", device_id)
-            return
-        others = [d for d in self._data or [] if d.get("deviceid") != device_id]
-        self._data = others + devices
-
-    async def fetch_data(self, is_initial: bool = False) -> dict[str, Any] | None:
-        """Fetch all added devices in a single request.
-
-        Same rationale as :meth:`fetch_device`: ``phoneid`` is omitted to
-        avoid ``HTTP 400`` for accounts where the phoneid is not linked to
-        the queried devices in MA's database (issue #54).
-
-        Args:
-            is_initial: Currently unused - kept for backward compatibility
+            device_ids: The device IDs to fetch
 
         Returns:
-            dict with API response containing devices data, or None if empty
+            Readings by device id, in the order of the response
 
         Raises:
+            RateLimitError: HTTP 429
             ApiError: If the request fails or the API reports an error
         """
-        if not self._device_ids:
-            _LOGGER.debug("No devices registered for data fetching")
-        else:
-            _LOGGER.debug("Fetching %d devices (batch)", len(self._device_ids))
-            response = await self._post_api_request(
-                {"deviceids": ",".join(self._device_ids)}
+        device_ids = list(device_ids)
+        if not device_ids:
+            return {}
+        _LOGGER.debug("Fetching %d device(s)", len(device_ids))
+        response = await self._post_api_request({"deviceids": ",".join(device_ids)})
+        readings = {}
+        for device in response.get("devices") or []:
+            _LOGGER.debug(
+                "Device %s: measurement=%s",
+                device.get("deviceid"),
+                device.get("measurement"),
             )
-            self._data = response.get("devices", []) or None
-            for device in self._data or []:
-                _LOGGER.debug(
-                    "Device %s: measurement=%s",
-                    device.get("deviceid"),
-                    device.get("measurement"),
-                )
-
-        return {"devices": self._data} if self._data else None
+            if (reading := Reading.from_cloud(device)) is not None:
+                readings[reading.device_id] = reading
+        return readings
 
     async def discover_devices(self) -> list[dict[str, Any]]:
         """Discover all available devices for this phone_id.
 
-        Unlike :meth:`fetch_data`, this doesn't require added devices. It is
-        the only request that sends ``phoneid`` (see :meth:`fetch_device`).
+        It is the only request that sends ``phoneid`` (see :meth:`async_fetch`).
 
         Returns:
             List of device dictionaries with 'deviceid' and other fields
@@ -208,6 +139,8 @@ class MobileAlertsApi:
                 timeout(self.REQUEST_TIMEOUT),
                 self._session.post(self.API_URL, json=payload) as response,
             ):
+                if response.status == 429:
+                    raise RateLimitError("HTTP 429")
                 if response.status != 200:
                     raise ApiError(f"HTTP {response.status}")
                 body = json.loads(await response.text())

@@ -11,29 +11,35 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.mobile_alerts.const import CONF_MODEL_ID, CONF_PHONE_ID, DOMAIN
+from custom_components.mobile_alerts.models import Reading
 from tests.setup_helpers import setup_one_by_one, ui_entry
+
+RAW_DEVICE = {
+    "deviceid": "090005AC99E2",
+    "measurement": {
+        "t1": 21.3,
+        "t2": 11.0,
+        "h": 45.0,
+        "idx": 200,
+        "ts": 1765658719,
+    },
+}
+
+
+def _coordinator(*devices: dict) -> MagicMock:
+    """Mock coordinator holding readings of these API response entries."""
+    coordinator = MagicMock()
+    coordinator.data = {
+        device["deviceid"]: Reading.from_cloud(device) for device in devices
+    }
+    coordinator.async_request_refresh = AsyncMock()
+    return coordinator
 
 
 @pytest.fixture
 def mock_coordinator():
     """Create a mock coordinator."""
-    coordinator = MagicMock()
-    coordinator.data = {
-        "devices": [
-            {
-                "deviceid": "090005AC99E2",
-                "measurement": {
-                    "t1": 21.3,
-                    "t2": 11.0,
-                    "h": 45.0,
-                    "idx": 200,
-                    "ts": 1765658719,
-                },
-            }
-        ]
-    }
-    coordinator.async_request_refresh = AsyncMock()
-    return coordinator
+    return _coordinator(RAW_DEVICE)
 
 
 @pytest.fixture
@@ -81,7 +87,8 @@ async def test_dump_raw_response_service_all_entries(
     assert response["success"] is True
     assert response["entries_count"] == 1
     assert mock_config_entry.entry_id in response["data"]
-    assert response["data"][mock_config_entry.entry_id] == mock_coordinator.data
+    # The devices as the API sent them
+    assert response["data"][mock_config_entry.entry_id] == {"devices": [RAW_DEVICE]}
     mock_coordinator.async_request_refresh.assert_called_once()
 
 
@@ -147,17 +154,10 @@ async def test_dump_raw_response_service_no_entries(hass: HomeAssistant):
 async def test_dump_raw_response_service_multiple_entries(hass: HomeAssistant):
     """Test dump_raw_response service with multiple entries."""
     # Setup: Create two mock coordinators
-    coordinator1 = MagicMock()
-    coordinator1.data = {
-        "devices": [{"deviceid": "090005AC99E1", "measurement": {"t1": 20.0}}]
-    }
-    coordinator1.async_request_refresh = AsyncMock()
-
-    coordinator2 = MagicMock()
-    coordinator2.data = {
-        "devices": [{"deviceid": "090005AC99E2", "measurement": {"t1": 21.3}}]
-    }
-    coordinator2.async_request_refresh = AsyncMock()
+    device1 = {"deviceid": "090005AC99E1", "measurement": {"t1": 20.0}}
+    device2 = {"deviceid": "090005AC99E2", "measurement": {"t1": 21.3}}
+    coordinator1 = _coordinator(device1)
+    coordinator2 = _coordinator(device2)
 
     entry1_id = "entry_1"
     entry2_id = "entry_2"
@@ -187,8 +187,8 @@ async def test_dump_raw_response_service_multiple_entries(hass: HomeAssistant):
     assert response is not None
     assert response["success"] is True
     assert response["entries_count"] == 2
-    assert entry1_id in response["data"]
-    assert entry2_id in response["data"]
+    assert response["data"][entry1_id] == {"devices": [device1]}
+    assert response["data"][entry2_id] == {"devices": [device2]}
     coordinator1.async_request_refresh.assert_called_once()
     coordinator2.async_request_refresh.assert_called_once()
 

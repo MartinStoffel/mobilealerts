@@ -2,7 +2,7 @@
 
 import logging
 from datetime import timedelta
-from typing import Any, Final
+from typing import Final
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -12,13 +12,14 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 
-from .api import MobileAlertsApi
+from .api import ApiError, MobileAlertsApi, RateLimitError
 from .const import (
     DOMAIN,
     SCAN_INTERVAL_MINUTES,
     SCAN_INTERVAL_OVERRIDE_ENV,
     scan_interval_seconds,
 )
+from .models import Reading
 
 _LOGGER: Final = logging.getLogger(__name__)
 
@@ -26,12 +27,12 @@ _LOGGER: Final = logging.getLogger(__name__)
 SCAN_INTERVAL = timedelta(minutes=SCAN_INTERVAL_MINUTES)
 
 
-class MobileAlertsCoordinator(DataUpdateCoordinator):
+class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
     """Mobile Alerts data update coordinator.
 
-    Fetches data from the Mobile Alerts API and distributes it to all entities
-    for a specific phone_id. Multiple devices can be registered with a single
-    coordinator, resulting in a single batched API call.
+    Polls all its devices in one API request and keeps their readings
+    (``data``: readings by device id). One coordinator serves all devices
+    of a phone id.
     """
 
     def __init__(
@@ -66,54 +67,66 @@ class MobileAlertsCoordinator(DataUpdateCoordinator):
             update_interval=update_interval,
         )
         self._api = api
-        self._is_initial_update = True
+        self._device_ids: list[str] = []
 
-    async def _async_update_data(self) -> dict[str, Any] | None:
-        """Fetch data from API endpoint.
+    @property
+    def device_ids(self) -> list[str]:
+        """Return the devices that are polled."""
+        return list(self._device_ids)
 
-        This method is called at regular intervals (SCAN_INTERVAL) to fetch
-        updated data from the Mobile Alerts API. The API batches all registered
-        device IDs in a single request.
+    def add_device(self, device_id: str) -> None:
+        """Poll a device from the next update on (no request now)."""
+        if device_id not in self._device_ids:
+            self._device_ids.append(device_id)
 
-        On the first update (after setup), devices are fetched individually
-        to populate data quickly. On subsequent updates, all devices are
-        fetched together in a single batch request.
+    def remove_device(self, device_id: str) -> None:
+        """Stop polling a device and forget its last reading."""
+        if device_id in self._device_ids:
+            self._device_ids.remove(device_id)
+        if self.data and device_id in self.data:
+            self.data = {
+                key: value for key, value in self.data.items() if key != device_id
+            }
 
-        Returns:
-            dict or None: API response with measurement data for all registered devices
+    def get_reading(self, device_id: str) -> Reading | None:
+        """Return the latest reading of a device, None if there is none."""
+        reading = (self.data or {}).get(device_id)
+        if reading is None:
+            # Normal for devices that haven't sent data recently: the API
+            # leaves them out of the response. Entities show unavailable.
+            _LOGGER.debug("No reading for device %s", device_id)
+        return reading
+
+    async def async_fetch_device(self, device_id: str) -> None:
+        """Fetch one device now and keep its reading.
+
+        Used while a device is being set up, so its entities have data right
+        away without re-fetching all other devices.
+
+        Raises:
+            ApiError: If the request fails or the API reports an error
+        """
+        readings = await self._api.async_fetch([device_id])
+        if device_id not in readings:
+            _LOGGER.warning("No data returned for device %s", device_id)
+            return
+        self.data = {**(self.data or {}), **readings}
+
+    async def _async_update_data(self) -> dict[str, Reading]:
+        """Fetch all devices in one request.
 
         Raises:
             UpdateFailed: If communication with the API fails
         """
         try:
-            _LOGGER.debug(
-                "MobileAlertsCoordinator::_async_update_data (is_initial=%s)",
-                self._is_initial_update,
-            )
-            result = await self._api.fetch_data(is_initial=self._is_initial_update)
-
-            # After first update, switch to batch mode
-            if self._is_initial_update:
-                self._is_initial_update = False
-            return result
-        except Exception as err:
+            return await self._api.async_fetch(self._device_ids)
+        except RateLimitError as err:
+            raise UpdateFailed(
+                "Mobile Alerts API rate limit reached (HTTP 429); "
+                "it blocks requests for 7 minutes"
+            ) from err
+        except ApiError as err:
             raise UpdateFailed(f"Error communicating with API: {err}") from err
-
-    @property
-    def api(self) -> MobileAlertsApi:
-        """Return the API client that polls this coordinator's devices."""
-        return self._api
-
-    def get_reading(self, sensor_id: str) -> dict[str, Any] | None:
-        """Extract sensor reading from coordinator data.
-
-        Args:
-            sensor_id: The device ID to retrieve data for
-
-        Returns:
-            dict or None: Measurement data for the sensor, or None if not available
-        """
-        return self._api.get_reading(sensor_id)
 
 
 async def async_get_coordinator(

@@ -91,7 +91,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     phone_id = entry.data.get(CONF_PHONE_ID) or UI_DEVICES_PHONE_ID
     coordinator = await async_get_coordinator(hass, phone_id)
-    coordinator.api.add_device(device_id)
+    coordinator.add_device(device_id)
     domain_data.setdefault("coordinators_by_entry", {})[entry.entry_id] = coordinator
     # Registered before the first request: HA also runs it when setup fails
     entry.async_on_unload(
@@ -101,7 +101,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     try:
-        await coordinator.api.fetch_device(device_id)
+        await coordinator.async_fetch_device(device_id)
     except ApiError as err:
         raise ConfigEntryNotReady(f"Mobile Alerts API: {err}") from err
 
@@ -132,8 +132,8 @@ async def _async_release_device(
         entry_id
     )
     if device_id not in domain_data.get("yaml_device_ids", {}).get(phone_id, set()):
-        coordinator.api.remove_device(device_id)
-    if coordinator.api.device_ids:
+        coordinator.remove_device(device_id)
+    if coordinator.device_ids:
         return
     if domain_data.get("coordinators", {}).get(phone_id) is coordinator:
         del domain_data["coordinators"][phone_id]
@@ -218,8 +218,14 @@ async def _register_services(hass: HomeAssistant) -> None:
         # Entries share coordinators: refresh each one once (one API request)
         for coordinator in dict.fromkeys(coordinators_by_entry.values()):
             await coordinator.async_request_refresh()
+        # Same shape as the API response: {"devices": [...]}
         results = {
-            entry_id: coordinator.data
+            entry_id: {
+                "devices": [
+                    dict(reading.attributes)
+                    for reading in (coordinator.data or {}).values()
+                ]
+            }
             for entry_id, coordinator in coordinators_by_entry.items()
         }
 

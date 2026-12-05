@@ -1,7 +1,6 @@
 """Pytest configuration and fixtures for Mobile Alerts integration tests."""
 
 import json
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -256,39 +255,6 @@ def fake_device_ids():
 def fake_config():
     """Return fake configuration (old YAML format)."""
     return json.loads(json.dumps(FAKE_CONFIG_YAML))
-
-
-@pytest.fixture
-def mock_aiohttp_client(aiohttp_client):
-    """Mock aiohttp client that returns fake API responses."""
-
-    async def mock_get(url, params=None):
-        """Mock GET request to Mobile Alerts API."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.text = AsyncMock(return_value=json.dumps(MOCK_API_RESPONSE))
-        mock_response.json = AsyncMock(return_value=MOCK_API_RESPONSE)
-        return mock_response
-
-    return mock_get
-
-
-@pytest.fixture
-def mock_api_client():
-    """Mock the Mobile Alerts API client."""
-    mock_client = AsyncMock()
-    mock_client.fetch_data = AsyncMock()
-    mock_client.get_reading = MagicMock(
-        side_effect=lambda device_id: next(
-            (
-                device["measurement"]
-                for device in MOCK_API_RESPONSE["devices"]
-                if device["deviceid"] == device_id
-            ),
-            None,
-        )
-    )
-    return mock_client
 
 
 @pytest.fixture

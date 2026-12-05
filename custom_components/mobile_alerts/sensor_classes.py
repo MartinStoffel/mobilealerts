@@ -1,8 +1,7 @@
 """Sensor entity classes for Mobile Alerts."""
 
 import logging
-from datetime import datetime, timezone
-from typing import Any, Final, cast
+from typing import Final, cast
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -45,22 +44,6 @@ except ImportError:
     )
 
 _LOGGER: Final = logging.getLogger(__name__)
-
-# Where the API reports low battery, in order of preference: next to the
-# measurement ("lowbattery" in real responses, "lowbat" in the API
-# documentation), and inside it ("lb").
-_DEVICE_LOW_BATTERY_KEYS: Final = ("lowbattery", "lowbat")
-_MEASUREMENT_LOW_BATTERY_KEY: Final = "lb"
-
-
-def _reports_low_battery(data: dict[str, Any]) -> bool:
-    """Return whether a device's reading reports low battery (missing: no)."""
-    values = [data.get(key) for key in _DEVICE_LOW_BATTERY_KEYS]
-    values.append(data.get("measurement", {}).get(_MEASUREMENT_LOW_BATTERY_KEY))
-    value = next((value for value in values if value is not None), False)
-    if isinstance(value, str):
-        return value.strip().lower() in ("true", "1", "yes")
-    return bool(value)
 
 
 class MobileAlertsSensor(CoordinatorEntity, SensorEntity):
@@ -205,16 +188,14 @@ class MobileAlertsSensor(CoordinatorEntity, SensorEntity):
         entity's key (e.g. YAML ``type: t2`` on a device with only t1), makes
         the entity unavailable.
         """
-        data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        reading = self.coordinator.get_reading(self._device_id)
+        self._attr_extra_state_attributes = dict(reading.attributes) if reading else {}
         self._attr_native_value = None
         self._attr_available = False
-        if data is None:
-            return
-        if "measurement" not in data:
+        if reading is None or not reading.measurement:
             return
 
-        measurement_data = data["measurement"]
+        measurement_data = reading.measurement
         state = None
 
         if len(self._type) == 0:
@@ -518,17 +499,15 @@ class MobileAlertsWindDirectionDegreesSensor(MobileAlertsSensor):
 
     def extract_reading(self) -> None:
         """Extract wind direction data from coordinator (uses 'wd' key, not 'wd_degrees')."""
-        data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        reading = self.coordinator.get_reading(self._device_id)
+        self._attr_extra_state_attributes = dict(reading.attributes) if reading else {}
         self._attr_native_value = None
         self._attr_available = False
-        if data is None:
-            return
-        if "measurement" not in data:
+        if reading is None or not reading.measurement:
             return
 
         # Wind direction degrees uses the "wd" measurement key
-        state = data["measurement"].get("wd")
+        state = reading.measurement.get("wd")
 
         self._attr_native_value = state
         self._attr_available = state is not None
@@ -713,17 +692,15 @@ class MobileAlertsBatterySensor(MobileAlertsSensor):
 
     def extract_reading(self) -> None:
         """Extract battery status from coordinator."""
-        data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        reading = self.coordinator.get_reading(self._device_id)
+        self._attr_extra_state_attributes = dict(reading.attributes) if reading else {}
         self._attr_native_value = None
         self._attr_available = False
 
-        if data is None:
-            return
-        if "measurement" not in data:
+        if reading is None or not reading.measurement:
             return
 
-        low_battery = _reports_low_battery(data)
+        low_battery = reading.low_battery
         self._attr_native_value = "Low" if low_battery else "OK"
         self._attr_icon = "mdi:battery-low" if low_battery else "mdi:battery"
         self._attr_available = True
@@ -764,58 +741,17 @@ class MobileAlertsLastSeenSensor(MobileAlertsSensor):
 
     def extract_reading(self) -> None:
         """Extract last seen timestamp from coordinator."""
-        data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        reading = self.coordinator.get_reading(self._device_id)
+        self._attr_extra_state_attributes = dict(reading.attributes) if reading else {}
         self._attr_native_value = None
         self._attr_available = False
 
-        if data is None:
-            return
-        if "measurement" not in data:
+        if reading is None or not reading.measurement:
             return
 
-        measurement_data = data["measurement"]
-
-        # Prefer 'c' (time received by gateway) over 'ts' (measurement timestamp).
-        # Some devices (e.g. MA10870) do not send 'c', so fall back to 'ts'.
-        if "c" in measurement_data:
-            timestamp_value = measurement_data.get("c")
-        else:
-            timestamp_value = measurement_data.get("ts")
-        if timestamp_value is not None:
-            try:
-                # Convert timestamp to datetime object with timezone
-                if isinstance(timestamp_value, (int, float)):
-                    # Unix timestamp - add UTC timezone
-                    self._attr_native_value = datetime.fromtimestamp(
-                        timestamp_value, tz=timezone.utc
-                    )
-                elif isinstance(timestamp_value, str):
-                    # ISO string or other format
-                    try:
-                        # Try parsing as ISO format first
-                        dt = datetime.fromisoformat(timestamp_value)
-                        # If no timezone info, assume UTC
-                        if dt.tzinfo is None:
-                            dt = dt.replace(tzinfo=timezone.utc)
-                        self._attr_native_value = dt
-                    except ValueError:
-                        # Try parsing as unix timestamp string
-                        unix_ts = float(timestamp_value)
-                        self._attr_native_value = datetime.fromtimestamp(
-                            unix_ts, tz=timezone.utc
-                        )
-
-                self._attr_available = True
-
-            except (ValueError, TypeError, OSError) as e:
-                _LOGGER.warning(
-                    "Could not parse last seen timestamp %s: %s",
-                    timestamp_value,
-                    e,
-                )
-                self._attr_native_value = None
-                self._attr_available = False
+        # When the data reached the cloud ("c", else "ts"), see models.Reading
+        self._attr_native_value = reading.last_seen
+        self._attr_available = reading.last_seen is not None
 
         _LOGGER.debug(
             "MobileAlertsLastSeenSensor::extract_reading %s %s:%s",
@@ -882,15 +818,13 @@ class MobileAlertsWaterSensor(CoordinatorEntity, BinarySensorEntity):
 
     def extract_reading(self) -> None:
         """Extract reading from coordinator."""
-        data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        reading = self.coordinator.get_reading(self._device_id)
+        self._attr_extra_state_attributes = dict(reading.attributes) if reading else {}
         self._attr_available = False
-        if data is None:
-            return
-        if "measurement" not in data:
+        if reading is None or not reading.measurement:
             return
 
-        measurement_data = data["measurement"]
+        measurement_data = reading.measurement
         state = None
 
         # Map sensor type to measurement key
@@ -994,18 +928,16 @@ class MobileAlertsACPowerSensor(CoordinatorEntity, BinarySensorEntity):
 
     def extract_reading(self) -> None:
         """Extract AC power state from coordinator."""
-        data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        reading = self.coordinator.get_reading(self._device_id)
+        self._attr_extra_state_attributes = dict(reading.attributes) if reading else {}
         self._attr_available = False
         self._attr_is_on = False
-        if data is None:
-            return
-        if "measurement" not in data:
+        if reading is None or not reading.measurement:
             return
 
         # "ac_power" is a sensor type override; the actual measurement key in the API is "t2"
         measurement_key = "t2" if self._type == "ac_power" else self._type
-        state = data["measurement"].get(measurement_key)
+        state = reading.measurement.get(measurement_key)
 
         # Inverted logic: t2=0 means AC ON (power present), t2=1 means AC OFF
         if state is not None:
@@ -1087,15 +1019,13 @@ class MobileAlertsContactSensor(CoordinatorEntity, BinarySensorEntity):
 
     def extract_reading(self) -> None:
         """Extract contact state from coordinator."""
-        data = self.coordinator.get_reading(self._device_id)
-        self._attr_extra_state_attributes = data if data is not None else {}
+        reading = self.coordinator.get_reading(self._device_id)
+        self._attr_extra_state_attributes = dict(reading.attributes) if reading else {}
         self._attr_available = False
-        if data is None:
-            return
-        if "measurement" not in data:
+        if reading is None or not reading.measurement:
             return
 
-        measurement_data = data["measurement"]
+        measurement_data = reading.measurement
         state = None
 
         if len(self._type) == 0:

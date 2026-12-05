@@ -17,6 +17,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 
 from custom_components.mobile_alerts.const import DOMAIN
 from custom_components.mobile_alerts.coordinator import MobileAlertsCoordinator
+from custom_components.mobile_alerts.models import Reading
 from custom_components.mobile_alerts.sensor import (
     MEASUREMENT_TYPE_MAP,
     MobileAlertsBatterySensor,
@@ -140,19 +141,21 @@ async def test_last_seen_sensor_initialization(
     assert sensor._attr_unique_id == "A1B2C3D4E5F6_last_seen"
 
 
-def _reading(measurement: dict | None = None, **device_fields) -> dict:
-    """A device's entry in an API response; real ones carry lowbattery next to
-    the measurement and lb inside it."""
-    return {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {
-            "ts": 1699000000,
-            "t1": 23.5,
-            "idx": 123,
-            **(measurement or {}),
-        },
-        **device_fields,
-    }
+def _reading(measurement: dict | None = None, **device_fields) -> Reading:
+    """Reading from a device's entry in an API response; real ones carry
+    lowbattery next to the measurement and lb inside it."""
+    return Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            "measurement": {
+                "ts": 1699000000,
+                "t1": 23.5,
+                "idx": 123,
+                **(measurement or {}),
+            },
+            **device_fields,
+        }
+    )
 
 
 @pytest.mark.parametrize(
@@ -215,15 +218,17 @@ async def test_last_seen_sensor_extract_reading(
     """Test last seen sensor data extraction."""
     # Mock API response with timestamp data
     test_timestamp = 1699000000
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {
-            "ts": 1699000000,
-            "t1": 23.5,
-            "c": test_timestamp,  # Last seen timestamp
-            "idx": 123,
-        },
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            "measurement": {
+                "ts": 1699000000,
+                "t1": 23.5,
+                "c": test_timestamp,  # Last seen timestamp
+                "idx": 123,
+            },
+        }
+    )
 
     sensor = MobileAlertsLastSeenSensor(
         mock_coordinator, sample_device, sample_device_info
@@ -243,15 +248,17 @@ async def test_last_seen_sensor_fallback_to_ts(
 ):
     """Test last seen sensor falls back to 'ts' when 'c' is absent (e.g. MA10870)."""
     test_timestamp = 1772833234
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "173A4E25385D",
-        "measurement": {
-            "ts": test_timestamp,
-            "t1": 17.5,
-            "t2": 0.0,
-            # No 'c' field - MA10870 behaviour
-        },
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "173A4E25385D",
+            "measurement": {
+                "ts": test_timestamp,
+                "t1": 17.5,
+                "t2": 0.0,
+                # No 'c' field - MA10870 behaviour
+            },
+        }
+    )
 
     sensor = MobileAlertsLastSeenSensor(
         mock_coordinator, sample_device, sample_device_info
@@ -284,10 +291,12 @@ async def test_sensor_no_measurement_data(
     mock_coordinator, sample_device, sample_device_info
 ):
     """Test sensor behavior when measurement data is missing."""
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        # No "measurement" key
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            # No "measurement" key
+        }
+    )
 
     sensor = MobileAlertsBatterySensor(
         mock_coordinator, sample_device, sample_device_info
@@ -302,10 +311,12 @@ async def test_sensor_no_measurement_data(
 async def test_temperature_sensor_value_validation(sample_device_info):
     """Test temperature sensor value validation."""
     mock_coordinator = MagicMock()
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {"t1": 23.5, "ts": 1699000000},
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            "measurement": {"t1": 23.5, "ts": 1699000000},
+        }
+    )
 
     sensor = MobileAlertsTemperatureSensor(
         mock_coordinator,
@@ -330,10 +341,12 @@ async def test_temperature_sensor_value_validation(sample_device_info):
 async def test_humidity_sensor_value_validation(sample_device_info):
     """Test humidity sensor value validation."""
     mock_coordinator = MagicMock()
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {"h": 65.5, "ts": 1699000000},
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            "measurement": {"h": 65.5, "ts": 1699000000},
+        }
+    )
 
     sensor = MobileAlertsHumiditySensor(
         mock_coordinator,
@@ -380,10 +393,12 @@ async def test_ac_power_sensor_initialization(mock_coordinator, sample_device_in
 async def test_ac_power_sensor_ac_on(sample_device_info):
     """Test AC power sensor when AC is ON (t2=0)."""
     mock_coordinator = MagicMock()
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "173A4E25ABCD",
-        "measurement": {"t1": 15.9, "t2": 0.0, "ts": 1772004382},
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "173A4E25ABCD",
+            "measurement": {"t1": 15.9, "t2": 0.0, "ts": 1772004382},
+        }
+    )
 
     device = {
         CONF_DEVICE_ID: "173A4E25ABCD",
@@ -401,10 +416,12 @@ async def test_ac_power_sensor_ac_on(sample_device_info):
 async def test_ac_power_sensor_ac_off(sample_device_info):
     """Test AC power sensor when AC is OFF (t2=1)."""
     mock_coordinator = MagicMock()
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "173A4E25ABCD",
-        "measurement": {"t1": 65295, "t2": 1, "ts": 1772225691},
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "173A4E25ABCD",
+            "measurement": {"t1": 65295, "t2": 1, "ts": 1772225691},
+        }
+    )
 
     device = {
         CONF_DEVICE_ID: "173A4E25ABCD",
@@ -446,10 +463,12 @@ def test_pressure_and_co2_types_use_dedicated_classes():
 async def test_pressure_sensor_initialization(sample_device_info):
     """Test air pressure sensor reports hPa with the pressure device class."""
     mock_coordinator = MagicMock()
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {"t1": 21.0, "h": 50, "ap": 1019.8, "ts": 1699000000},
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            "measurement": {"t1": 21.0, "h": 50, "ap": 1019.8, "ts": 1699000000},
+        }
+    )
 
     sensor = MobileAlertsPressureSensor(
         mock_coordinator,
@@ -490,10 +509,18 @@ async def test_pressure_sensor_value_conversion(sample_device_info):
 async def test_co2_sensor_initialization(sample_device_info):
     """Test CO2 sensor reports ppm with the CO2 device class."""
     mock_coordinator = MagicMock()
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {"t1": 21.0, "t2": 20.4, "h": 50, "ppm": 750, "ts": 1699000000},
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            "measurement": {
+                "t1": 21.0,
+                "t2": 20.4,
+                "h": 50,
+                "ppm": 750,
+                "ts": 1699000000,
+            },
+        }
+    )
 
     sensor = MobileAlertsCO2Sensor(
         mock_coordinator,
@@ -542,10 +569,12 @@ async def test_available_with_value(
     mock_coordinator, sample_device_info, sensor_class, sensor_type, measurement
 ):
     """A successful poll with a value for the entity: available."""
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {"idx": 1, "ts": 1699000000, **measurement},
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            "measurement": {"idx": 1, "ts": 1699000000, **measurement},
+        }
+    )
 
     sensor = _availability_sensor(
         mock_coordinator, sensor_class, sensor_type, sample_device_info
@@ -577,10 +606,12 @@ async def test_unavailable_when_poll_failed(
     mock_coordinator, sample_device_info, sensor_class, sensor_type, measurement
 ):
     """A failed poll makes every entity unavailable, old values or not."""
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {"idx": 1, "ts": 1699000000, **measurement},
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            "measurement": {"idx": 1, "ts": 1699000000, **measurement},
+        }
+    )
     mock_coordinator.last_update_success = False
 
     sensor = _availability_sensor(
@@ -597,10 +628,12 @@ async def test_unavailable_without_its_key(
     mock_coordinator, sample_device_info, caplog, sensor_class, sensor_type, measurement
 ):
     """The device doesn't report the entity's key: unavailable, no warning."""
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {"idx": 1, "other": 5},
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            "measurement": {"idx": 1, "other": 5},
+        }
+    )
 
     sensor = _availability_sensor(
         mock_coordinator, sensor_class, sensor_type, sample_device_info
@@ -618,10 +651,12 @@ async def test_missing_temperature_key_logs_no_warning(
     Before, the value was the string "unknown" and every poll logged
     "Invalid value for entity ...: unknown".
     """
-    mock_coordinator.get_reading.return_value = {
-        "deviceid": "A1B2C3D4E5F6",
-        "measurement": {"idx": 1, "ts": 1699000000, "t1": 21.5},
-    }
+    mock_coordinator.get_reading.return_value = Reading.from_cloud(
+        {
+            "deviceid": "A1B2C3D4E5F6",
+            "measurement": {"idx": 1, "ts": 1699000000, "t1": 21.5},
+        }
+    )
     sensor = MobileAlertsTemperatureSensor(
         mock_coordinator,
         {CONF_DEVICE_ID: "A1B2C3D4E5F6", CONF_NAME: "Dev", CONF_TYPE: "t2"},

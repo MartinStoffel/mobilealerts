@@ -56,10 +56,10 @@ class MobileAlertsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     # Test API call with empty phone_id (uses public test data)
                     _LOGGER.debug("Validating device %s via API", device_id)
                     api = MobileAlertsApi("", async_get_clientsession(self.hass))
-                    await api.fetch_device(device_id)
+                    reading = (await api.async_fetch([device_id])).get(device_id)
 
                     # Check if device was found in response
-                    device_data = api.get_reading(device_id)
+                    device_data = dict(reading.attributes) if reading else None
                     if device_data is None:
                         _LOGGER.warning(
                             "Device %s not found in API response", device_id

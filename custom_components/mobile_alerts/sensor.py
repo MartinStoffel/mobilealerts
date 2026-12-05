@@ -17,14 +17,14 @@ from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
 from .const import (
     CONF_DEVICES,
-    CONF_MODEL_ID,
     CONF_PHONE_ID,
     DOMAIN,
     SCAN_INTERVAL_MINUTES,
     UI_DEVICES_PHONE_ID,
 )
-from .coordinator import async_get_coordinator
+from .coordinator import MobileAlertsCoordinator, async_get_coordinator
 from .device import DEVICE_MODELS, get_sensor_type_override
+from .models import DeviceConfig
 from .sensor_classes import (
     MobileAlertsACPowerSensor,
     MobileAlertsBatterySensor,
@@ -64,8 +64,7 @@ PLATFORM_SCHEMA = vol.Schema(
     extra=vol.ALLOW_EXTRA,
 )
 
-# Mapping of device types to sensor classes
-# Shared between async_setup_platform and async_setup_entry to ensure consistency
+# Entity class per entity type: a measurement key, or an override like "water"
 MEASUREMENT_TYPE_MAP = {
     "t1": MobileAlertsTemperatureSensor,
     "t2": MobileAlertsTemperatureSensor,
@@ -100,6 +99,61 @@ MEASUREMENT_TYPE_MAP = {
 }
 
 
+def build_entities(
+    coordinator: MobileAlertsCoordinator,
+    cfg: DeviceConfig,
+    device_info: DeviceInfo,
+) -> list[SensorEntity | BinarySensorEntity]:
+    """Create the entities of one device, configured in the UI or in YAML.
+
+    The entity types, and with them the unique IDs, come from the device's
+    model, or from cfg.legacy_types when the model is unknown (YAML, entries
+    from before 2.0). Every device also gets Battery and Last Seen.
+    """
+    model_keys = DEVICE_MODELS.get(cfg.model_id or "", {}).get("measurement_keys")
+    if model_keys:
+        # Some models use a key for something else, e.g. MA10350: t2 = water
+        types = [
+            get_sensor_type_override(cfg.model_id, key) or key
+            for key in sorted(model_keys)
+        ]
+    else:
+        types = list(cfg.legacy_types)
+
+    def entity_config(entity_type: str) -> dict[str, str]:
+        return {
+            CONF_DEVICE_ID: cfg.device_id,
+            CONF_NAME: cfg.name,
+            CONF_TYPE: entity_type,
+        }
+
+    entities: list[SensorEntity | BinarySensorEntity] = []
+    for entity_type in types:
+        sensor_class = MEASUREMENT_TYPE_MAP.get(entity_type)
+        if sensor_class is None:
+            _LOGGER.debug(
+                "No entity for value %s of device %s", entity_type, cfg.device_id
+            )
+            continue
+        entities.append(
+            sensor_class(coordinator, entity_config(entity_type), device_info)
+        )
+        # Wind direction has a second entity, in degrees
+        if entity_type == "wd" and "wd_degrees" not in types:
+            entities.append(
+                MobileAlertsWindDirectionDegreesSensor(
+                    coordinator, entity_config("wd_degrees"), device_info
+                )
+            )
+    entities.append(
+        MobileAlertsBatterySensor(coordinator, entity_config("battery"), device_info)
+    )
+    entities.append(
+        MobileAlertsLastSeenSensor(coordinator, entity_config("last_seen"), device_info)
+    )
+    return entities
+
+
 async def async_setup_platform(
     hass: HomeAssistant,
     config: ConfigType,
@@ -115,48 +169,45 @@ async def async_setup_platform(
     if not phone_id:
         phone_id = UI_DEVICES_PHONE_ID
 
-    devices_config = config.get(CONF_DEVICES, [])
-
     # Devices that also have a config entry (UI) are skipped: the UI wins.
     # All entries count, loaded or not: at startup this can run before the
     # entries are set up, and a disabled entry still owns its entities.
-    duplicate_device_ids = {
+    ui_device_ids = {
         entry.data[CONF_DEVICE_ID]
         for entry in hass.config_entries.async_entries(DOMAIN)
         if entry.data.get(CONF_DEVICE_ID)
     }
 
-    # Filter out devices that exist in config entries and warn about them
-    warned_devices = set()
-    filtered_devices = []
-    for device in devices_config:
+    # One device per device ID: the YAML items list its values one by one
+    names: dict[str, str] = {}
+    types_by_device: dict[str, list[str]] = {}
+    warned: set[str] = set()
+    for device in config.get(CONF_DEVICES, []):
         device_id = device[CONF_DEVICE_ID]
-        if device_id in duplicate_device_ids and device_id not in warned_devices:
-            device_name = device[CONF_NAME]
-            _LOGGER.warning(
-                "Mobile Alerts device '%s' (%s) is configured in both YAML (configuration.yaml) "
-                "and as a config entry (via the UI). "
-                "To avoid this warning, please remove the device from configuration.yaml. "
-                "The UI configuration will take precedence. "
-                "If you are migrating from YAML to UI configuration, you can safely delete the YAML entries.",
-                device_name,
-                device_id,
-            )
-            warned_devices.add(device_id)
-            # Skip adding this device from YAML to prevent duplicate entity errors
-        else:
-            # Only add devices that are NOT in config entries
-            filtered_devices.append(device)
-
-    devices_config = filtered_devices
+        if device_id in ui_device_ids:
+            if device_id not in warned:
+                _LOGGER.warning(
+                    "Mobile Alerts device '%s' (%s) is configured in both YAML "
+                    "(configuration.yaml) and as a config entry (via the UI). "
+                    "To avoid this warning, please remove the device from "
+                    "configuration.yaml. The UI configuration will take precedence. "
+                    "If you are migrating from YAML to UI configuration, you can "
+                    "safely delete the YAML entries.",
+                    device[CONF_NAME],
+                    device_id,
+                )
+                warned.add(device_id)
+            continue
+        names.setdefault(device_id, device[CONF_NAME])
+        types_by_device.setdefault(device_id, []).append(device[CONF_TYPE])
 
     _LOGGER.info(
         "Setting up Mobile Alerts sensors from YAML: phone_id=%s, %d device(s)",
-        phone_id if phone_id else "(empty)",
-        len(devices_config),
+        phone_id,
+        len(types_by_device),
     )
 
-    if not devices_config:
+    if not types_by_device:
         _LOGGER.warning("No devices configured in YAML")
         return
 
@@ -165,81 +216,35 @@ async def async_setup_platform(
     yaml_device_ids = (
         hass.data[DOMAIN].setdefault("yaml_device_ids", {}).setdefault(phone_id, set())
     )
-
-    # Register all devices with the coordinator and build device info mapping
-    device_info_map = {}  # Maps device_id to device info
-
-    for device in devices_config:
-        device_id = device[CONF_DEVICE_ID]
-        coordinator.api.add_device(device_id)
+    for device_id in types_by_device:
+        coordinator.add_device(device_id)
         yaml_device_ids.add(device_id)
-
-        # Create device info for each unique device_id (only once per device)
-        if device_id not in device_info_map:
-            device_name = device[CONF_NAME]
-            device_type = device[CONF_TYPE]
-
-            device_info_map[device_id] = DeviceInfo(
-                identifiers={(DOMAIN, device_id)},
-                name=device_name,
-                manufacturer="Mobile Alerts",
-                model=f"Manual Config - {device_type}",  # Shows measurement type for YAML config
-                serial_number=device_id,
-            )
-            _LOGGER.debug(
-                "Created device info for device_id=%s, name=%s, type=%s",
-                device_id,
-                device_name,
-                device_type,
-            )
 
     # One batched request, so the YAML devices have data right away
     await coordinator.async_refresh()
 
-    sensors: list[SensorEntity | BinarySensorEntity] = []
-    processed_device_ids = set()
+    entities: list[SensorEntity | BinarySensorEntity] = []
+    for device_id, types in types_by_device.items():
+        cfg = DeviceConfig(
+            device_id=device_id,
+            name=names[device_id],
+            legacy_types=tuple(dict.fromkeys(types)),
+        )
+        # Entities without a config entry get no device in HA; kept anyway
+        device_info = DeviceInfo(
+            identifiers={(DOMAIN, device_id)},
+            name=cfg.name,
+            manufacturer="Mobile Alerts",
+            model=f"Manual Config - {types[0]}",
+            serial_number=device_id,
+        )
+        entities.extend(build_entities(coordinator, cfg, device_info))
 
-    for device in devices_config:
-        device_type = device[CONF_TYPE]
-        device_id = device[CONF_DEVICE_ID]
-
-        # Create the main sensor using MEASUREMENT_TYPE_MAP
-        if device_type in MEASUREMENT_TYPE_MAP:
-            sensor_class = MEASUREMENT_TYPE_MAP[device_type]
-            sensors.append(
-                sensor_class(coordinator, device, device_info_map[device_id])
-            )
-
-        # Special case: Wind direction has two sensors (text + degrees)
-        if device_type == "wd":
-            device_dict = device.copy()
-            device_dict[CONF_TYPE] = "wd_degrees"
-            sensors.append(
-                MobileAlertsWindDirectionDegreesSensor(
-                    coordinator, device_dict, device_info_map[device_id]
-                )
-            )
-
-        # Add Battery and Last Seen sensors only once per unique device_id
-        if device_id not in processed_device_ids:
-            sensors.append(
-                MobileAlertsBatterySensor(
-                    coordinator, device, device_info_map[device_id]
-                )
-            )
-            sensors.append(
-                MobileAlertsLastSeenSensor(
-                    coordinator, device, device_info_map[device_id]
-                )
-            )
-            processed_device_ids.add(device_id)
-
-    add_entities(sensors)
+    add_entities(entities)
     _LOGGER.info(
-        "Added %d sensor entities from %d config entries (%d unique devices)",
-        len(sensors),
-        len(devices_config),
-        len(processed_device_ids),
+        "Added %d sensor entities for %d YAML device(s)",
+        len(entities),
+        len(types_by_device),
     )
 
 
@@ -248,194 +253,34 @@ async def async_setup_entry(
     config_entry: ConfigEntry,
     add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Mobile Alerts sensors from a config entry."""
-    _LOGGER.debug(
-        "async_setup_entry called for Mobile Alerts config entry %s",
-        config_entry.entry_id,
+    """Set up the entities of a device config entry."""
+    cfg = DeviceConfig.from_entry_data(config_entry.data)
+    model_id = cfg.model_id or ""
+    _LOGGER.info(
+        "Setting up Mobile Alerts device from config entry: device_id=%s, name=%s, model=%s",
+        cfg.device_id,
+        cfg.name,
+        model_id,
     )
 
-    entry_data = config_entry.data
-    phone_id = entry_data.get(CONF_PHONE_ID, "")
+    # Set up (and the device fetched) by async_setup_entry in __init__.py
+    coordinator = hass.data[DOMAIN]["coordinators_by_entry"][config_entry.entry_id]
 
-    # Treat empty phone_id same as "ui_devices" (UI-configured devices)
-    if not phone_id:
-        phone_id = UI_DEVICES_PHONE_ID
+    model_info = DEVICE_MODELS.get(model_id, {})
+    device_info = DeviceInfo(
+        identifiers={(DOMAIN, cfg.device_id)},
+        name=cfg.name,
+        manufacturer=model_info.get("manufacturer", "Mobile Alerts"),
+        model=f"{model_id} - {model_info.get('display_name', model_id)}",
+        serial_number=cfg.device_id,
+    )
 
-    # Check if this is a device-based entry
-    device_id = entry_data.get(CONF_DEVICE_ID)
-
-    _LOGGER.debug("async_setup_entry: phone_id=%s, device_id=%s", phone_id, device_id)
-
-    if device_id:
-        # Single device entry (from config_flow)
-        device_name = entry_data.get(CONF_NAME, f"Device {device_id}")
-        model_id = entry_data.get(
-            CONF_MODEL_ID, ""
-        )  # Device model ID (e.g., "MA10300")
-        device_type = entry_data.get(
-            CONF_TYPE, ""
-        )  # Could be model_id or measurement_key (for backward compatibility)
-
-        # Backward compatibility: If no CONF_MODEL_ID, check if CONF_TYPE is a model_id
-        if not model_id and device_type:
-            if device_type in DEVICE_MODELS:
-                model_id = device_type
-                _LOGGER.debug(
-                    "No CONF_MODEL_ID found, using CONF_TYPE as model_id: %s",
-                    model_id,
-                )
-            else:
-                # CONF_TYPE is a measurement_key (old YAML-style entry)
-                _LOGGER.debug(
-                    "CONF_TYPE is a measurement_key (old entry): %s",
-                    device_type,
-                )
-
-        _LOGGER.info(
-            "Setting up Mobile Alerts device from config entry: device_id=%s, name=%s, model=%s",
-            device_id,
-            device_name,
-            model_id,
-        )
-
-        # Set up (and the device fetched) by async_setup_entry in __init__.py
-        coordinator = hass.data[DOMAIN]["coordinators_by_entry"][config_entry.entry_id]
-
-        # Get model info for this device
-        model_info = DEVICE_MODELS.get(model_id, {})
-        display_name = model_info.get("display_name", model_id)
-        measurement_keys = model_info.get("measurement_keys", set())
-        manufacturer = model_info.get("manufacturer", "Mobile Alerts")
-
-        _LOGGER.debug(
-            "Got model_info for %s (model_id=%s): display_name=%s, measurement_keys=%s, manufacturer=%s",
-            device_id,
-            model_id,
-            display_name,
-            measurement_keys,
-            manufacturer,
-        )
-
-        # Create DeviceInfo with model information
-        device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=device_name,
-            manufacturer=manufacturer,
-            model=f"{model_id} - {display_name}",  # Now shows "MA10300 - Wireless Thermo-Hygrometer"
-            serial_number=device_id,
-        )
-
-        _LOGGER.debug(
-            "Created device info for %s: model=%s, name=%s, measurement_keys=%s",
-            device_id,
-            display_name,
-            device_name,
-            measurement_keys,
-        )
-
-        # Create entities based on device model's measurement keys
-        entities: list[SensorEntity | BinarySensorEntity] = []
-
-        # If no measurement_keys from model, but device_type is a measurement_key, use that (backward compat)
-        if not measurement_keys and device_type and device_type in MEASUREMENT_TYPE_MAP:
-            _LOGGER.debug(
-                "Using device_type as measurement_key (old entry): %s",
-                device_type,
-            )
-            measurement_keys = {device_type}
-
-        # Create entities for each measurement key in the device model
-        for measurement_key in measurement_keys:
-            # For some models, the same API key has different meanings
-            # E.g., MA10350: t2 = water level (not temperature like MA10300)
-            # Check if this model has a sensor type override for this key
-            sensor_type_override = get_sensor_type_override(model_id, measurement_key)
-            sensor_type = (
-                sensor_type_override if sensor_type_override else measurement_key
-            )
-
-            _LOGGER.debug(
-                "Processing measurement_key %s for device %s (model %s, sensor_type %s)",
-                measurement_key,
-                device_id,
-                model_id,
-                sensor_type,
-            )
-            device_config = {
-                CONF_DEVICE_ID: device_id,
-                CONF_NAME: device_name,
-                CONF_TYPE: sensor_type,  # Store sensor type (may be overridden, e.g., "water" for MA10350 t2)
-            }
-
-            _LOGGER.debug(
-                "Created device_config for sensor_type %s: CONF_TYPE=%s",
-                sensor_type,
-                device_config.get(CONF_TYPE),
-            )
-
-            if sensor_type in MEASUREMENT_TYPE_MAP:
-                sensor_class = MEASUREMENT_TYPE_MAP[sensor_type]
-                entities.append(sensor_class(coordinator, device_config, device_info))
-                _LOGGER.debug(
-                    "Created sensor from model %s: %s (API key: %s)",
-                    model_id,
-                    sensor_type,
-                    measurement_key,
-                )
-            else:
-                _LOGGER.debug(
-                    "Skipping measurement_key %s - sensor_type %s not in MEASUREMENT_TYPE_MAP",
-                    measurement_key,
-                    sensor_type,
-                )
-
-        # Special case: Wind direction has two sensors (text + degrees)
-        if "wd" in measurement_keys:
-            device_config_degrees = {
-                CONF_DEVICE_ID: device_id,
-                CONF_NAME: device_name,
-                CONF_TYPE: "wd_degrees",
-            }
-            entities.append(
-                MobileAlertsWindDirectionDegreesSensor(
-                    coordinator, device_config_degrees, device_info
-                )
-            )
-            _LOGGER.debug(
-                "Created wind direction degrees sensor for model %s", model_id
-            )
-
-        # Add battery and last seen sensors
-        entities.append(
-            MobileAlertsBatterySensor(
-                coordinator,
-                {
-                    CONF_DEVICE_ID: device_id,
-                    CONF_NAME: device_name,
-                    CONF_TYPE: "battery",
-                },
-                device_info,
-            )
-        )
-        entities.append(
-            MobileAlertsLastSeenSensor(
-                coordinator,
-                {
-                    CONF_DEVICE_ID: device_id,
-                    CONF_NAME: device_name,
-                    CONF_TYPE: "last_seen",
-                },
-                device_info,
-            )
-        )
-
-        add_entities(entities)
-        _LOGGER.info(
-            "Added %d sensor entities for device %s (model %s) from config entry %s",
-            len(entities),
-            device_id,
-            model_id,
-            config_entry.entry_id,
-        )
-    else:
-        _LOGGER.warning("No device_id configured in config entry")
+    entities = build_entities(coordinator, cfg, device_info)
+    add_entities(entities)
+    _LOGGER.info(
+        "Added %d sensor entities for device %s (model %s) from config entry %s",
+        len(entities),
+        cfg.device_id,
+        model_id,
+        config_entry.entry_id,
+    )

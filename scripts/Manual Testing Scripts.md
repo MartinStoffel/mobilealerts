@@ -367,6 +367,24 @@ Setup: `bash scripts/reset-ha.sh` (option 2: the default mock config, with YAML 
 7. **Upgrade test procedure** (above) from `main` to this branch → `registry_snapshot.py --compare` prints **No differences**.
 8. **Docs:** after pushing, read `docs/manual.md` and `README.md` on GitHub: links work, images show, and it makes sense to someone who doesn't know the code.
 
+### Step 8 — Source-independent data model
+
+This step is mostly internal, preparing for 3.0 and the local gateway. Entities now read a `Reading` (values, last seen, low battery) instead of the raw API response. The coordinator, not the API client, keeps the device list and the readings. UI and YAML devices get their entities from the same function, so their unique IDs can't drift apart. Users should see no difference, except:
+
+- HTTP 429 (rate limit) gets its own log message.
+- A YAML device listed twice with the same `type` no longer logs `does not generate unique IDs`.
+- A timestamp the API sends out of range no longer fails the poll for all devices.
+
+Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML sensors), `bash scripts/start-ha.sh` with Mock API and poll interval **30**. Add **A** `090005AC99E3`, **B** `0B0005AC99E6` (wind) and **C** `107EEEB46F02` (choose MA10350).
+
+1. `python -m pytest tests` → all pass. New: `test_models.py`, `test_coordinator.py` and `test_build_entities.py`; `test_api.py` was rewritten for the new API client.
+2. **Everything as before:** A, B and C show values right away. B has **Wind Direction** and **Wind Direction (Degrees)**. C has **Moisture** (the water detector), not a T2 temperature. The YAML sensors (`sensor.temperature_t1`, `sensor.humidity`, …) show values; `sensor.temperature_t2` is Unavailable as in Step 6.
+3. **Rate limit:** `curl -X POST localhost:8888/control -d '{"mode": "http429"}'` → within 30 s all Mobile Alerts entities are **Unavailable**. The log has one line `Error fetching MobileAlertsCoordinator data: Mobile Alerts API rate limit reached (HTTP 429); it blocks requests for 7 minutes`. `{"mode": "ok"}` → values are back within 30 s, and the log says `Fetching MobileAlertsCoordinator data recovered`.
+4. **Step 6 checks still work:** `{"drop": "090005AC99E3"}` → only A goes Unavailable; `{"restore": ...}` brings it back. `{"low_battery": "090005AC99E3"}` → A's Battery shows **Low**; `{"battery_ok": ...}` → **OK**. A's **Last Seen** shows the time of the last poll.
+5. **dump_raw_response** (Developer tools → Actions) → the same layout as in the manual: per entry, `devices` with `deviceid`, `lastseen`, `lowbattery` and `measurement`.
+6. **Duplicate YAML line:** in `config/configuration.yaml`, copy the last item (`Fake MA10300 h`, type `h`) so it's listed twice, then restart HA. → `sensor.humidity` works, and `grep -c "does not generate unique IDs" config/home-assistant.log` prints `0` (before: `1`). Remove the copy again.
+7. **Upgrade test procedure** (above) with `BASE=main` → `No differences.` This compares the YAML sensors' entities too.
+
 ---
 
 ## Test Device IDs (Mock API Only)

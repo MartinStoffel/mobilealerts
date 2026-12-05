@@ -645,6 +645,26 @@ Setup: `bash scripts/reset-ha.sh` (option 2), `bash scripts/start-ha.sh` with Mo
 2. Add the integration with `090005AC99E1` (any device). **Add device** → **Enter a device ID** → `107EEEB46F02`. → The model question offers **MA10300**, **MA10350** and **MA10700**. Choose **MA10700** → the device has Temperature T1, Temperature T2 (the pool) and Humidity, and no *Humidity 1*.
 3. **Add device** → `180005AC99E7`. → The model question offers **MA10101**, **MA10450** and **MA10870**. Choose **MA10450** → Temperature T1 and Temperature T2 (outdoor), no *Humidity 1*.
 
+### Step 13 — Find gateways and read their settings (3.1)
+
+New module `custom_components/mobile_alerts/local/gateway.py`. It finds Mobile Alerts gateways on the LAN over UDP (port 8003), reads their settings, and can change the proxy setting: write it, reboot the gateway, read it back. **Nothing in Home Assistant uses it yet** (the "Add gateway" dialog comes in Step 14): Home Assistant behaves exactly as before, and no restart is needed.
+
+- **Writing:** only the proxy fields change. Everything else is copied byte for byte from what the gateway reported, as MMMMobileAlerts' gateway sketch does. Then the gateway reboots (about 10 s), and the module reads the settings back to check them. Setting the proxy and then the original again gives back the gateway's exact bytes.
+- **Saved original:** python-mobilealerts and ha_mobilealerts leave the original proxy setting in unused bytes of the gateway. It is shown, and kept when writing.
+- **`scripts/discover_gateways.py`** lists the gateways and their settings. **It is read-only:** it only sends "find" requests, never "set" or "reboot". It runs with plain `python3`, without Home Assistant.
+
+1. `python -m pytest tests/test_gateway_config.py` → 35 passed. The full suite passes too.
+2. **Mock gateways.** In terminal 1: `python3 tests/mock_gateway.py`. In terminal 2: `python3 scripts/discover_gateways.py --target 127.0.0.1 --port 18003`.
+   → Two gateways:
+   - `0A1B2C3D4E01`, `Proxy: off, 192.168.1.1:8080`;
+   - `0A1B2C3D4E02` "Garage", `Proxy: on, 192.168.1.10:8080`, with `Saved original proxy … off, 192.168.1.1:8080`.
+
+   Terminal 1 logs only `Command 1 for 000000000000` (find). Stop it with Ctrl-C.
+3. **Your gateway (read-only).** `python3 scripts/discover_gateways.py`.
+   → Your gateway with its ID, IP address, data server and proxy setting. Open the gateway's own web page (`http://<gateway IP>/`): the settings match, and nothing has changed.
+   - If nothing answers, try `--target <gateway IP>`. If this machine has several networks, also try `--bind <its LAN IP>`.
+   - The output contains your gateway's ID (its MAC address) and network settings: don't post it publicly. For the next step it's enough to tell me whether it answered (to the broadcast, to its IP, or both) and what the `Proxy:` and `Data server:` lines say.
+
 ---
 
 ## Test Device IDs (Mock API Only)

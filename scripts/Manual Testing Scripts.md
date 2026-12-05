@@ -156,9 +156,15 @@ Several keys can be combined in one call, e.g. `{"mode": "ok", "restore": "09000
 Shows the last 50 API calls with time, requested device IDs and the active mode. Use it to check which devices are polled and how often:
 
 ```bash
+# Full log as JSON
 curl -s localhost:8888/requests | python3 -m json.tool
-curl -X POST localhost:8888/control -d '{"clear_requests": true}'
+# Compact: one line per request (time in UTC, mode, device ids)
+curl -s localhost:8888/requests | python3 -c 'import json, sys; [print(r["time"][11:19], r["mode"], ",".join(r["deviceids"])) for r in json.load(sys.stdin)["requests"]]'
+# Empty the log; the reply shows "logged_requests": 0
+curl -s -X POST localhost:8888/control -d '{"clear_requests": true}'; echo
 ```
+
+HA keeps polling while you look: with poll interval 30, a new request can arrive a moment after clearing. Check the times.
 
 ---
 
@@ -288,13 +294,16 @@ All UI devices share one coordinator (one API request per poll). Before this ste
 
 Setup: `bash scripts/reset-ha.sh` (option 2), `bash scripts/start-ha.sh` with Mock API and poll interval **30**. Add, in this order: **A** `090005AC99E3`, **B** `090005AC99E4`, **C** `1200099803A1`.
 
-To see which devices are polled:
+To see which devices are polled (one line per request: time in UTC, mode, device ids):
 
 ```bash
-curl -s -X POST localhost:8888/control -d '{"clear_requests": true}' > /dev/null
+curl -s -X POST localhost:8888/control -d '{"clear_requests": true}'; echo   # reply ends with "logged_requests": 0
+date -u +%T
 sleep 65
-curl -s localhost:8888/requests | python3 -m json.tool | grep -A3 deviceids
+curl -s localhost:8888/requests | python3 -c 'import json, sys; [print(r["time"][11:19], r["mode"], ",".join(r["deviceids"])) for r in json.load(sys.stdin)["requests"]]'
 ```
+
+Every line has a time after the `date` output: requests that came in after clearing. With poll interval 30 you get two or three lines.
 
 1. `python -m pytest tests` → all pass (new: `test_coordinator_lifecycle.py`).
 2. **Rename A** (Settings → Devices & services → Mobile Alerts → A's ⋮ → Rename). → The requests still contain B and C every 30 s, and B's temperature keeps changing.

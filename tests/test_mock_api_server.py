@@ -144,7 +144,8 @@ async def test_request_log(client):
     ]
     assert [entry["mode"] for entry in log] == ["ok", "http500"]
 
-    await client.post("/control", json={"clear_requests": True})
+    response = await client.post("/control", json={"clear_requests": True})
+    assert (await response.json())["logged_requests"] == 0
     response = await client.get("/requests")
     assert (await response.json())["requests"] == []
 
@@ -163,4 +164,5 @@ async def test_reset(client):
         "dropped": [],
         "low_battery": [],
         "poll_count": 0,
+        "logged_requests": 0,
     }

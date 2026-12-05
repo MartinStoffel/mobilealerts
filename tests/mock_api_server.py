@@ -264,6 +264,7 @@ class MockState:
             "dropped": sorted(self.dropped),
             "low_battery": sorted(self.low_battery),
             "poll_count": self.poll_count,
+            "logged_requests": len(self.requests),
         }
 
 

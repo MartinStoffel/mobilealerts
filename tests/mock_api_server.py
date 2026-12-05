@@ -537,7 +537,11 @@ class MockAPIServer:
         )
 
     def _viewer_refusal(self, request: web.Request) -> web.Response | None:
-        """Log a web viewer request; the refusal if it isn't answered normally."""
+        """Log a web viewer request; the refusal if it isn't answered normally.
+
+        Compare the result with None: before aiohttp 3.12 a Response is falsy
+        (an empty mapping), so `if refusal := ...` would skip the refusal.
+        """
         browser = "Mozilla/5.0" in request.headers.get("User-Agent", "")
         self.state.web_requests.append(
             {
@@ -570,13 +574,13 @@ class MockAPIServer:
 
     async def handle_viewer_start(self, request: web.Request) -> web.Response:
         """Web viewer start page: the phone ID form."""
-        if refusal := self._viewer_refusal(request):
+        if (refusal := self._viewer_refusal(request)) is not None:
             return refusal
         return web.Response(text=_viewer_start_page(), content_type="text/html")
 
     async def handle_viewer_form(self, request: web.Request) -> web.Response:
         """Web viewer form: the phone's sensors, or the start page again."""
-        if refusal := self._viewer_refusal(request):
+        if (refusal := self._viewer_refusal(request)) is not None:
             return refusal
         phone_id = (await request.post()).get("phoneid", "")
         if phone_id != VIEWER_PHONE_ID:

@@ -13,6 +13,7 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry, flush_store
 
 from custom_components.mobile_alerts.const import DOMAIN
+from tests.registry_helpers import get_device
 
 SCRIPT = Path(__file__).parent.parent / "scripts" / "registry_snapshot.py"
 STORES = ("core.config_entries", "core.entity_registry", "core.device_registry")
@@ -121,7 +122,7 @@ async def test_compare_reports_each_change(
     )
     ent_reg.async_remove("sensor.front_door_battery")
     area = ar.async_get(hass).async_create("Attic")
-    device = dev_reg.async_get_device(identifiers={(DOMAIN, "090005AC99E1")})
+    device = get_device(hass, "090005AC99E1", loaded[0].entry_id)
     dev_reg.async_update_device(device.id, area_id=area.id)
     await _write_storage(hass, hass_storage, config_dir)
     assert (

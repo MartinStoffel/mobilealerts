@@ -27,6 +27,7 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mobile_alerts.const import DOMAIN
+from tests.registry_helpers import get_device
 
 CELSIUS = "°C"
 PERCENT = "%"
@@ -130,11 +131,10 @@ CONTRACT: dict[str, dict[str, Any]] = {
 }
 
 # Customizations a user made in 2.3.2 (applied in the registry before setup)
-RENAMED = "107EEEB46F02water"  # new entity_id and name
+RENAMED = "107EEEB46F02water"  # new entity_id, name and an area of its own
 DISABLED = "0B0005AC99E6wd_degrees"
 HIDDEN = "180005AC99E7t1"
 WITH_ICON = "1200099803A1w"
-WITH_AREA = "090005AC99E1t1"
 WITH_LABEL = "030005AC99E8h"
 CUSTOMIZED_DEVICE = "030005AC99E8"  # own name and area
 
@@ -216,7 +216,6 @@ async def test_fresh_setup_creates_contract_entities(hass: HomeAssistant, entrie
     await _setup_integration(hass)
 
     ent_reg = er.async_get(hass)
-    dev_reg = dr.async_get(hass)
     actual = {
         entry.unique_id: (
             entry.entity_id,
@@ -234,7 +233,7 @@ async def test_fresh_setup_creates_contract_entities(hass: HomeAssistant, entrie
 
     for device_id, spec in CONTRACT.items():
         config_entry = entries[device_id]
-        device = dev_reg.async_get_device(identifiers={(DOMAIN, device_id)})
+        device = get_device(hass, device_id, config_entry.entry_id)
         assert device is not None, device_id
         assert device.identifiers == {(DOMAIN, device_id)}
         assert device.name == spec["title"]
@@ -253,7 +252,7 @@ async def test_existing_registry_and_customizations_are_kept(
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
     area_living = ar.async_get(hass).async_create("Living room")
-    area_attic = ar.async_get(hass).async_create("Attic")
+    area_basement = ar.async_get(hass).async_create("Basement")
     label = lr.async_get(hass).async_create("Upgrade test")
 
     # The registry as 2.3.2 left it
@@ -286,15 +285,16 @@ async def test_existing_registry_and_customizations_are_kept(
         entity_id(RENAMED),
         new_entity_id="sensor.basement_water_alarm",
         name="Water alarm",
+        # HA 2026.10+ allows an entity area only on entities with their own name
+        area_id=area_basement.id,
     )
     ent_reg.async_update_entity(
         entity_id(DISABLED), disabled_by=er.RegistryEntryDisabler.USER
     )
     ent_reg.async_update_entity(entity_id(HIDDEN), hidden_by=er.RegistryEntryHider.USER)
     ent_reg.async_update_entity(entity_id(WITH_ICON), icon="mdi:door")
-    ent_reg.async_update_entity(entity_id(WITH_AREA), area_id=area_attic.id)
     ent_reg.async_update_entity(entity_id(WITH_LABEL), labels={label.label_id})
-    device = dev_reg.async_get_device(identifiers={(DOMAIN, CUSTOMIZED_DEVICE)})
+    device = get_device(hass, CUSTOMIZED_DEVICE, entries[CUSTOMIZED_DEVICE].entry_id)
     dev_reg.async_update_device(
         device.id, name_by_user="Wohnzimmer", area_id=area_living.id
     )

@@ -1,16 +1,20 @@
 """Mobile Alerts integration."""
 
+import functools
 import logging
 from datetime import UTC, datetime
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import CONF_DEVICE_ID, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN
+from .api import ApiError
+from .const import CONF_PHONE_ID, DOMAIN, UI_DEVICES_PHONE_ID
+from .coordinator import MobileAlertsCoordinator, async_get_coordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,15 +46,40 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up Mobile Alerts from a config entry."""
+    """Set up one Mobile Alerts device from a config entry.
+
+    All UI devices share one coordinator (one batched API call per poll).
+    It is set up here, before the platforms: errors raised inside a platform
+    are only logged by Home Assistant, so the entry would end up loaded
+    without entities and never be retried.
+    """
     _LOGGER.debug("Mobile Alerts: async_setup_entry called for %s", entry.entry_id)
 
-    # Initialize domain data if needed
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN].setdefault("entries", {})
+    device_id = entry.data.get(CONF_DEVICE_ID)
+    if not device_id:
+        _LOGGER.error(
+            "Config entry '%s' has no device id and can't be set up", entry.title
+        )
+        return False
 
-    # Store entry data
-    hass.data[DOMAIN]["entries"][entry.entry_id] = entry
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    domain_data.setdefault("entries", {})[entry.entry_id] = entry
+
+    phone_id = entry.data.get(CONF_PHONE_ID) or UI_DEVICES_PHONE_ID
+    coordinator = await async_get_coordinator(hass, phone_id)
+    coordinator.api.add_device(device_id)
+    domain_data.setdefault("coordinators_by_entry", {})[entry.entry_id] = coordinator
+    # Registered before the first request: HA also runs it when setup fails
+    entry.async_on_unload(
+        functools.partial(
+            _async_release_device, hass, entry.entry_id, phone_id, device_id
+        )
+    )
+
+    try:
+        await coordinator.api.fetch_device(device_id)
+    except ApiError as err:
+        raise ConfigEntryNotReady(f"Mobile Alerts API: {err}") from err
 
     # Forward to platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -59,11 +88,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     # Register services (only once per integration)
-    if DOMAIN not in hass.data or "services_registered" not in hass.data[DOMAIN]:
-        hass.data[DOMAIN]["services_registered"] = True
+    if "services_registered" not in domain_data:
+        domain_data["services_registered"] = True
         await _register_services(hass)
 
     return True
+
+
+async def _async_release_device(
+    hass: HomeAssistant, entry_id: str, phone_id: str, device_id: str
+) -> None:
+    """Undo async_setup_entry for one device.
+
+    The device is no longer polled (unless YAML also configures it), and the
+    coordinator is shut down once no device uses it any more.
+    """
+    domain_data = hass.data[DOMAIN]
+    coordinator: MobileAlertsCoordinator = domain_data["coordinators_by_entry"].pop(
+        entry_id
+    )
+    if device_id not in domain_data.get("yaml_device_ids", {}).get(phone_id, set()):
+        coordinator.api.remove_device(device_id)
+    if coordinator.api.device_ids:
+        return
+    if domain_data.get("coordinators", {}).get(phone_id) is coordinator:
+        del domain_data["coordinators"][phone_id]
+    await coordinator.async_shutdown()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

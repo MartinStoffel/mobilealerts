@@ -4,7 +4,9 @@ import logging
 from datetime import timedelta
 from typing import Any, Final
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
@@ -12,6 +14,7 @@ from homeassistant.helpers.update_coordinator import (
 
 from .api import MobileAlertsApi
 from .const import (
+    DOMAIN,
     SCAN_INTERVAL_MINUTES,
     SCAN_INTERVAL_OVERRIDE_ENV,
     scan_interval_seconds,
@@ -31,12 +34,22 @@ class MobileAlertsCoordinator(DataUpdateCoordinator):
     coordinator, resulting in a single batched API call.
     """
 
-    def __init__(self, hass: HomeAssistant, api: MobileAlertsApi) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        api: MobileAlertsApi,
+        config_entry: ConfigEntry | None = None,
+    ) -> None:
         """Initialize the coordinator.
 
         Args:
             hass: Home Assistant instance
             api: Mobile Alerts API instance
+            config_entry: Always None while one coordinator serves several
+                device entries. Passing it explicitly matters: without it,
+                HA binds the coordinator to whichever entry is being set up
+                and shuts it down when that entry unloads, freezing all
+                other devices.
         """
         update_interval = timedelta(seconds=scan_interval_seconds())
         if update_interval != SCAN_INTERVAL:
@@ -48,6 +61,7 @@ class MobileAlertsCoordinator(DataUpdateCoordinator):
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=config_entry,
             name="MobileAlertsCoordinator",
             update_interval=update_interval,
         )
@@ -85,6 +99,11 @@ class MobileAlertsCoordinator(DataUpdateCoordinator):
         except Exception as err:
             raise UpdateFailed(f"Error communicating with API: {err}") from err
 
+    @property
+    def api(self) -> MobileAlertsApi:
+        """Return the API client that polls this coordinator's devices."""
+        return self._api
+
     def get_reading(self, sensor_id: str) -> dict[str, Any] | None:
         """Extract sensor reading from coordinator data.
 
@@ -95,3 +114,21 @@ class MobileAlertsCoordinator(DataUpdateCoordinator):
             dict or None: Measurement data for the sensor, or None if not available
         """
         return self._api.get_reading(sensor_id)
+
+
+async def async_get_coordinator(
+    hass: HomeAssistant, phone_id: str
+) -> MobileAlertsCoordinator:
+    """Return the shared coordinator for a phone id, creating it if needed.
+
+    The lookup and the store happen without an await in between, so entries
+    that are set up in parallel always share one coordinator.
+    """
+    coordinators = hass.data.setdefault(DOMAIN, {}).setdefault("coordinators", {})
+    if (coordinator := coordinators.get(phone_id)) is not None:
+        return coordinator
+    api = MobileAlertsApi(phone_id, async_get_clientsession(hass))
+    coordinator = MobileAlertsCoordinator(hass, api, config_entry=None)
+    coordinators[phone_id] = coordinator
+    await coordinator.async_register_shutdown()
+    return coordinator

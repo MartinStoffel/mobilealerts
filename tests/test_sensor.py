@@ -15,10 +15,10 @@ from homeassistant.const import (
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from custom_components.mobile_alerts.const import DOMAIN
+from custom_components.mobile_alerts.coordinator import MobileAlertsCoordinator
 from custom_components.mobile_alerts.sensor import (
     MEASUREMENT_TYPE_MAP,
     MobileAlertsBatterySensor,
-    MobileAlertsCoordinator,
     MobileAlertsHumiditySensor,
     MobileAlertsLastSeenSensor,
     MobileAlertsTemperatureSensor,

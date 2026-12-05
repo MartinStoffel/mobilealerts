@@ -282,6 +282,27 @@ Then on GitHub:
 6. `curl -X POST localhost:8888/control -d '{"drop": "1200099803A1"}'`, wait a minute → `grep "not found in API response" config/home-assistant.log` finds nothing at ERROR level any more (before: one error per entity and poll). The dropped device's entities show "unknown" for now; Step 6 makes them unavailable. `{"restore": "1200099803A1"}` afterwards.
 7. While `{"mode": "success_false"}` is set, try to add another device (e.g. `090005AC99E1`) → the form shows an API error instead of "device not found". `ok` again afterwards.
 
+### Step 5 — Coordinator lifecycle
+
+All UI devices share one coordinator (one API request per poll). Before this step it was tied to the first device that was set up: renaming, reloading, disabling or removing that device stopped polling for **all** devices, while their entities kept showing the last values as if they were current.
+
+Setup: `bash scripts/reset-ha.sh` (option 2), `bash scripts/start-ha.sh` with Mock API and poll interval **30**. Add, in this order: **A** `090005AC99E3`, **B** `090005AC99E4`, **C** `1200099803A1`.
+
+To see which devices are polled:
+
+```bash
+curl -s -X POST localhost:8888/control -d '{"clear_requests": true}' > /dev/null
+sleep 65
+curl -s localhost:8888/requests | python3 -m json.tool | grep -A3 deviceids
+```
+
+1. `python -m pytest tests` → all pass (new: `test_coordinator_lifecycle.py`).
+2. **Rename A** (Settings → Devices & services → Mobile Alerts → A's ⋮ → Rename). → The requests still contain B and C every 30 s, and B's temperature keeps changing.
+3. **Disable B** (⋮ → Disable) → the requests contain only A and C. **Enable B** again → B is back in the requests and shows values.
+4. **Remove A** (⋮ → Delete) → the requests contain only B and C; B and C keep updating.
+5. **Setup error:** `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, then reload C (⋮ → Reload) → C shows **Retrying setup** (before: C looked loaded but had no entities, and never retried). `{"mode": "ok"}` → within about a minute C sets itself up again, without you doing anything.
+6. **Restart with errors:** set `{"mode": "http500"}` again and restart HA (Settings → System → ⋮ top right → Restart Home Assistant). → All Mobile Alerts entries show **Retrying setup**. `{"mode": "ok"}` → they all recover by themselves within a couple of minutes.
+
 ---
 
 ## Test Device IDs (Mock API Only)

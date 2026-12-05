@@ -11,11 +11,15 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .api import MobileAlertsApi
-from .const import SCAN_INTERVAL_MINUTES
+from .const import (
+    SCAN_INTERVAL_MINUTES,
+    SCAN_INTERVAL_OVERRIDE_ENV,
+    scan_interval_seconds,
+)
 
 _LOGGER: Final = logging.getLogger(__name__)
 
-# Time between updating data from Mobile Alerts API
+# Default time between updating data from Mobile Alerts API
 SCAN_INTERVAL = timedelta(minutes=SCAN_INTERVAL_MINUTES)
 
 
@@ -34,11 +38,18 @@ class MobileAlertsCoordinator(DataUpdateCoordinator):
             hass: Home Assistant instance
             api: Mobile Alerts API instance
         """
+        update_interval = timedelta(seconds=scan_interval_seconds())
+        if update_interval != SCAN_INTERVAL:
+            _LOGGER.warning(
+                "Polling every %s seconds because %s is set (testing aid only)",
+                int(update_interval.total_seconds()),
+                SCAN_INTERVAL_OVERRIDE_ENV,
+            )
         super().__init__(
             hass,
             _LOGGER,
             name="MobileAlertsCoordinator",
-            update_interval=SCAN_INTERVAL,
+            update_interval=update_interval,
         )
         self._api = api
         self._is_initial_update = True

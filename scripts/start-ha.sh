@@ -40,6 +40,21 @@ else
     echo ""
 fi
 
+# Optional faster polling for manual tests (testing aid, see
+# "scripts/Manual Testing Scripts.md"). Skipped if already set in the shell.
+if [ -z "$MOBILE_ALERTS_SCAN_INTERVAL_SECONDS" ]; then
+    read -p "Poll interval in seconds (Enter = 600, the production default): " POLL_INTERVAL
+    if [ -n "$POLL_INTERVAL" ]; then
+        export MOBILE_ALERTS_SCAN_INTERVAL_SECONDS="$POLL_INTERVAL"
+    fi
+fi
+if [ -n "$MOBILE_ALERTS_SCAN_INTERVAL_SECONDS" ]; then
+    echo -e "${YELLOW}⚠ Test poll interval: ${MOBILE_ALERTS_SCAN_INTERVAL_SECONDS}s (minimum 20s)${NC}"
+else
+    echo -e "${GREEN}✓ Poll interval: 600s (production default)${NC}"
+fi
+echo ""
+
 # Start Mock API Server if needed
 if [ "$USE_MOCK_API" = true ]; then
     # Check if mock API server is already running

@@ -10,6 +10,22 @@ Usage:
 Environment Variables:
     MOCK_API_PORT: Port to run the server on (default: 8888)
 
+Behaviour:
+    Every poll returns fresh timestamps and slightly changed t1/h values, so a
+    frozen entity is easy to spot in Home Assistant.
+
+Control endpoints (for manual testing, see "scripts/Manual Testing Scripts.md"):
+    GET  /control   Current state (mode, dropped devices, low-battery devices).
+    POST /control   JSON body with one or more of:
+                      {"mode": "ok" | "http500" | "http429" | "success_false" | "timeout"}
+                      {"drop": "<device id>"}         device missing from responses
+                      {"restore": "<device id>"}      undo "drop"
+                      {"low_battery": "<device id>"}  report low battery
+                      {"battery_ok": "<device id>"}   undo "low_battery"
+                      {"clear_requests": true}        empty the request log
+                      {"reset": true}                 back to defaults
+    GET  /requests  The last requests: time, requested device ids, mode.
+
 The server provides several test devices:
 - MA10100: Wireless Thermometer (only t1)
 - MA10200: Wireless Thermo-Hygrometer (t1, h)
@@ -33,7 +49,9 @@ Test Device IDs:
 
 import argparse
 import asyncio
+from collections import deque
 import copy
+from dataclasses import dataclass, field
 import json
 import logging
 import os
@@ -185,12 +203,52 @@ TEST_DEVICES: dict[str, dict[str, Any]] = {
 }
 
 
+MODES = ("ok", "http500", "http429", "success_false", "timeout")
+
+# Values added to t1/h on successive polls, so every poll shows a change.
+DRIFT_STEPS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.4, 0.3, 0.2, 0.1)
+# Only keys that are always real measurements. t2 can be a flag (MA10350
+# water, MA10870 AC power) and must not drift.
+DRIFT_KEYS = ("t1", "h")
+
+# Longer than the integration's 30 s request timeout.
+DEFAULT_TIMEOUT_DELAY = 35.0
+
+REQUEST_LOG_SIZE = 50
+
+
+@dataclass
+class MockState:
+    """Mutable state of the mock server, changed via /control."""
+
+    mode: str = "ok"
+    dropped: set[str] = field(default_factory=set)
+    low_battery: set[str] = field(default_factory=set)
+    poll_count: int = 0
+    requests: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=REQUEST_LOG_SIZE)
+    )
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the state as JSON-serializable dict."""
+        return {
+            "mode": self.mode,
+            "dropped": sorted(self.dropped),
+            "low_battery": sorted(self.low_battery),
+            "poll_count": self.poll_count,
+        }
+
+
 class MockAPIServer:
     """Mock Mobile Alerts API Server."""
 
-    def __init__(self, port: int = 8888):
+    def __init__(
+        self, port: int = 8888, timeout_delay: float = DEFAULT_TIMEOUT_DELAY
+    ):
         """Initialize the mock API server."""
         self.port = port
+        self.timeout_delay = timeout_delay
+        self.state = MockState()
         self.app = web.Application()
         self.runner = None
         self.site = None
@@ -201,34 +259,79 @@ class MockAPIServer:
         self.app.router.add_post("/api/pv1/device/lastmeasurement", self.handle_api)
         self.app.router.add_post("/api/pv1/device/register", self.handle_register)
         self.app.router.add_get("/health", self.handle_health)
+        self.app.router.add_get("/control", self.handle_get_control)
+        self.app.router.add_post("/control", self.handle_post_control)
+        self.app.router.add_get("/requests", self.handle_requests)
+
+    def _device_payload(self, device_id: str, now: int) -> dict[str, Any]:
+        """Build the response entry for one device, like the real API."""
+        # Deep copy so the static test data is never modified
+        device_data = copy.deepcopy(TEST_DEVICES[device_id])
+        low_battery = device_id in self.state.low_battery
+        device_data["id"] = device_id
+        device_data["deviceid"] = device_id
+        device_data["lastseen"] = now
+        device_data["lowbattery"] = low_battery
+
+        measurement = device_data["measurement"]
+        measurement["idx"] = measurement.get("idx", 0) + self.state.poll_count
+        measurement["ts"] = now - 5  # measured shortly before ...
+        measurement["c"] = now  # ... it was received by the server
+        measurement["lb"] = low_battery
+        drift = DRIFT_STEPS[self.state.poll_count % len(DRIFT_STEPS)]
+        for key in DRIFT_KEYS:
+            value = measurement.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                measurement[key] = round(value + drift, 1)
+        return device_data
 
     async def handle_api(self, request: web.Request) -> web.Response:
         """Handle lastmeasurement API calls."""
         try:
             data = await request.json()
-            device_ids = data.get("deviceids", "").split(",")
+            device_ids = [
+                device_id.strip().upper()
+                for device_id in str(data.get("deviceids", "")).split(",")
+                if device_id.strip()
+            ]
+            mode = self.state.mode
+            self.state.requests.append(
+                {
+                    "time": datetime.now(timezone.utc).isoformat(),
+                    "deviceids": device_ids,
+                    "phoneid": data.get("phoneid"),
+                    "mode": mode,
+                }
+            )
+            _LOGGER.info("API: request for %s (mode=%s)", device_ids, mode)
 
+            if mode == "http500":
+                return web.json_response(
+                    {"success": False, "error": "Mock HTTP 500"}, status=500
+                )
+            if mode == "http429":
+                return web.Response(status=429, text="Too Many Requests")
+            if mode == "success_false":
+                return web.json_response(
+                    {
+                        "success": False,
+                        "errorcode": 99,
+                        "errormessage": "Mock error (mode success_false)",
+                    }
+                )
+            if mode == "timeout":
+                await asyncio.sleep(self.timeout_delay)
+
+            self.state.poll_count += 1
+            now = int(datetime.now(timezone.utc).timestamp())
             devices = []
             for device_id in device_ids:
-                device_id = device_id.strip().upper()
-                if device_id in TEST_DEVICES:
-                    # Make a deep copy to avoid modifying the original test data
-                    device_data = copy.deepcopy(TEST_DEVICES[device_id])
-                    device_data["id"] = device_id
-                    device_data["deviceid"] = device_id
-                    # Update timestamp to current time
-                    device_data["measurement"]["ts"] = int(datetime.now(timezone.utc).timestamp())
-                    device_data["measurement"]["c"] = (
-                        int(datetime.now(timezone.utc).timestamp()) + 5
-                    )
-                    devices.append(device_data)
-                    _LOGGER.info(
-                        "API: Returning data for device %s (%s)",
-                        device_id,
-                        device_data.get("name", "Unknown"),
-                    )
-                else:
+                if device_id not in TEST_DEVICES:
                     _LOGGER.warning("API: Device %s not found", device_id)
+                elif device_id in self.state.dropped:
+                    _LOGGER.info("API: Device %s dropped (control)", device_id)
+                else:
+                    devices.append(self._device_payload(device_id, now))
 
             response = {"success": True, "devices": devices}
             _LOGGER.debug("API Response: %s", json.dumps(response, indent=2))
@@ -237,6 +340,56 @@ class MockAPIServer:
         except Exception as err:  # noqa: BLE001 - mock server safety net
             _LOGGER.error("API Error: %s", err)
             return web.json_response({"success": False, "error": str(err)}, status=500)
+
+    async def handle_get_control(self, request: web.Request) -> web.Response:
+        """Return the current control state."""
+        return web.json_response(self.state.as_dict())
+
+    async def handle_post_control(self, request: web.Request) -> web.Response:
+        """Change the mock's behaviour (fault injection for manual tests)."""
+        try:
+            body = await request.json()
+        except json.JSONDecodeError:
+            return web.json_response({"errors": ["body must be JSON"]}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"errors": ["body must be an object"]}, status=400)
+
+        errors: list[str] = []
+        if body.get("reset"):
+            self.state = MockState()
+        if body.get("clear_requests"):
+            self.state.requests.clear()
+        if "mode" in body:
+            if body["mode"] in MODES:
+                self.state.mode = body["mode"]
+            else:
+                errors.append(f"unknown mode {body['mode']!r}, use one of {MODES}")
+        for key, target, add in (
+            ("drop", self.state.dropped, True),
+            ("restore", self.state.dropped, False),
+            ("low_battery", self.state.low_battery, True),
+            ("battery_ok", self.state.low_battery, False),
+        ):
+            if key not in body:
+                continue
+            device_id = str(body[key]).strip().upper()
+            if device_id not in TEST_DEVICES:
+                errors.append(f"{key}: unknown device {device_id!r}")
+            elif add:
+                target.add(device_id)
+            else:
+                target.discard(device_id)
+
+        if errors:
+            return web.json_response(
+                {"errors": errors, **self.state.as_dict()}, status=400
+            )
+        _LOGGER.info("Control: %s", self.state.as_dict())
+        return web.json_response(self.state.as_dict())
+
+    async def handle_requests(self, request: web.Request) -> web.Response:
+        """Return the request log (oldest first)."""
+        return web.json_response({"requests": list(self.state.requests)})
 
     async def handle_register(self, request: web.Request) -> web.Response:
         """Handle device registration."""
@@ -264,6 +417,7 @@ class MockAPIServer:
                 "status": "healthy",
                 "devices": list(TEST_DEVICES.keys()),
                 "device_count": len(TEST_DEVICES),
+                "mode": self.state.mode,
             }
         )
 
@@ -293,6 +447,13 @@ class MockAPIServer:
             "  export MOBILE_ALERTS_API_URL=http://localhost:%d/api/pv1/device/lastmeasurement",
             self.port,
         )
+        _LOGGER.info("")
+        _LOGGER.info("Fault injection, e.g.:")
+        _LOGGER.info(
+            "  curl -X POST localhost:%d/control -d '{\"mode\": \"http500\"}'",
+            self.port,
+        )
+        _LOGGER.info("  curl localhost:%d/requests", self.port)
         _LOGGER.info("=" * 70)
 
     async def stop(self) -> None:

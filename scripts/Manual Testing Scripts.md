@@ -103,6 +103,81 @@ This interactive script will:
 
 After reset, simply run `bash scripts/start-ha.sh` again to start with a clean environment.
 
+## Test controls: fast polling and fault injection
+
+### Fast polling
+
+Normally the integration polls every 10 minutes. For testing, `start-ha.sh` asks for a poll interval; press Enter for the production default or type e.g. `30`. You can also set it beforehand:
+
+```bash
+MOBILE_ALERTS_SCAN_INTERVAL_SECONDS=30 bash scripts/start-ha.sh
+```
+
+The minimum is 20 seconds. When the override is active, the HA log shows a warning `Polling every 30 seconds because MOBILE_ALERTS_SCAN_INTERVAL_SECONDS is set (testing aid only)`. Don't use it with the real API: Mobile Alerts allows at most 3 calls per minute per sensor.
+
+### Changing values
+
+Every poll of the mock API returns fresh timestamps (`ts`, `c`, `lastseen`) and slightly changed `t1` and `h` values. If an entity's value or its "Last Seen" sensor stops changing, polling has stopped. `t2` never changes, because for some models it is a flag (MA10350 water, MA10870 AC power).
+
+### Fault injection (`/control`)
+
+Change how the mock API answers while HA is running:
+
+```bash
+# Every API call fails with HTTP 500 / HTTP 429 (rate limit) / success:false
+curl -X POST localhost:8888/control -d '{"mode": "http500"}'
+curl -X POST localhost:8888/control -d '{"mode": "http429"}'
+curl -X POST localhost:8888/control -d '{"mode": "success_false"}'
+
+# Answer only after 35 s (the integration gives up after 30 s)
+curl -X POST localhost:8888/control -d '{"mode": "timeout"}'
+
+# Back to normal
+curl -X POST localhost:8888/control -d '{"mode": "ok"}'
+
+# One device disappears from the responses / comes back
+curl -X POST localhost:8888/control -d '{"drop": "090005AC99E2"}'
+curl -X POST localhost:8888/control -d '{"restore": "090005AC99E2"}'
+
+# Report low battery for one device / back to OK
+curl -X POST localhost:8888/control -d '{"low_battery": "090005AC99E1"}'
+curl -X POST localhost:8888/control -d '{"battery_ok": "090005AC99E1"}'
+
+# Show the current state / reset everything
+curl localhost:8888/control
+curl -X POST localhost:8888/control -d '{"reset": true}'
+```
+
+Several keys can be combined in one call, e.g. `{"mode": "ok", "restore": "090005AC99E2"}`.
+
+### Request log (`/requests`)
+
+Shows the last 50 API calls with time, requested device IDs and the active mode. Use it to check which devices are polled and how often:
+
+```bash
+curl -s localhost:8888/requests | python3 -m json.tool
+curl -X POST localhost:8888/control -d '{"clear_requests": true}'
+```
+
+---
+
+## Test cards for the refactoring steps
+
+Each step of the current refactoring ends with a test card. Run the automated tests first (VS Code task **Pytest**, or `python -m pytest tests`), then the manual checks.
+
+### Step 1 — Mock API you can steer
+
+1. `bash scripts/reset-ha.sh` (option 2), then `bash scripts/start-ha.sh`: choose **1 (Mock API)** and poll interval **30**.
+2. The HA log (`config/home-assistant.log`) contains the warning `Polling every 30 seconds ...`.
+3. Add the integration with device `090005AC99E3` (MA10230; detected without a model question). Open the device page.
+4. Wait a minute: **Temperature T1**, **Humidity** and **Last Seen** change every 30 s.
+5. `curl -X POST localhost:8888/control -d '{"mode": "http500"}'` → within 30 s all entities of the device become **unavailable**.
+6. `curl -X POST localhost:8888/control -d '{"mode": "ok"}'` → within 30 s they show values again.
+7. `curl -s localhost:8888/requests | python3 -m json.tool` → one entry per poll, each with `"deviceids": ["090005AC99E3"]`, and `"mode": "http500"` for the failed ones.
+8. Restart without the override (`bash scripts/stop-services.sh`, `start-ha.sh`, press Enter at the interval prompt) → the log has **no** polling warning.
+
+---
+
 ## Test Device IDs (Mock API Only)
 
 When using **Mock API** (Option 1), these test devices are available:

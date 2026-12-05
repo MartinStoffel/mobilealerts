@@ -223,14 +223,26 @@ async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
-    """Accept 2.x device entries (version 1) as they are.
+    """Refuse entries of a newer version; accept 2.x device entries as they are.
 
-    They keep working as before, next to the hub. Converting them into
-    subentries of the hub comes with the migration (3.0).
+    2.x device entries (version 1) keep working as before, next to the hub.
+    Converting them into subentries of the hub comes with the migration.
     """
     _LOGGER.debug(
         "Mobile Alerts: async_migrate_entry called, version %s", config_entry.version
     )
+    if config_entry.version > CONFIG_ENTRY_VERSION:
+        # A downgrade. Home Assistant refuses such entries itself only since
+        # 2026.7; older versions ask here, and setting the entry up would
+        # misread it (e.g. as an entry of another integration).
+        _LOGGER.error(
+            "Config entry '%s' has version %s and was made by a newer Mobile "
+            "Alerts; this version reads version %s (see Settings > Repairs)",
+            config_entry.title,
+            config_entry.version,
+            CONFIG_ENTRY_VERSION,
+        )
+        return False
     return True
 
 

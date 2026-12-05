@@ -17,7 +17,12 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.mobile_alerts.const import CONFIG_ENTRY_VERSION, DOMAIN
+from custom_components.mobile_alerts import async_migrate_entry
+from custom_components.mobile_alerts.const import (
+    CONFIG_ENTRY_VERSION,
+    DOMAIN,
+    LEGACY_ENTRY_VERSION,
+)
 from tests.setup_helpers import (
     entity_id_for,
     poll,
@@ -84,7 +89,9 @@ async def test_entry_from_newer_version(hass: HomeAssistant, mock_api, unload_al
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
 
-    assert newer.state is ConfigEntryState.MIGRATION_ERROR  # Home Assistant's doing
+    assert newer.state is ConfigEntryState.MIGRATION_ERROR
+    # Not set up, so not mistaken for an entry of another integration
+    assert _issue(hass, f"{FOREIGN_ISSUE}_{newer.entry_id}") is None
     issue = _issue(hass, NEWER_ISSUE)
     assert issue.translation_key == NEWER_ISSUE
     assert issue.translation_placeholders == {"entries": "Mobile Alerts"}
@@ -94,6 +101,16 @@ async def test_entry_from_newer_version(hass: HomeAssistant, mock_api, unload_al
     await hass.config_entries.async_remove(newer.entry_id)
 
     assert _issue(hass, NEWER_ISSUE) is None
+
+
+async def test_migration_refuses_newer_entries(hass: HomeAssistant):
+    """Home Assistant before 2026.7 leaves refusing newer entries to us."""
+    newer = MockConfigEntry(domain=DOMAIN, version=CONFIG_ENTRY_VERSION + 1)
+    assert await async_migrate_entry(hass, newer) is False
+
+    for version in (LEGACY_ENTRY_VERSION, CONFIG_ENTRY_VERSION):
+        entry = MockConfigEntry(domain=DOMAIN, version=version)
+        assert await async_migrate_entry(hass, entry) is True
 
 
 async def test_no_notices_for_normal_entries(hass: HomeAssistant, mock_api, unload_all):

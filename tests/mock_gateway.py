@@ -8,7 +8,7 @@ themselves.
 
 Usage (for "scripts/Manual Testing Scripts.md"):
     python3 tests/mock_gateway.py [--port 18003] [--host 127.0.0.1]
-                                  [--upload-every 30]
+                                  [--upload-every 30] [--deaf-file PATH]
 
     Then: python3 scripts/discover_gateways.py --target 127.0.0.1 --port 18003
 
@@ -44,6 +44,7 @@ import struct
 import time
 from dataclasses import dataclass, field
 from ipaddress import IPv4Address
+from pathlib import Path
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -224,6 +225,8 @@ class MockGateways(asyncio.DatagramProtocol):
     of requests to ignore at first (lost packets). noise: a datagram sent
     before each answer (something else on the network). boot_message:
     whether a gateway sends its boot-up message to its proxy after a reboot.
+    deaf_file: while this file exists, requests are ignored (the CLI's
+    --deaf-file: a gateway that can't be reached, switched by hand).
     """
 
     gateways: list[FakeGateway] = field(default_factory=list)
@@ -232,6 +235,7 @@ class MockGateways(asyncio.DatagramProtocol):
     lose: int = 0
     noise: bytes = b""
     boot_message: bool = True
+    deaf_file: Path | None = None
     commands: list[tuple[int, str]] = field(default_factory=list)
     uploads: list[tuple[str, str, int, int]] = field(default_factory=list)
     transport: asyncio.DatagramTransport | None = None
@@ -277,6 +281,9 @@ class MockGateways(asyncio.DatagramProtocol):
         _LOGGER.info("Command %d for %s from %s", command, gateway_id, addr)
         if self.lose > 0:
             self.lose -= 1
+            return
+        if self.deaf_file is not None and self.deaf_file.exists():
+            _LOGGER.info("Not answering: %s exists", self.deaf_file)
             return
         if length != len(data):
             return
@@ -376,7 +383,9 @@ async def _upload_forever(mock: MockGateways, every: float) -> None:
             await mock.upload(gateway.gateway_id, block)
 
 
-async def _serve(host: str, port: int, upload_every: float) -> None:
+async def _serve(
+    host: str, port: int, upload_every: float, deaf_file: Path | None = None
+) -> None:
     mock = MockGateways.with_gateways(
         build_config("0A1B2C3D4E01", ip="192.168.1.50"),
         build_config(
@@ -389,6 +398,7 @@ async def _serve(host: str, port: int, upload_every: float) -> None:
             saved=saved_proxy(False, "192.168.1.1", 8080),
         ),
         reboot_seconds=10,
+        deaf_file=deaf_file,
     )
     port = await mock.start(host, port)
     print(f"Mock gateways 0A1B2C3D4E01 and 0A1B2C3D4E02 on {host}:{port} (UDP)")
@@ -410,10 +420,16 @@ def main() -> None:
         default=30.0,
         help="seconds between sensor uploads of gateways whose proxy is on",
     )
+    parser.add_argument(
+        "--deaf-file",
+        type=Path,
+        help="ignore all requests while this file exists (touch it to make the "
+        "gateways unreachable, delete it to make them answer again)",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     try:
-        asyncio.run(_serve(args.host, args.port, args.upload_every))
+        asyncio.run(_serve(args.host, args.port, args.upload_every, args.deaf_file))
     except KeyboardInterrupt:
         pass
 

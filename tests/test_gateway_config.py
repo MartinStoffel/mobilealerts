@@ -302,6 +302,18 @@ async def test_get_config_no_answer(lan: MockGateways) -> None:
         await async_get_config("0A1B2C3D4E09", target=LOCAL, timeout=0.2, **_where(lan))
 
 
+async def test_mock_deaf_while_file_exists(lan: MockGateways, tmp_path: Path) -> None:
+    """The mock's --deaf-file: no answers while the file exists."""
+    lan.deaf_file = tmp_path / "deaf"
+    lan.deaf_file.touch()
+    with pytest.raises(GatewayError):
+        await async_get_config(GW1, target=LOCAL, timeout=0.2, **_where(lan))
+
+    lan.deaf_file.unlink()
+
+    assert (await async_get_config(GW1, target=LOCAL, **_where(lan))).gateway_id == GW1
+
+
 async def test_set_proxy(lan: MockGateways) -> None:
     """Set, reboot, read back: the new proxy, all other settings unchanged."""
     lan.reboot_seconds = 0.15

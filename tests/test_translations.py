@@ -11,7 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from custom_components.mobile_alerts import ISSUE_FOREIGN_ENTRY, ISSUE_NEWER_ENTRIES
+from custom_components.mobile_alerts import (
+    ISSUE_FOREIGN_ENTRY,
+    ISSUE_NEWER_ENTRIES,
+    ISSUE_NOT_RESTORED,
+    ISSUE_PORT_IN_USE,
+)
 from custom_components.mobile_alerts.config_flow import HubOptionsFlow
 
 PACKAGE = Path(__file__).parent.parent / "custom_components" / "mobile_alerts"
@@ -135,6 +140,28 @@ def test_repair_notices(path: Path):
     for key in (ISSUE_FOREIGN_ENTRY, ISSUE_NEWER_ENTRIES):
         assert issues[key]["title"]
         assert issues[key]["description"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        PACKAGE / "strings.json",
+        PACKAGE / "translations" / "en.json",
+        PACKAGE / "translations" / "de.json",
+    ],
+    ids=lambda path: path.name,
+)
+def test_gateway_repair_notices(path: Path):
+    """Gateway notices (3.1), with the placeholders the code fills in."""
+    issues = _load(path)["issues"]
+    placeholders = {
+        ISSUE_NOT_RESTORED: {"gateway", "host", "original", "proxy"},
+        ISSUE_PORT_IN_USE: {"gateway", "port", "error"},
+    }
+    for key, expected in placeholders.items():
+        text = issues[key]["title"] + issues[key]["description"]
+        assert set(re.findall(r"{(\w+)}", text)) == expected, key
+        assert "{gateway}" in issues[key]["title"]
 
 
 GATEWAY_FLOW = (PACKAGE / "gateway_flow.py").read_text(encoding="utf-8")

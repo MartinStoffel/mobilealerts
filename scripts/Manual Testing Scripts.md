@@ -1008,6 +1008,56 @@ Setup:
     3. Send me **capture.jsonl, never the log**. From it I add real packets and the cloud's readings as test data.
 11. **Polling off with your gateway (optional).** Values keep arriving every few minutes. Sensors the gateway doesn't hear go unavailable after 42 minutes (most types).
 
+### Step 15a — A removed gateway gets its setting back, whatever happens (3.1)
+
+New:
+- **The gateway list:** Home Assistant keeps a list of the gateways it pointed at itself (`config/.storage/mobile_alerts.gateways`) until each has its original setting back. It also notes the address each gateway's data last came from. So a gateway is also restored when:
+  - it was deleted while Mobile Alerts was disabled: when Mobile Alerts is enabled again, or deleted;
+  - Home Assistant stopped before the restore was done: at the next start.
+- **The gateway doesn't answer:**
+  - A repair notice appears: *Gateway 80… still sends its data to Home Assistant*.
+  - Its data still goes on to the cloud while Home Assistant runs, but not into the entities. That's also true if forwarding was off: with its original setting the data goes to the cloud anyway.
+  - Home Assistant tries again every 10 minutes, and right away when the gateway's data comes from a new address (DHCP).
+  - Addresses tried: the stored one, then where its data last came from, then a search.
+  - The notice goes away once the gateway has its setting back.
+- **Port taken:** a repair notice *Gateway 80… can't send its data to Home Assistant*. Its data then reaches neither Home Assistant nor the cloud. The notice goes away after a reload with the port free, or when the gateway is deleted.
+- **Adding a gateway again** stops its pending restore.
+
+Setup:
+- Start with `bash scripts/start-ha.sh` → **Mock API**, poll interval 30 s.
+- Run the mock gateways in terminal 2: `python3 tests/mock_gateway.py --host 0.0.0.0 --upload-every 30 --deaf-file /tmp/gw-deaf`. While `/tmp/gw-deaf` exists, the mock gateways ignore all UDP requests, as a gateway that can't be reached would, but keep uploading.
+- The hub needs device `090005AC99E2` and gateway **803D4E01**. Add the gateway as in Step 14a, step 3, if it isn't there.
+- Restart Home Assistant.
+
+1. `python -m pytest tests` → all pass.
+   - New: the section *Restore whatever happens* in `test_gateway_hub.py`.
+   - New: `test_gateway_repair_notices` in `test_translations.py`, and `test_mock_deaf_while_file_exists` (the mock's `--deaf-file`) in `test_gateway_config.py`.
+2. **The list.** Wait for an upload (terminal 2, at most 30 s), then run `python3 -m json.tool config/.storage/mobile_alerts.gateways`. → `0A1B2C3D4E01` with its settings, and `"address"`: the address its data came from.
+3. **The gateway doesn't answer.** Run `touch /tmp/gw-deaf`, then delete gateway 803D4E01 (⋮ → **Delete**).
+   - Within 20 seconds, the log says *Couldn't give gateway 0A1B2C3D4E01 its original proxy setting (off, 192.168.1.1:8080) back: …*.
+   - **Settings → Repairs** shows *Gateway 803D4E01 still sends its data to Home Assistant*.
+   - Terminal 2 keeps showing uploads with `HTTP 200`, and they appear in `curl -s localhost:8888/requests | python3 -m json.tool | grep -A3 gateway_uploads`.
+4. **Tried again.** Run `rm /tmp/gw-deaf`. Within 10 minutes:
+   - The log says *Gateway 0A1B2C3D4E01 has its original proxy setting back (off, 192.168.1.1:8080)* and *… is restored after all*.
+   - The repair notice is gone.
+   - Terminal 2 shows `Command 4` and `Command 5` (set, restart), and no more uploads.
+   - The list from step 2 no longer has the gateway.
+5. **Deleted while disabled.** Add the gateway again. Mobile Alerts → ⋮ → **Disable**. If the gateway is still listed under it, delete it; if Home Assistant doesn't let you, skip this step.
+   - Terminal 2 shows no `Command 4`.
+   - Mobile Alerts → **Enable**. → The log says *has its original proxy setting back*.
+6. **Home Assistant stopped first.** Add the gateway again. Run `touch /tmp/gw-deaf`, delete the gateway, and stop Home Assistant right after the *Couldn't give gateway …* line. Run `rm /tmp/gw-deaf` and start Home Assistant. → Shortly after the start, the log says *has its original proxy setting back*.
+7. **Port taken.** Add the gateway again (port 8099). In terminal 3, run `python3 -m http.server 8099`, then restart Home Assistant.
+   - **Settings → Repairs** shows *Gateway 803D4E01 can't send its data to Home Assistant*, with port 8099 and the error.
+   - Terminal 2 shows its uploads failing.
+   - Stop the server in terminal 3 (Ctrl+C), then Mobile Alerts → ⋮ → **Reload**. → The notice is gone, and the uploads show `HTTP 200` again.
+8. **Added again.** Run `touch /tmp/gw-deaf`, delete the gateway, and wait for the repair notice. Run `rm /tmp/gw-deaf` and add the gateway again right away.
+   - The notice is gone.
+   - After 10 minutes, the gateway still uploads (terminal 2), and there's no `Command 4`.
+
+**With your gateway (optional):**
+
+9. **Not reachable when deleted.** Unplug the gateway's network cable, then delete it in Home Assistant. → The repair notice appears. Plug the cable back in. → Within 10 minutes the notice is gone, and the gateway's web page shows *Use Proxy: No*. Add it again afterwards if you want to keep testing.
+
 ---
 
 ## Environment Variables

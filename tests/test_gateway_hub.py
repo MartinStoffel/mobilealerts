@@ -10,17 +10,29 @@ import logging
 import socket
 import time
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from types import MappingProxyType
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from homeassistant.config_entries import SOURCE_USER, ConfigEntryState, ConfigSubentry
+from homeassistant.config_entries import (
+    SOURCE_USER,
+    ConfigEntryDisabler,
+    ConfigEntryState,
+    ConfigSubentry,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult, FlowResultType, InvalidData
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-from custom_components.mobile_alerts import gateway_flow, gateways
+from custom_components import mobile_alerts
+from custom_components.mobile_alerts import gateway_flow, gateways, restore
 from custom_components.mobile_alerts.api import MobileAlertsApi
-from custom_components.mobile_alerts.const import SUBENTRY_GATEWAY
+from custom_components.mobile_alerts.const import DOMAIN, SUBENTRY_GATEWAY
 from custom_components.mobile_alerts.gateways import (
     FORWARD_URL_ENV,
     GATEWAY_UDP_PORT_ENV,
@@ -28,6 +40,12 @@ from custom_components.mobile_alerts.gateways import (
 )
 from custom_components.mobile_alerts.local import gateway
 from custom_components.mobile_alerts.local.gateway import GatewayConfig, ProxySetting
+from custom_components.mobile_alerts.local.proxy import PROXY_SERVERS
+from custom_components.mobile_alerts.restore import (
+    RETRY_INTERVAL,
+    STORAGE_KEY,
+    STORAGE_VERSION,
+)
 from tests.mock_gateway import (
     MockGateways,
     build_config,
@@ -63,6 +81,8 @@ def fast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gateway_flow, "SET_SECONDS", 3.0)
     monkeypatch.setattr(gateway_flow, "UPLOAD_SECONDS", 1.0)
     monkeypatch.setattr(gateways, "ANSWER_SECONDS", 0.5)
+    # A delayed save waits for the loop's clock, which tests don't move on
+    monkeypatch.setattr(restore, "SAVE_DELAY", 0)
 
 
 def free_port() -> int:
@@ -96,7 +116,7 @@ async def lan(
         ),
     )
     monkeypatch.setattr(
-        gateway_flow, "_async_discovery_targets", AsyncMock(return_value=[LOCAL])
+        gateways, "async_discovery_targets", AsyncMock(return_value=[LOCAL])
     )
     yield mock
     mock.stop()
@@ -453,7 +473,7 @@ async def test_search_finds_nothing(
 ) -> None:
     """Nobody answers the search: the address form, saying so once."""
     monkeypatch.setattr(
-        gateway_flow, "_async_discovery_targets", AsyncMock(return_value=["127.0.0.2"])
+        gateways, "async_discovery_targets", AsyncMock(return_value=["127.0.0.2"])
     )
     entry = await setup_hub(hass)
     result = await start_add_gateway(hass, entry)
@@ -499,35 +519,51 @@ async def test_hub_not_loaded(hass: HomeAssistant, lan: MockGateways) -> None:
 # --- The hub with gateways -------------------------------------------------
 
 
-async def _setup_hub_with_gateway(
-    hass: HomeAssistant, lan: MockGateways, port: int, options=None
-):
-    """A hub stored with a gateway subentry, the gateway pointing at port."""
-    entry = hub_entry((SENSOR, "MA10300"))
-    settings = GatewaySettings(
+def stored_settings(port: int, host: str = LOCAL) -> GatewaySettings:
+    """GW1 as "Add gateway" stores it, pointing at port."""
+    return GatewaySettings(
         gateway_id=GW1,
-        host=LOCAL,
+        host=host,
         server="www.data199.com",
         proxy_host=LOCAL,
         proxy_port=port,
         forward=True,
         original=OFF,
     )
-    entry.add_to_hass(hass)
-    hass.config_entries.async_update_entry(entry, options=options or {})
-    hass.config_entries.async_add_subentry(
-        entry,
-        ConfigSubentry(
-            data=MappingProxyType(settings.as_data()),
-            subentry_type=SUBENTRY_GATEWAY,
-            title="Gateway 803D4E01",
-            unique_id=GW1,
-        ),
+
+
+def _gateway_subentry(settings: GatewaySettings) -> ConfigSubentry:
+    """The subentry "Add gateway" creates for these settings."""
+    return ConfigSubentry(
+        data=MappingProxyType(settings.as_data()),
+        subentry_type=SUBENTRY_GATEWAY,
+        title="Gateway 803D4E01",
+        unique_id=settings.gateway_id,
     )
+
+
+def point_at(lan: MockGateways, port: int) -> None:
+    """GW1 sends its data to Home Assistant on this port."""
     config = lan.gateway(GW1).config
     config[114] = 1
     config[115:180] = LOCAL.encode().ljust(65, b"\0")
     config[180:182] = port.to_bytes(2, "big")
+
+
+async def _setup_hub_with_gateway(
+    hass: HomeAssistant, lan: MockGateways, port: int, options=None, host=LOCAL
+):
+    """A hub stored with a gateway subentry, the gateway pointing at port.
+
+    host: the gateway's address as stored.
+    """
+    entry = hub_entry((SENSOR, "MA10300"))
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, options=options or {})
+    hass.config_entries.async_add_subentry(
+        entry, _gateway_subentry(stored_settings(port, host))
+    )
+    point_at(lan, port)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry
@@ -556,14 +592,53 @@ async def test_hub_takes_gateway_data_at_start(
 async def test_hub_starts_with_port_in_use(
     hass: HomeAssistant, lan: MockGateways, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The port is in use: logged, the hub still reads the cloud."""
+    """The port is in use: a repair notice, the hub still reads the cloud.
+
+    Once the port is free, a reload takes the gateway's data.
+    """
+    with socket.socket() as sock:
+        sock.bind(("0.0.0.0", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        entry = await _setup_hub_with_gateway(hass, lan, port)
+
+        assert entry.state is ConfigEntryState.LOADED
+        assert "Can't take the data of gateway 0A1B2C3D4E01" in caplog.text
+        issue = issue_for(hass, f"proxy_port_in_use_{GW1}")
+        assert issue.translation_key == "proxy_port_in_use"
+        assert issue.severity is ir.IssueSeverity.ERROR
+        assert issue.translation_placeholders["gateway"] == "803D4E01"
+        assert issue.translation_placeholders["port"] == str(port)
+        assert issue.translation_placeholders["error"]
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert issue_for(hass, f"proxy_port_in_use_{GW1}") is None
+    assert await lan.upload(GW1, type09_block(SENSOR, int(time.time()) + 5, 3, 1, 1, 1))
+
+
+async def test_port_notice_goes_with_the_gateway(
+    hass: HomeAssistant, lan: MockGateways
+) -> None:
+    """The port notice goes when the gateway is removed, or the hub unloads."""
     with socket.socket() as sock:
         sock.bind(("0.0.0.0", 0))
         sock.listen()
         entry = await _setup_hub_with_gateway(hass, lan, sock.getsockname()[1])
+        assert issue_for(hass, f"proxy_port_in_use_{GW1}") is not None
+        await hass.config_entries.async_unload(entry.entry_id)
+        assert issue_for(hass, f"proxy_port_in_use_{GW1}") is None
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert issue_for(hass, f"proxy_port_in_use_{GW1}") is not None
 
-    assert entry.state is ConfigEntryState.LOADED
-    assert "Can't take the data of gateway 0A1B2C3D4E01" in caplog.text
+        hass.config_entries.async_remove_subentry(
+            entry, gateway_subentry(entry).subentry_id
+        )
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert issue_for(hass, f"proxy_port_in_use_{GW1}") is None
     assert hass.states.get(entity_id_for(hass, f"{SENSOR}t1")).state != "unavailable"
 
 
@@ -639,12 +714,53 @@ async def test_restore_leaves_changed_setting(
     assert "its setting stays as it is" in caplog.text
 
 
-async def test_restore_fails(
-    hass: HomeAssistant, lan: MockGateways, caplog: pytest.LogCaptureFixture
+# --- Restore whatever happens (Step 15a) -------------------------------------
+
+
+def issue_for(hass: HomeAssistant, issue_id: str) -> ir.IssueEntry | None:
+    return ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+
+
+async def wait_saved(hass: HomeAssistant) -> None:
+    """Let saves of the gateway list happen (no delay in the tests: fast)."""
+    await asyncio.sleep(0)
+    await hass.async_block_till_done()
+
+
+def stored_gateways(hass_storage: dict[str, Any]) -> dict[str, Any]:
+    return hass_storage[STORAGE_KEY]["data"]["gateways"]
+
+
+async def retry(hass: HomeAssistant) -> None:
+    """The time for the next try has come."""
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + RETRY_INTERVAL + timedelta(seconds=1)
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def upload(lan: MockGateways, value: float) -> bool:
+    return await lan.upload(
+        GW1, type09_block(SENSOR, int(time.time()) + 5, 3, value, 19.0, 40)
+    )
+
+
+@pytest.mark.parametrize("forward", [True, False], ids=["forwarded", "not forwarded"])
+async def test_restore_fails_then_works(
+    hass: HomeAssistant,
+    lan: MockGateways,
+    mock_api,
+    caplog: pytest.LogCaptureFixture,
+    forward: bool,
 ) -> None:
-    """The gateway doesn't answer: an error saying where its data goes."""
-    entry = await setup_hub(hass)
-    _, port = await add_gateway(hass, entry)
+    """Not restored: its data goes on to the cloud, a repair notice, tried again.
+
+    Also when its data didn't go on to the cloud before: with its original
+    setting it does.
+    """
+    caplog.set_level(logging.INFO)
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    _, port = await add_gateway(hass, entry, forward=forward)
     lan.lose = 1000
 
     hass.config_entries.async_remove_subentry(
@@ -653,10 +769,430 @@ async def test_restore_fails(
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert (
-        f"Couldn't give gateway {GW1} at {LOCAL} its original proxy setting "
-        f"(off, 192.168.1.1:8080) back" in caplog.text
+        f"Couldn't give gateway {GW1} its original proxy setting "
+        "(off, 192.168.1.1:8080) back: gateway 0A1B2C3D4E01 didn't answer"
+    ) in caplog.text
+    issue = issue_for(hass, f"gateway_not_restored_{GW1}")
+    assert issue.translation_key == "gateway_not_restored"
+    assert issue.translation_placeholders == {
+        "gateway": "803D4E01",
+        "host": LOCAL,
+        "original": "off, 192.168.1.1:8080",
+        "proxy": f"{LOCAL}:{port}",
+    }
+    # Its data goes on to the cloud, confirmed, but not into the hub
+    t1 = entity_id_for(hass, f"{SENSOR}t1")
+    before = hass.states.get(t1).state
+    forwarded = len(mock_api.state.gateway_uploads)
+    commands = len(lan.commands)
+    assert await upload(lan, 1.5)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(mock_api.state.gateway_uploads) == forwarded + 1
+    assert hass.states.get(t1).state == before
+    assert len(lan.commands) == commands  # same address: not tried again now
+    # Tried again only every 10 minutes, logged once
+    caplog.clear()
+    await retry(hass)
+    assert "Couldn't give gateway" not in caplog.text
+    assert gateway_config(lan, GW1).proxy.enabled
+
+    lan.lose = 0
+    await retry(hass)
+
+    assert not gateway_config(lan, GW1).proxy.enabled
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+    assert f"Gateway {GW1} is restored after all" in caplog.text
+    uploads = len(lan.uploads)
+    await upload(lan, 2.5)
+    assert len(lan.uploads) == uploads  # straight to the cloud
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await hass.async_block_till_done()
+    assert not hass.data[DOMAIN][PROXY_SERVERS]  # nothing to pass on any more
+
+
+async def test_removed_while_disabled(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Removed while the hub was disabled: restored when it's enabled again."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    await add_gateway(hass, entry)
+    await hass.config_entries.async_set_disabled_by(
+        entry.entry_id, ConfigEntryDisabler.USER
     )
-    assert f"({LOCAL}:{port})" in caplog.text
+    await hass.async_block_till_done()
+
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert gateway_config(lan, GW1).proxy.enabled  # nothing ran
+
+    await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert not gateway_config(lan, GW1).proxy.enabled
+
+
+async def test_disabled_hub_deleted(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Removed while disabled, then the hub deleted: restored then."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    await add_gateway(hass, entry)
+    await hass.config_entries.async_set_disabled_by(
+        entry.entry_id, ConfigEntryDisabler.USER
+    )
+    await hass.async_block_till_done()
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert not gateway_config(lan, GW1).proxy.enabled
+
+
+async def test_restore_at_start(
+    hass: HomeAssistant,
+    lan: MockGateways,
+    mock_api,
+    hass_storage: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the list, in no hub (e.g. Home Assistant stopped first): restored.
+
+    At the address its uploads came from, as listed.
+    """
+    monkeypatch.setattr(
+        gateways, "async_discovery_targets", AsyncMock(return_value=["127.0.0.4"])
+    )
+    port = free_port()
+    point_at(lan, port)
+    settings = stored_settings(port, "127.0.0.3")
+    hass_storage[STORAGE_KEY] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": STORAGE_KEY,
+        "data": {
+            "gateways": {
+                GW1: {"settings": settings.as_data(), "address": LOCAL},
+                "0A1B2C3D4E09": {"settings": {"gateway_id": "x"}},  # unreadable
+            }
+        },
+    }
+
+    await setup_hub(hass, (SENSOR, "MA10300"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await wait_saved(hass)
+
+    assert not gateway_config(lan, GW1).proxy.enabled
+    assert stored_gateways(hass_storage) == {}
+
+
+async def test_gateway_listed_with_upload_address(
+    hass: HomeAssistant,
+    lan: MockGateways,
+    hass_storage: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its address changed (DHCP): restored where its uploads come from."""
+    monkeypatch.setattr(
+        gateways, "async_discovery_targets", AsyncMock(return_value=["127.0.0.4"])
+    )
+    port = free_port()
+    entry = await _setup_hub_with_gateway(hass, lan, port, host="127.0.0.3")
+    await wait_saved(hass)
+    assert stored_gateways(hass_storage) == {
+        GW1: {"settings": stored_settings(port, "127.0.0.3").as_data(), "address": None}
+    }
+    assert await upload(lan, 1.5)
+    await wait_saved(hass)
+    assert stored_gateways(hass_storage) == {
+        GW1: {
+            "settings": stored_settings(port, "127.0.0.3").as_data(),
+            "address": LOCAL,
+        }
+    }
+
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert not gateway_config(lan, GW1).proxy.enabled
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+
+
+async def test_moved_gateway_tried_at_once(
+    hass: HomeAssistant, lan: MockGateways, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not found; then an upload from a new address: tried there at once."""
+    monkeypatch.setattr(
+        gateways, "async_discovery_targets", AsyncMock(return_value=["127.0.0.4"])
+    )
+    entry = await _setup_hub_with_gateway(hass, lan, free_port(), host="127.0.0.3")
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is not None
+
+    assert await upload(lan, 1.5)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert not gateway_config(lan, GW1).proxy.enabled
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+
+
+async def test_restore_searches(hass: HomeAssistant, lan: MockGateways) -> None:
+    """Not at its address, no upload: found by a search."""
+    entry = await _setup_hub_with_gateway(hass, lan, free_port(), host="127.0.0.3")
+
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert not gateway_config(lan, GW1).proxy.enabled
+
+
+async def test_added_again_not_restored(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Not restored yet, then added again: no notice, not restored later."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    await add_gateway(hass, entry)
+    lan.lose = 1000
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is not None
+    lan.lose = 0
+
+    result, port = await add_gateway(hass, entry)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    assert GatewaySettings.from_data(gateway_subentry(entry).data).original == OFF
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+    await retry(hass)
+    assert gateway_config(lan, GW1).proxy == ProxySetting(True, LOCAL, port)
+    assert await upload(lan, 3.5)
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id_for(hass, f"{SENSOR}t1")).state == "3.5"
+    # Removed again: restored from its new port
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert gateway_config(lan, GW1).proxy == OFF
+
+
+async def test_dialog_takes_over_pending_restore(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Adding it again fails: the dialog has put its setting back, no notice."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    await add_gateway(hass, entry)
+    lan.lose = 1000
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    lan.lose = 0
+    lan.boot_message = False
+
+    result, _ = await add_gateway(hass, entry)
+
+    assert result["errors"] == {"base": "no_upload"}
+    assert gateway_config(lan, GW1).proxy == OFF
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+
+
+async def test_restore_without_hub(
+    hass: HomeAssistant, lan: MockGateways, hass_storage: dict[str, Any]
+) -> None:
+    """Mobile Alerts set up without a hub (e.g. YAML only): restored, too."""
+    port = free_port()
+    point_at(lan, port)
+    hass_storage[STORAGE_KEY] = {
+        "version": STORAGE_VERSION,
+        "minor_version": 1,
+        "key": STORAGE_KEY,
+        "data": {
+            "gateways": {
+                GW1: {"settings": stored_settings(port).as_data(), "address": None}
+            }
+        },
+    }
+
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert gateway_config(lan, GW1).proxy == OFF
+
+
+async def test_delete_hub_restore_fails(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """The hub deleted, its gateway not reached: forwarded, tried again."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    await add_gateway(hass, entry)
+    lan.lose = 1000
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is not None
+    assert await upload(lan, 1.5)  # forwarded and confirmed, without a hub
+    lan.lose = 0
+    await retry(hass)
+    assert not gateway_config(lan, GW1).proxy.enabled
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+
+
+async def test_added_back_without_dialog(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Not restored yet, then its subentry is back without the dialog.
+
+    No notice, not restored later, and its uploads are no longer passed on
+    at the old port.
+    """
+    old_port = free_port()
+    entry = await _setup_hub_with_gateway(hass, lan, old_port)
+    lan.lose = 1000
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is not None
+
+    new_port = free_port()
+    hass.config_entries.async_add_subentry(
+        entry, _gateway_subentry(stored_settings(new_port))
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await hass.async_block_till_done()
+    assert set(hass.data[DOMAIN][PROXY_SERVERS]) == {new_port}
+    lan.lose = 0
+    await retry(hass)
+    assert gateway_config(lan, GW1).proxy == ProxySetting(True, LOCAL, old_port)
+
+
+async def test_added_back_while_trying(
+    hass: HomeAssistant, lan: MockGateways, hass_storage: dict[str, Any]
+) -> None:
+    """Added back while a try waits for the gateway's answer: it stops."""
+    port = free_port()
+    entry = await _setup_hub_with_gateway(hass, lan, port)
+    lan.lose = 1000
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await asyncio.sleep(0.2)  # the try waits for an answer (fast: 0.5 s)
+
+    hass.config_entries.async_add_subentry(
+        entry, _gateway_subentry(stored_settings(port))
+    )
+    await hass.async_block_till_done()
+    lan.lose = 0  # the try would get its answer now
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await wait_saved(hass)
+
+    assert gateway_config(lan, GW1).proxy == ProxySetting(True, LOCAL, port)
+    assert GW1 in stored_gateways(hass_storage)
+
+
+async def test_restored_once(hass: HomeAssistant, lan: MockGateways) -> None:
+    """Asked twice while it's pending: no second try, one route."""
+    restorer = await restore.async_get_restorer(hass)
+    settings = stored_settings(free_port())
+    lan.lose = 1000
+    await restorer.async_restore(settings)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    commands = len(lan.commands)
+
+    await restorer.async_restore(settings)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert len(lan.commands) == commands
+
+
+async def test_notice_names_upload_address(
+    hass: HomeAssistant, lan: MockGateways, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not found: the notice names the address its uploads came from."""
+    monkeypatch.setattr(
+        gateways, "async_discovery_targets", AsyncMock(return_value=["127.0.0.4"])
+    )
+    entry = await _setup_hub_with_gateway(hass, lan, free_port(), host="127.0.0.3")
+    assert await upload(lan, 1.5)
+    lan.lose = 1000
+
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    issue = issue_for(hass, f"gateway_not_restored_{GW1}")
+    assert issue.translation_placeholders["host"] == LOCAL
+
+
+async def test_unlisted_gateway_restored_with_hub(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """The hub deleted without having been loaded since the list exists.
+
+    Its gateways aren't listed (e.g. added before 3.1's list): restored all
+    the same.
+    """
+    port = free_port()
+    entry = hub_entry((SENSOR, "MA10300"))
+    entry.add_to_hass(hass)
+    hass.config_entries.async_add_subentry(
+        entry, _gateway_subentry(stored_settings(port))
+    )
+    point_at(lan, port)
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert gateway_config(lan, GW1).proxy == OFF
+
+
+async def test_no_port_notice_after_removal(
+    hass: HomeAssistant, lan: MockGateways, mock_api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The port turns out to be taken after the gateway was removed: no notice."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    release = asyncio.Event()
+
+    async def port_taken(*args: Any, **kwargs: Any) -> None:
+        await release.wait()
+        raise OSError("in use")
+
+    monkeypatch.setattr(mobile_alerts, "async_start_gateway", port_taken)
+    hass.config_entries.async_add_subentry(
+        entry, _gateway_subentry(stored_settings(free_port()))
+    )
+    for _ in range(5):
+        await asyncio.sleep(0)  # the hub is starting the gateway
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    release.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert issue_for(hass, f"proxy_port_in_use_{GW1}") is None
 
 
 # --- Poll the cloud (hub option) ---------------------------------------------

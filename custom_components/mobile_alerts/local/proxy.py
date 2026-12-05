@@ -105,12 +105,14 @@ class GatewayRoute:
     upstream_proxy: the gateway's original HTTP proxy ("http://host:port"),
     used for forwarding.
     on_upload: gets the code (CODE_BOOT, CODE_SENSORS, ...) and the body.
+    on_contact: gets the address each upload came from.
     """
 
     gateway_id: str
     forward_url: str | None
     upstream_proxy: str | None
     on_upload: Callable[[str, bytes], None]
+    on_contact: Callable[[str], None] | None = None
 
 
 class ProxyServer:
@@ -244,6 +246,8 @@ class ProxyServer:
             len(body),
         )
         try:
+            if route.on_contact is not None and request.remote:
+                route.on_contact(request.remote)
             route.on_upload(code, body)
         except Exception:
             # The data still goes on to the cloud

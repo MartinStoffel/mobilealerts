@@ -3,7 +3,6 @@
 import asyncio
 import dataclasses
 import logging
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -34,7 +33,7 @@ from .coordinator import (
     async_take_pending_readings,
 )
 from .entries import device_subentries, gateway_subentries, is_hub
-from .gateways import GatewaySettings, async_restore_gateway, async_start_gateway
+from .gateways import GatewaySettings, async_start_gateway
 from .migration import (
     ISSUE_FOREIGN_ENTRY,
     ISSUE_MIGRATION_FAILED,
@@ -44,6 +43,7 @@ from .migration import (
     is_foreign_entry,
 )
 from .models import DeviceConfig
+from .restore import ISSUE_NOT_RESTORED, async_get_restorer
 from .sensor import entity_unique_ids
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,9 +56,17 @@ DUMP_RAW_RESPONSE_SCHEMA = vol.Schema({})
 # old (rate limit: 3 requests per sensor and minute)
 DUMP_MIN_REQUEST_INTERVAL = timedelta(seconds=20)
 
-# Repair issues (texts: "issues" in strings.json); more in migration.py
+# Repair issues (texts: "issues" in strings.json); more in migration.py and
+# restore.py
 ISSUE_NEWER_ENTRIES = "newer_config_entries"
-__all__ = ["ISSUE_FOREIGN_ENTRY", "ISSUE_MIGRATION_FAILED", "ISSUE_NEWER_ENTRIES"]
+ISSUE_PORT_IN_USE = "proxy_port_in_use"  # one per gateway
+__all__ = [
+    "ISSUE_FOREIGN_ENTRY",
+    "ISSUE_MIGRATION_FAILED",
+    "ISSUE_NEWER_ENTRIES",
+    "ISSUE_NOT_RESTORED",
+    "ISSUE_PORT_IN_USE",
+]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -72,6 +80,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     # 2.x device entries become devices of the hub before anything loads
     await async_migrate_device_entries(hass)
     adopt_orphans(hass)
+    # Gateways removed while the hub wasn't loaded, or not restored before
+    # Home Assistant stopped
+    restorer = await async_get_restorer(hass)
+    await restorer.async_restore_removed(_all_gateway_ids(hass))
 
     # Store YAML config if present
     if DOMAIN in config:
@@ -124,8 +136,13 @@ async def _async_setup_hub(hass: HomeAssistant, entry: MobileAlertsConfigEntry) 
         await coordinator.async_config_entry_first_refresh()
     runtime = RuntimeData(coordinator=coordinator, devices=devices)
     entry.runtime_data = runtime
-    entry.async_on_unload(lambda: _stop_gateways(runtime))
+    entry.async_on_unload(lambda: _stop_gateways(hass, runtime))
     runtime.gateways = gateways
+    restorer = await async_get_restorer(hass)
+    for settings in gateways.values():
+        restorer.async_track(settings)
+    # Removed while the hub wasn't loaded
+    await restorer.async_restore_removed(_all_gateway_ids(hass))
     for subentry_id, settings in runtime.gateways.items():
         await _async_start_gateway(hass, runtime, subentry_id, settings)
     await _async_apply_polling(entry, runtime)
@@ -164,6 +181,17 @@ def _configured_gateways(entry: ConfigEntry) -> dict[str, GatewaySettings]:
     }
 
 
+@callback
+def _all_gateway_ids(hass: HomeAssistant) -> set[str]:
+    """The gateways of all hubs, loaded or not."""
+    return {
+        settings.gateway_id
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if is_hub(entry)
+        for settings in _configured_gateways(entry).values()
+    }
+
+
 async def _async_start_gateway(
     hass: HomeAssistant,
     runtime: RuntimeData,
@@ -171,19 +199,44 @@ async def _async_start_gateway(
     settings: GatewaySettings,
 ) -> None:
     """Take a gateway's uploads; cloud polling goes on if that fails."""
+    restorer = await async_get_restorer(hass)
     try:
         stop = await async_start_gateway(
-            hass, settings, runtime.coordinator.add_gateway_readings
+            hass,
+            settings,
+            runtime.coordinator.add_gateway_readings,
+            on_contact=lambda address: restorer.async_seen(
+                settings.gateway_id, address
+            ),
         )
     except OSError as err:
+        if runtime.gateways.get(subentry_id) != settings:
+            return  # removed, changed or unloaded meanwhile: no notice
         _LOGGER.error(
-            "Can't take the data of gateway %s: port %d can't be used (%s). "
-            "Its sensors are still read from the cloud",
+            "Can't take the data of gateway %s: port %d can't be used (%s). Its "
+            "data reaches neither Home Assistant nor the cloud until the port is "
+            "free and Mobile Alerts is reloaded (see Settings > Repairs)",
             settings.gateway_id,
             settings.proxy_port,
             err,
         )
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            f"{ISSUE_PORT_IN_USE}_{settings.gateway_id}",
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_PORT_IN_USE,
+            translation_placeholders={
+                "gateway": settings.serial,
+                "port": str(settings.proxy_port),
+                "error": str(err),
+            },
+            learn_more_url=f"{MANUAL_URL}#repair-notices",
+        )
         return
+    # A port notice of this gateway is gone: removed with the gateway's last
+    # stop (unload, change, removal)
     if runtime.gateways.get(subentry_id) != settings:
         stop()  # removed, changed or unloaded meanwhile
         return
@@ -191,8 +244,12 @@ async def _async_start_gateway(
 
 
 @callback
-def _stop_gateways(runtime: RuntimeData) -> None:
+def _stop_gateways(hass: HomeAssistant, runtime: RuntimeData) -> None:
     """Stop taking the gateways' uploads (the hub unloads)."""
+    for settings in runtime.gateways.values():
+        ir.async_delete_issue(
+            hass, DOMAIN, f"{ISSUE_PORT_IN_USE}_{settings.gateway_id}"
+        )
     runtime.gateways = {}
     for stop in runtime.gateway_stops.values():
         stop()
@@ -204,30 +261,32 @@ async def _async_gateways_changed(
 ) -> None:
     """Start and stop gateways added to or removed from the hub, no reload.
 
-    A removed gateway gets its original proxy setting back; its uploads are
-    taken (and forwarded) until then.
+    A removed gateway gets its original proxy setting back (restore.py); its
+    uploads are forwarded until then.
     """
     before = runtime.gateways
     after = _configured_gateways(entry)
     if after == before:
         return
     runtime.gateways = after
+    restorer = await async_get_restorer(hass)
     for subentry_id, settings in before.items():
         if after.get(subentry_id) == settings:
             continue
         stop = runtime.gateway_stops.pop(subentry_id, None)
-        if subentry_id in after:
-            if stop is not None:
-                stop()
-            continue
-        _LOGGER.debug("Gateway %s removed from the hub", settings.gateway_id)
-        hass.async_create_background_task(
-            _async_restore_then_stop(hass, settings, stop),
-            f"Restore Mobile Alerts gateway {settings.gateway_id}",
+        ir.async_delete_issue(
+            hass, DOMAIN, f"{ISSUE_PORT_IN_USE}_{settings.gateway_id}"
         )
+        if subentry_id not in after:
+            _LOGGER.debug("Gateway %s removed from the hub", settings.gateway_id)
+            # Its uploads are forwarded from now on, without a gap
+            await restorer.async_restore(settings)
+        if stop is not None:
+            stop()
     for subentry_id, settings in after.items():
         if before.get(subentry_id) != settings:
             _LOGGER.debug("Gateway %s added to the hub", settings.gateway_id)
+            restorer.async_track(settings)
             await _async_start_gateway(hass, runtime, subentry_id, settings)
 
 
@@ -258,18 +317,6 @@ async def _async_apply_polling(
     await runtime.coordinator.async_set_polling(polling)
 
 
-async def _async_restore_then_stop(
-    hass: HomeAssistant,
-    settings: GatewaySettings,
-    stop: Callable[[], None] | None,
-) -> None:
-    try:
-        await async_restore_gateway(hass, settings)
-    finally:
-        if stop is not None:
-            stop()
-
-
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     _LOGGER.debug("Mobile Alerts: async_unload_entry called for %s", entry.entry_id)
@@ -278,13 +325,19 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Give the hub's gateways their original setting back; remove repairs."""
+    """Give the hub's gateways their original setting back; remove repairs.
+
+    Also gateways removed from it while it was disabled. Home Assistant has
+    taken the entry off its list already.
+    """
     if is_hub(entry):
+        restorer = await async_get_restorer(hass)
         for settings in _configured_gateways(entry).values():
-            hass.async_create_background_task(
-                async_restore_gateway(hass, settings),
-                f"Restore Mobile Alerts gateway {settings.gateway_id}",
+            ir.async_delete_issue(
+                hass, DOMAIN, f"{ISSUE_PORT_IN_USE}_{settings.gateway_id}"
             )
+            await restorer.async_restore(settings)
+        await restorer.async_restore_removed(_all_gateway_ids(hass))
     for issue in (ISSUE_FOREIGN_ENTRY, ISSUE_MIGRATION_FAILED):
         ir.async_delete_issue(hass, DOMAIN, f"{issue}_{entry.entry_id}")
     if entry.version > CONFIG_ENTRY_VERSION:

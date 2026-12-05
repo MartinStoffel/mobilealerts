@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from ipaddress import IPv4Address, ip_interface
 from typing import Any, Final
 
 import voluptuous as vol
@@ -31,7 +30,6 @@ from homeassistant.config_entries import (
     ConfigSubentryFlow,
     SubentryFlowResult,
 )
-from homeassistant.core import HomeAssistant
 from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
@@ -55,7 +53,6 @@ from .gateways import (
     gateway_udp_port,
 )
 from .local.gateway import (
-    BROADCAST,
     UNCHANGED,
     GatewayConfig,
     GatewayError,
@@ -64,6 +61,7 @@ from .local.gateway import (
     async_set_proxy,
 )
 from .local.proxy import async_get_proxy_server
+from .restore import async_get_restorer
 
 _LOGGER: Final = logging.getLogger(__name__)
 
@@ -87,24 +85,6 @@ def _gateway_title(config: GatewayConfig) -> str:
     if config.name and config.name != DEFAULT_GATEWAY_NAME:
         return f"{config.name} ({config.serial})"
     return f"Gateway {config.serial}"
-
-
-async def _async_discovery_targets(hass: HomeAssistant) -> list[str]:
-    """Where to send the search: every enabled adapter's broadcast address.
-
-    Also when Home Assistant uses only its default adapter: then its network
-    helper offers only 255.255.255.255, which some gateways don't answer.
-    """
-    targets = {IPv4Address(BROADCAST)}
-    for adapter in await network.async_get_adapters(hass):
-        if not adapter["enabled"]:
-            continue
-        for ip_info in adapter["ipv4"]:
-            interface = ip_interface(
-                f"{ip_info['address']}/{ip_info['network_prefix']}"
-            )
-            targets.add(interface.network.broadcast_address)
-    return sorted(str(target) for target in targets)
 
 
 def _valid_proxy_host(host: str) -> bool:
@@ -151,7 +131,7 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
             return await self._async_use(self._found[user_input[CONF_GATEWAY]])
         try:
             found = await async_discover(
-                targets=await _async_discovery_targets(self.hass),
+                targets=await gateways.async_discovery_targets(self.hass),
                 port=gateway_udp_port(),
                 timeout=DISCOVERY_SECONDS,
             )
@@ -351,6 +331,8 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
             _LOGGER.warning("Port %d can't be used: %s", settings.proxy_port, err)
             self._error = "port_in_use"
             return
+        # Removed before and not restored yet: that mustn't undo this
+        (await async_get_restorer(self.hass)).async_cancel(settings.gateway_id)
         uploaded = asyncio.Event()
         stop = server.async_add_gateway(
             gateway_route(

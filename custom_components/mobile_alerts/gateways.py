@@ -3,22 +3,27 @@
 A gateway subentry stores what "Add gateway" set up (GatewaySettings). While
 the hub is loaded, the gateway's uploads reach the hub through the proxy
 server (local/proxy.py); removing the gateway gives it back its original
-proxy setting.
+proxy setting (restore.py does that, also after a failure).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from ipaddress import IPv4Address, ip_interface
 from typing import Any, Final
 
+from homeassistant.components import network
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 
 from .local.decoder import decode_upload
 from .local.gateway import (
+    BROADCAST,
     PORT,
+    GatewayConfig,
     GatewayError,
     ProxySetting,
     async_get_config,
@@ -108,6 +113,11 @@ class GatewaySettings:
         }
 
     @property
+    def serial(self) -> str:
+        """The serial number the gateway shows: 80 + the ID's last 6 digits."""
+        return "80" + self.gateway_id[6:]
+
+    @property
     def proxy(self) -> ProxySetting:
         """The gateway's proxy setting while it sends to Home Assistant."""
         return ProxySetting(enabled=True, host=self.proxy_host, port=self.proxy_port)
@@ -127,15 +137,35 @@ class GatewaySettings:
         return f"http://{self.original.host}:{self.original.port}"
 
 
+async def async_discovery_targets(hass: HomeAssistant) -> list[str]:
+    """Where to send a search: every enabled adapter's broadcast address.
+
+    Also when Home Assistant uses only its default adapter: then its network
+    helper offers only 255.255.255.255, which some gateways don't answer.
+    """
+    targets = {IPv4Address(BROADCAST)}
+    for adapter in await network.async_get_adapters(hass):
+        if not adapter["enabled"]:
+            continue
+        for ip_info in adapter["ipv4"]:
+            interface = ip_interface(
+                f"{ip_info['address']}/{ip_info['network_prefix']}"
+            )
+            targets.add(interface.network.broadcast_address)
+    return sorted(str(target) for target in targets)
+
+
 def gateway_route(
     settings: GatewaySettings,
     on_readings: Callable[[list[Reading]], None],
     on_upload: Callable[[str], None] | None = None,
+    on_contact: Callable[[str], None] | None = None,
 ) -> GatewayRoute:
     """What the proxy does with this gateway's uploads.
 
     on_readings gets the decoded sensor messages (types without a known
-    layout left out); on_upload is told about every upload (its code).
+    layout left out); on_upload is told about every upload (its code);
+    on_contact gets the address each upload came from.
     """
 
     def handle(code: str, body: bytes) -> None:
@@ -157,6 +187,24 @@ def gateway_route(
         forward_url=settings.forward_url,
         upstream_proxy=settings.upstream_proxy,
         on_upload=handle,
+        on_contact=on_contact,
+    )
+
+
+def forwarding_route(
+    settings: GatewaySettings, on_contact: Callable[[str], None] | None = None
+) -> GatewayRoute:
+    """Uploads only passed on to the data server, also if forwarding was off.
+
+    For a removed gateway until it has its original setting back: with that
+    setting its data goes to the cloud, too.
+    """
+    return GatewayRoute(
+        gateway_id=settings.gateway_id,
+        forward_url=dataclasses.replace(settings, forward=True).forward_url,
+        upstream_proxy=settings.upstream_proxy,
+        on_upload=lambda code, body: None,
+        on_contact=on_contact,
     )
 
 
@@ -164,6 +212,7 @@ async def async_start_gateway(
     hass: HomeAssistant,
     settings: GatewaySettings,
     on_readings: Callable[[list[Reading]], None],
+    on_contact: Callable[[str], None] | None = None,
 ) -> CALLBACK_TYPE:
     """Take this gateway's uploads; returns the function to stop that.
 
@@ -179,50 +228,74 @@ async def async_start_gateway(
             settings.forward_url,
             FORWARD_URL_ENV,
         )
-    return server.async_add_gateway(gateway_route(settings, on_readings))
+    return server.async_add_gateway(
+        gateway_route(settings, on_readings, on_contact=on_contact)
+    )
 
 
-async def async_restore_gateway(hass: HomeAssistant, settings: GatewaySettings) -> bool:
-    """Give a removed gateway its original proxy setting back.
+async def async_find_gateway(
+    hass: HomeAssistant, gateway_id: str, addresses: Iterable[str]
+) -> GatewayConfig:
+    """The gateway's settings: asked at each address in turn, then by a search.
 
-    Only if it still uses Home Assistant: a setting changed meanwhile (e.g.
-    in the app) stays. The copy kept in the gateway is cleared.
+    Raises:
+        GatewayError: no answer
     """
     port = gateway_udp_port()
+    for address in dict.fromkeys(addresses):
+        try:
+            return await async_get_config(
+                gateway_id, target=address, port=port, timeout=ANSWER_SECONDS
+            )
+        except (GatewayError, OSError) as err:
+            _LOGGER.debug("Gateway %s at %s: %s", gateway_id, address, err)
     try:
-        config = await async_get_config(
-            settings.gateway_id,
-            target=settings.host,
+        return await async_get_config(
+            gateway_id,
+            targets=await async_discovery_targets(hass),
             port=port,
             timeout=ANSWER_SECONDS,
         )
-        if config.proxy != settings.proxy:
-            _LOGGER.info(
-                "Gateway %s no longer sends its data to Home Assistant (proxy %s); "
-                "its setting stays as it is",
-                settings.gateway_id,
-                config.proxy,
-            )
-            return True
-        await async_set_proxy(
-            config, settings.original, target=settings.host, port=port, saved=None
-        )
-    except (GatewayError, OSError) as err:
-        _LOGGER.error(
-            "Couldn't give gateway %s at %s its original proxy setting (%s) back: "
-            "%s. It still sends its data to Home Assistant (%s:%d); while Home "
-            "Assistant doesn't take it, the data doesn't reach the cloud either",
+    except OSError as err:
+        raise GatewayError(f"gateway {gateway_id} not found: {err}") from err
+
+
+async def async_restore_gateway(
+    hass: HomeAssistant, settings: GatewaySettings, addresses: Iterable[str] = ()
+) -> None:
+    """Give a removed gateway its original proxy setting back.
+
+    It's asked at its stored address, then at addresses (where its uploads
+    came from: DHCP may have given it another one), then by a search. Only
+    if it still uses Home Assistant: a setting changed meanwhile stays. The
+    copy kept in the gateway is cleared.
+
+    Raises:
+        GatewayError: the gateway didn't answer, or didn't take the setting
+    """
+    config = await async_find_gateway(
+        hass, settings.gateway_id, [settings.host, *addresses]
+    )
+    if config.proxy != settings.proxy:
+        _LOGGER.info(
+            "Gateway %s no longer sends its data to Home Assistant (proxy %s); "
+            "its setting stays as it is",
             settings.gateway_id,
-            settings.host,
-            settings.original,
-            err,
-            settings.proxy_host,
-            settings.proxy_port,
+            config.proxy,
         )
-        return False
+        return
+    try:
+        await async_set_proxy(
+            config,
+            settings.original,
+            target=config.address,
+            port=gateway_udp_port(),
+            saved=None,
+        )
+    except (OSError, ValueError) as err:
+        raise GatewayError(f"gateway {settings.gateway_id}: {err}") from err
     _LOGGER.info(
         "Gateway %s has its original proxy setting back (%s)",
         settings.gateway_id,
         settings.original,
     )
-    return True

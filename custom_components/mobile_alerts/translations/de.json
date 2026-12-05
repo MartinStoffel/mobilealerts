@@ -343,6 +343,14 @@
     "migration_failed": {
       "title": "Mobile Alerts konnte ein Gerät nicht umwandeln",
       "description": "Mobile Alerts 3.0 führt alle Geräte in einem Eintrag, **Mobile Alerts**. Das Umwandeln des Geräteeintrags **{title}** ist fehlgeschlagen: {error}\n\nDer Eintrag bleibt, wie er war, und sein Gerät ist nicht verfügbar, bis das Umwandeln gelingt. Home Assistant versucht es bei jedem Start erneut. Erscheint dieser Hinweis nach einem Neustart wieder, öffnen Sie bitte ein Issue auf GitHub und fügen Sie die Mobile-Alerts-Zeilen des Protokolls hinzu.\n\nLöschen Sie den Eintrag nicht: Damit würden auch die Einstellungen seines Geräts und seiner Entitäten gelöscht."
+    },
+    "proxy_port_in_use": {
+      "title": "Gateway {gateway} kann seine Daten nicht an Home Assistant senden",
+      "description": "Gateway {gateway} sendet seine Daten an den Port {port} von Home Assistant, aber Home Assistant kann diesen Port nicht verwenden: {error}. Wahrscheinlich verwendet ihn ein anderes Programm. Bis das behoben ist, erreichen die Daten des Gateways weder Home Assistant noch die Mobile-Alerts-Cloud.\n\nBeenden Sie entweder das andere Programm und laden Sie Mobile Alerts neu (**Einstellungen → Geräte & Dienste → Mobile Alerts**, ⋮ → **Neu laden**), oder löschen Sie das Gateway und fügen Sie es mit einem anderen Port wieder hinzu."
+    },
+    "gateway_not_restored": {
+      "title": "Gateway {gateway} sendet seine Daten weiter an Home Assistant",
+      "description": "Home Assistant konnte dem Gateway {gateway} seine ursprüngliche Proxy-Einstellung ({original}) nicht zurückgeben: Das Gateway hat nicht geantwortet. Bis dahin leitet Home Assistant seine Daten an die Mobile-Alerts-Cloud weiter, aber nur, solange Home Assistant läuft.\n\nHome Assistant versucht es alle 10 Minuten erneut, und sofort, wenn das Gateway Daten von einer neuen Adresse sendet. Prüfen Sie, ob das Gateway Strom hat und verbunden ist und ob Home Assistant es unter {host} über UDP-Port 8003 erreicht. Die Webseite des Gateways, http://{host}, zeigt seine aktuelle Einstellung: Solange dort **Use Proxy: Yes** mit {proxy} steht, verwendet das Gateway noch Home Assistant.\n\nDieser Hinweis verschwindet, sobald das Gateway seine Einstellung zurückhat."
     }
   }
 }

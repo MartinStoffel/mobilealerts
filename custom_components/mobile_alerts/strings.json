@@ -345,6 +345,14 @@
     "migration_failed": {
       "title": "Mobile Alerts couldn't convert a device",
       "description": "Mobile Alerts 3.0 keeps all devices in one entry, **Mobile Alerts**. Converting the device entry **{title}** failed: {error}\n\nThe entry stays as it was, and its device is unavailable until the conversion works. Home Assistant tries again at every start. If this notice comes back after a restart, please open an issue on GitHub and include the Mobile Alerts lines of the log.\n\nDon't delete the entry: that would also delete the settings of its device and entities."
+    },
+    "proxy_port_in_use": {
+      "title": "Gateway {gateway} can't send its data to Home Assistant",
+      "description": "Gateway {gateway} sends its data to Home Assistant's port {port}, but Home Assistant can't use that port: {error}. Another program probably uses it. Until that's fixed, the gateway's data reaches neither Home Assistant nor the Mobile Alerts cloud.\n\nEither stop the other program and reload Mobile Alerts (**Settings → Devices & services → Mobile Alerts**, ⋮ → **Reload**), or delete the gateway and add it again with another port."
+    },
+    "gateway_not_restored": {
+      "title": "Gateway {gateway} still sends its data to Home Assistant",
+      "description": "Home Assistant couldn't give gateway {gateway} its original proxy setting ({original}) back: the gateway didn't answer. Until then, Home Assistant passes its data on to the Mobile Alerts cloud, but only while Home Assistant runs.\n\nHome Assistant tries again every 10 minutes, and right away when the gateway sends data from a new address. Check that the gateway is powered and connected, and that Home Assistant reaches it at {host} on UDP port 8003. The gateway's web page, http://{host}, shows its current setting: while it says **Use Proxy: Yes** with {proxy}, the gateway still uses Home Assistant.\n\nThis notice disappears once the gateway has its setting back."
     }
   }
 }

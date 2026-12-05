@@ -383,11 +383,14 @@ async def async_get_config(
     gateway_id: str,
     *,
     target: str = BROADCAST,
+    targets: Iterable[str] = (),
     port: int = PORT,
     bind_host: str = "0.0.0.0",
     timeout: float = 5.0,
 ) -> GatewayConfig:
     """Read one gateway's settings.
+
+    targets: ask at all these addresses at once, instead of target.
 
     Raises:
         GatewayError: no answer within timeout seconds
@@ -395,7 +398,7 @@ async def async_get_config(
     gateway_id = gateway_id.upper()
     configs = await _exchange(
         _command(CMD_FIND, gateway_id),
-        targets=[target],
+        targets=list(targets) or [target],
         port=port,
         bind_host=bind_host,
         timeout=timeout,

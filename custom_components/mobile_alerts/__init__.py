@@ -208,6 +208,7 @@ async def _async_start_gateway(
             on_contact=lambda address: restorer.async_seen(
                 settings.gateway_id, address
             ),
+            on_heard=lambda packets: runtime.heard.add(settings.gateway_id, packets),
         )
     except OSError as err:
         if runtime.gateways.get(subentry_id) != settings:

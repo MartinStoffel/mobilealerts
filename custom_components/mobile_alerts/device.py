@@ -173,9 +173,31 @@ DEVICE_MODELS: Final = {
     },
 }
 
+# The sensor type of each model: the first byte of its device ID, which the
+# gateway's messages start with (python-mobilealerts' table; type 17 from the
+# API documentation). Models not listed: type not known.
+MODEL_SENSOR_TYPES: Final[dict[str, int]] = {
+    "MA10120": 0x01,
+    "MA10100": 0x02,
+    "MA10200": 0x03,
+    "MA10350": 0x04,
+    "MA10700": 0x06,
+    "MA10410": 0x07,
+    "MA10650": 0x08,
+    "MA10300": 0x09,
+    "MA10660": 0x0B,
+    "MA10450": 0x0F,
+    "MA10800": 0x10,
+    "TFA_30.3060.01:IT": 0x11,
+    "MA10230": 0x12,
+    "MA10880": 0x15,
+    "MA10870": 0x17,
+    "MA10238": 0x18,
+}
+
 
 def find_all_matching_models(
-    measurement: dict[str, Any] | None,
+    measurement: dict[str, Any] | None, *, log_unknown: bool = True
 ) -> list[tuple[str, dict[str, Any]]]:
     """Find ALL device models that match the given measurement data.
 
@@ -184,6 +206,7 @@ def find_all_matching_models(
 
     Args:
         measurement: The measurement dict from API response or None
+        log_unknown: log a warning when no model matches
 
     Returns:
         List of (model_id, model_info) tuples that match.
@@ -299,12 +322,38 @@ def find_all_matching_models(
         return subset_matches
 
     # Unknown device
-    _LOGGER.warning(
-        "Could not detect Mobile Alerts device model. Measurement keys: %s. "
-        "Please report this with the full log output.",
-        keys,
-    )
+    if log_unknown:
+        _LOGGER.warning(
+            "Could not detect Mobile Alerts device model. Measurement keys: %s. "
+            "Please report this with the full log output.",
+            keys,
+        )
     return []
+
+
+def find_models_for_sensor_type(
+    sensor_type: int, measurement: dict[str, Any]
+) -> list[tuple[str, dict[str, Any]]]:
+    """The models matching values a gateway decoded from a sensor of this type.
+
+    The type rules out models of other types (type 09 with t1, t2 and h: an
+    MA10300, not an MA10350 or MA10700); models whose type isn't known stay.
+    If the values match no model of this type (the gateway doesn't send the
+    MA10880's key press counts), the models of this type. Not logged: the
+    gateways hear neighbours' sensors, too.
+    """
+    matching = [
+        (model_id, model_info)
+        for model_id, model_info in find_all_matching_models(
+            measurement, log_unknown=False
+        )
+        if MODEL_SENSOR_TYPES.get(model_id, sensor_type) == sensor_type
+    ]
+    return matching or [
+        (model_id, DEVICE_MODELS[model_id])
+        for model_id, model_type in MODEL_SENSOR_TYPES.items()
+        if model_type == sensor_type
+    ]
 
 
 def get_sensor_type_override(model_id: str, measurement_key: str) -> str | None:

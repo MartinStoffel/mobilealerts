@@ -23,7 +23,7 @@ from .const import (
     SCAN_INTERVAL_OVERRIDE_ENV,
     scan_interval_seconds,
 )
-from .local.decoder import transmit_period
+from .local.decoder import GatewayPacket, transmit_period
 from .models import SOURCE_GATEWAY, DeviceConfig, Reading
 
 if TYPE_CHECKING:
@@ -214,6 +214,8 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         """Keep readings of devices just added; other entities aren't updated.
 
         Only for polled devices: one removed meanwhile gets no reading back.
+        A gateway's message (Choose from gateway) counts as heard when it was
+        received: a cloud poll without the device doesn't drop it.
         """
         readings = {
             device_id: reading
@@ -223,6 +225,9 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
         if readings:
             self.data = {**(self.data or {}), **readings}
             self._read_after_poll.update(readings)
+            for device_id, reading in readings.items():
+                if reading.source == SOURCE_GATEWAY and reading.last_seen:
+                    self._heard[device_id] = reading.last_seen
 
     async def async_fetch_devices(self, device_ids: Iterable[str]) -> None:
         """Fetch some devices now, in one request, and keep their readings.
@@ -313,6 +318,52 @@ def _with_kept_values(reading: Reading, previous: Reading) -> Reading:
     )
 
 
+# Sensors a hub keeps for "Choose from gateway". Anyone on the network can
+# upload in a configured gateway's name, so the list is bounded.
+MAX_HEARD: Final = 200
+
+
+@dataclass(frozen=True, slots=True)
+class HeardSensor:
+    """The newest message of a sensor that a gateway of the hub heard."""
+
+    gateway_id: str
+    packet: GatewayPacket
+    heard_at: datetime  # Home Assistant's clock, when last heard
+
+
+class HeardSensors:
+    """The sensors the hub's gateways hear, also those not in the hub."""
+
+    def __init__(self) -> None:
+        # By (gateway, sensor); the one heard longest ago first
+        self._heard: dict[tuple[str, str], HeardSensor] = {}
+
+    @callback
+    def add(self, gateway_id: str, packets: Iterable[GatewayPacket]) -> None:
+        """A gateway uploaded these messages."""
+        now = dt_util.utcnow()
+        for packet in packets:
+            key = (gateway_id, packet.device_id)
+            known = self._heard.pop(key, None)
+            if known is not None and known.packet.received_at > packet.received_at:
+                packet = known.packet  # an old message sent again
+            self._heard[key] = HeardSensor(gateway_id, packet, now)
+        while len(self._heard) > MAX_HEARD:
+            del self._heard[next(iter(self._heard))]
+
+    def newest_first(self) -> list[HeardSensor]:
+        """Each sensor once, with its newest message; newest first."""
+        newest: dict[str, HeardSensor] = {}
+        for sensor in self._heard.values():
+            known = newest.get(sensor.packet.device_id)
+            if known is None or sensor.packet.received_at > known.packet.received_at:
+                newest[sensor.packet.device_id] = sensor
+        return sorted(
+            newest.values(), key=lambda sensor: sensor.packet.received_at, reverse=True
+        )
+
+
 @dataclass
 class RuntimeData:
     """What a loaded hub entry holds (``entry.runtime_data``).
@@ -323,7 +374,8 @@ class RuntimeData:
     device added to the hub.
     gateways: the gateways set up (their settings, see gateways.py), by
     subentry id. gateway_stops: by subentry id, the functions that stop
-    taking a gateway's uploads.
+    taking a gateway's uploads. heard: the sensors the gateways hear, for
+    "Add device" (also sensors not in the hub).
     """
 
     coordinator: MobileAlertsCoordinator
@@ -331,6 +383,7 @@ class RuntimeData:
     add_device_entities: Callable[[ConfigSubentry], None] | None = None
     gateways: "dict[str, GatewaySettings]" = field(default_factory=dict)
     gateway_stops: dict[str, CALLBACK_TYPE] = field(default_factory=dict)
+    heard: HeardSensors = field(default_factory=lambda: HeardSensors())
 
 
 type MobileAlertsConfigEntry = ConfigEntry[RuntimeData]

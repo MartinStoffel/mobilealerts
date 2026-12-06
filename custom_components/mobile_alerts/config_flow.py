@@ -10,6 +10,10 @@ Both offer the same two ways (menu):
   Alerts web viewer (web_viewer.py), one API request reads them all; the user
   picks devices from the list.
 
+"Add device" on a hub with gateways (3.1) also offers the sensors they hear,
+with their values, none preselected: the gateways hear neighbours' sensors
+too. Their messages give the model and the first values, without a request.
+
 Ambiguous models are asked for, one device after the other.
 """
 
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from types import MappingProxyType
@@ -58,10 +63,16 @@ from .const import (
     SUBENTRY_DEVICE,
     SUBENTRY_GATEWAY,
 )
-from .coordinator import async_keep_pending_readings
-from .device import DEVICE_MODELS, find_all_matching_models
+from .coordinator import HeardSensor, async_keep_pending_readings
+from .device import (
+    DEVICE_MODELS,
+    find_all_matching_models,
+    find_models_for_sensor_type,
+    get_sensor_type_override,
+)
 from .entries import gateway_subentries, is_hub, ui_device_ids, yaml_device_ids
 from .gateway_flow import GatewaySubentryFlow
+from .local.decoder import NOT_CONNECTED, OUT_OF_RANGE
 from .models import DeviceConfig, Reading
 from .web_viewer import (
     PhoneSensor,
@@ -82,8 +93,29 @@ PHONE_SCHEMA = vol.Schema({vol.Required(CONF_PHONE_ID): cv.string})
 # The phone ID: 12 digits (the web viewer's form, the API documentation)
 PHONE_ID_PATTERN = re.compile(r"[0-9]{12}")
 
-# The menu in front of both flows
+# The menu in front of both flows. "Add device" on a hub with gateways also
+# offers the sensors they hear (GATEWAY_OPTION).
 ADD_MENU = ["device", "phone"]
+GATEWAY_OPTION = "gateway"
+
+# Values in the list of heard sensors (key, unit), at most MAX_LABEL_VALUES
+HEARD_VALUES = (
+    ("t1", "°C"),
+    ("t2", "°C"),
+    ("t3", "°C"),
+    ("t4", "°C"),
+    ("h", "%"),
+    ("h1", "%"),
+    ("h2", "%"),
+    ("h3", "%"),
+    ("h4", "%"),
+    ("ppm", "ppm"),
+    ("ap", "hPa"),
+    ("r", "mm"),
+    ("ws", "m/s"),
+    ("wg", "m/s"),
+)
+MAX_LABEL_VALUES = 4
 
 # Devices from the phone that reported this recently are preselected
 RECENTLY_SEEN = timedelta(hours=24)
@@ -112,6 +144,7 @@ class _NewDevice:
     reading: Reading | None = None
     read_at: datetime | None = None  # when the API returned the reading
     model_id: str | None = None  # once known
+    values: str = ""  # for the list of heard sensors: "21.4 °C, 40 %"
 
     @property
     def last_seen(self) -> datetime | None:
@@ -124,7 +157,7 @@ class _NewDevice:
 
     @property
     def label(self) -> str:
-        """Its entry in the list: name · ID · models · last seen."""
+        """Its entry in the list: name · ID · models · values · last seen."""
         seen = (
             dt_util.as_local(self.last_seen).strftime("%Y-%m-%d %H:%M")
             if self.last_seen
@@ -132,7 +165,9 @@ class _NewDevice:
         )
         models = " / ".join(model_id for model_id, _ in self.candidates)
         return " · ".join(
-            part for part in (self.name, self.device_id, models, seen) if part
+            part
+            for part in (self.name, self.device_id, models, self.values, seen)
+            if part
         )
 
     @property
@@ -187,6 +222,24 @@ def _matching_models(reading: Reading) -> ModelCandidates:
     return candidates
 
 
+def _heard_values(measurement: Mapping[str, Any], candidates: ModelCandidates) -> str:
+    """A message's values for the list: "21.4 °C, 40 %".
+
+    Left out: sensor errors, and keys a candidate model uses for something
+    else (the MA10350's t2 is its water detector).
+    """
+    values = [
+        f"{value:g} {unit}"
+        for key, unit in HEARD_VALUES
+        if isinstance(value := measurement.get(key), int | float)
+        and value not in (NOT_CONNECTED, OUT_OF_RANGE)
+        and not any(
+            get_sensor_type_override(model_id, key) for model_id, _ in candidates
+        )
+    ]
+    return ", ".join(values[:MAX_LABEL_VALUES])
+
+
 def _model_label(model_info: dict[str, Any]) -> str:
     return f"{model_info['name']} - {model_info['display_name']}"
 
@@ -214,6 +267,7 @@ class _DeviceSteps:
         self._offered: dict[str, _NewDevice] = {}  # phone: the selectable ones
         self._no_data: list[PhoneSensor] = []
         self._unsupported: list[PhoneSensor] = []
+        self._unsupported_heard: list[str] = []
 
     def _async_create_devices(
         self, devices: list[_NewDevice]
@@ -221,9 +275,13 @@ class _DeviceSteps:
         """Create the devices (the hub with them, or subentries)."""
         raise NotImplementedError
 
+    def _add_menu(self) -> list[str]:
+        """The ways to add devices."""
+        return list(ADD_MENU)
+
     def _async_show_add_menu(self) -> ConfigFlowResult | SubentryFlowResult:
-        """Device ID or phone ID."""
-        return self.async_show_menu(step_id="user", menu_options=ADD_MENU)  # type: ignore[attr-defined]
+        """Device ID, phone ID, or what the gateways hear."""
+        return self.async_show_menu(step_id="user", menu_options=self._add_menu())  # type: ignore[attr-defined]
 
     async def async_step_device(
         self, user_input: dict[str, Any] | None = None
@@ -354,25 +412,9 @@ class _DeviceSteps:
     ) -> ConfigFlowResult | SubentryFlowResult:
         """Choose devices from the phone's list."""
         errors: dict[str, str] = {}
-        if user_input is not None:
-            selected = set(user_input.get(CONF_DEVICES, []))
-            # Added meanwhile, e.g. in another dialog: no longer offered
-            configured = ui_device_ids(self.hass) | yaml_device_ids(self.hass)
-            for device_id in configured:
-                self._offered.pop(device_id, None)
-            # In list order
-            self._chosen = [
-                device
-                for device_id, device in self._offered.items()
-                if device_id in selected
-            ]
-            if selected & configured:
-                errors["base"] = "already_configured"
-            elif not self._chosen:
-                errors["base"] = "select_at_least_one"
-            else:
-                self._prepare_models()
-                return await self._async_next_device()
+        if user_input is not None and self._take_selection(user_input, errors):
+            self._prepare_models()
+            return await self._async_next_device()
 
         recent = dt_util.utcnow() - RECENTLY_SEEN
         preselected = [
@@ -380,19 +422,63 @@ class _DeviceSteps:
             for device_id, device in self._offered.items()
             if device.last_seen is not None and device.last_seen >= recent
         ]
+        return self._async_show_select(
+            "select",
+            preselected,
+            errors,
+            {
+                "no_data": _names(self._no_data),
+                "unsupported": _names(self._unsupported),
+            },
+        )
+
+    def _take_selection(
+        self, user_input: dict[str, Any], errors: dict[str, str]
+    ) -> bool:
+        """Choose the selected devices of those offered; False: an error is set."""
+        selected = set(user_input.get(CONF_DEVICES, []))
+        # Added meanwhile, e.g. in another dialog: no longer offered
+        configured = ui_device_ids(self.hass) | yaml_device_ids(self.hass)
+        for device_id in configured:
+            self._offered.pop(device_id, None)
+        # In list order
+        self._chosen = [
+            device
+            for device_id, device in self._offered.items()
+            if device_id in selected
+        ]
+        if selected & configured:
+            errors["base"] = "already_configured"
+        elif not self._chosen:
+            errors["base"] = "select_at_least_one"
+        else:
+            return True
+        return False
+
+    def _async_show_select(
+        self,
+        step_id: str,
+        preselected: list[str] | None,
+        errors: dict[str, str],
+        placeholders: dict[str, str],
+    ) -> ConfigFlowResult | SubentryFlowResult:
+        """The list of devices offered (preselected None: nothing is)."""
         options = [
             SelectOptionDict(value=device_id, label=device.label)
             for device_id, device in self._offered.items()
         ]
+        # Pre-checked, not a default: a list emptied by the user must not turn
+        # into the preselection
+        key = (
+            vol.Optional(CONF_DEVICES, description={"suggested_value": preselected})
+            if preselected is not None
+            else vol.Optional(CONF_DEVICES)
+        )
         return self.async_show_form(  # type: ignore[attr-defined]
-            step_id="select",
+            step_id=step_id,
             data_schema=vol.Schema(
                 {
-                    # Pre-checked, not a default: a list emptied by the user
-                    # must not turn into the preselection
-                    vol.Optional(
-                        CONF_DEVICES, description={"suggested_value": preselected}
-                    ): SelectSelector(
+                    key: SelectSelector(
                         SelectSelectorConfig(
                             options=options,
                             multiple=True,
@@ -402,10 +488,7 @@ class _DeviceSteps:
                 }
             ),
             errors=errors,
-            description_placeholders={
-                "no_data": _names(self._no_data),
-                "unsupported": _names(self._unsupported),
-            },
+            description_placeholders=placeholders,
         )
 
     def _prepare_models(self) -> None:
@@ -566,6 +649,84 @@ class DeviceSubentryFlow(_DeviceSteps, ConfigSubentryFlow):
     ) -> SubentryFlowResult:
         """Add devices."""
         return self._async_show_add_menu()
+
+    def _add_menu(self) -> list[str]:
+        """Also what the gateways hear, while the hub runs with gateways."""
+        menu = super()._add_menu()
+        if self._heard_sensors() is not None:
+            menu.append(GATEWAY_OPTION)
+        return menu
+
+    def _heard_sensors(self) -> list[HeardSensor] | None:
+        """What the hub's gateways heard; None: the hub has no gateway running."""
+        entry = self.hass.config_entries.async_get_entry(self.handler[0])
+        if (
+            entry is None
+            or entry.state is not ConfigEntryState.LOADED
+            or not entry.runtime_data.gateways
+        ):
+            return None
+        return entry.runtime_data.heard.newest_first()
+
+    async def async_step_gateway(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Choose from the sensors the hub's gateways heard; none preselected."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if self._take_selection(user_input, errors):
+                self._prepare_models()
+                return await self._async_next_device()
+        else:
+            self._offer_heard(self._heard_sensors() or [])
+            if not self._offered:
+                return self.async_abort(
+                    reason="nothing_heard",
+                    description_placeholders={
+                        "unsupported": ", ".join(self._unsupported_heard) or "–"
+                    },
+                )
+        return self._async_show_select(
+            GATEWAY_OPTION,
+            None,
+            errors,
+            {"unsupported": ", ".join(self._unsupported_heard) or "–"},
+        )
+
+    def _offer_heard(self, heard: list[HeardSensor]) -> None:
+        """Offer the heard sensors that aren't set up, newest first."""
+        configured = ui_device_ids(self.hass) | yaml_device_ids(self.hass)
+        self._offered = {}
+        self._unsupported_heard = []
+        for sensor in heard:
+            packet = sensor.packet
+            if packet.device_id in configured:
+                continue
+            reading = packet.to_reading()
+            candidates = (
+                find_models_for_sensor_type(
+                    packet.sensor_type, dict(packet.measurement)
+                )
+                if packet.supported
+                else []
+            )
+            if not candidates:
+                self._unsupported_heard.append(packet.device_id)
+                continue
+            self._offered[packet.device_id] = _NewDevice(
+                packet.device_id,
+                "",
+                candidates,
+                reading,
+                sensor.heard_at,
+                values=_heard_values(packet.measurement, candidates),
+            )
+        _LOGGER.debug(
+            "Heard sensors: %d offered, %d not supported (%s)",
+            len(self._offered),
+            len(self._unsupported_heard),
+            ", ".join(self._unsupported_heard),
+        )
 
     def _async_create_devices(self, devices: list[_NewDevice]) -> SubentryFlowResult:
         # Devices added meanwhile (e.g. in another dialog while the model

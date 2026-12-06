@@ -9,6 +9,7 @@ themselves.
 Usage (for "scripts/Manual Testing Scripts.md"):
     python3 tests/mock_gateway.py [--port 18003] [--host 127.0.0.1]
                                   [--upload-every 30] [--deaf-file PATH]
+                                  [--neighbours]
 
     Then: python3 scripts/discover_gateways.py --target 127.0.0.1 --port 18003
 
@@ -31,7 +32,8 @@ The CLI uploads a message of sensor 090005AC99E2 (type 09, an MA10300 of
 tests/mock_api_server.py) every --upload-every seconds, only for gateways
 whose settings were set in this run (.set_in_run): the proxy a gateway
 starts with is a stand-in (e.g. the Garage's 192.168.1.10), nothing is sent
-there.
+there. With --neighbours, each upload also has messages of three sensors not
+in the mock API (neighbour_blocks), for "Add device" > what the gateways hear.
 """
 
 from __future__ import annotations
@@ -368,23 +370,56 @@ class MockGateways(asyncio.DatagramProtocol):
         return True
 
 
-async def _upload_forever(mock: MockGateways, every: float) -> None:
-    """Gateways set in this run upload a message of 090005AC99E2 now and then."""
+# Sensors the CLI's --neighbours adds: not in tests/mock_api_server.py
+NEIGHBOUR_HYGROMETER = "09CAFE00AA01"  # type 09: an MA10300
+NEIGHBOUR_THERMOMETER = "02CAFE00AA02"  # type 02: an MA10100
+NEIGHBOUR_UNREADABLE = "17CAFE00AA03"  # type 17: no known layout
+
+
+def neighbour_blocks(now: int, tx_counter: int) -> list[bytes]:
+    """Messages of sensors in range that aren't in the hub (--neighbours)."""
+    thermometer = temperature_word(round(8 + random.uniform(-1, 1), 1))
+    return [
+        type09_block(NEIGHBOUR_HYGROMETER, now, tx_counter, 23.5, 18.0, 61),
+        sensor_block(
+            NEIGHBOUR_THERMOMETER,
+            now,
+            struct.pack(">HHH", tx_counter, thermometer, thermometer),
+        ),
+        sensor_block(NEIGHBOUR_UNREADABLE, now, struct.pack(">H", tx_counter)),
+    ]
+
+
+async def _upload_forever(
+    mock: MockGateways, every: float, neighbours: bool = False
+) -> None:
+    """Gateways set in this run upload a message of 090005AC99E2 now and then.
+
+    neighbours: also messages of sensors not in the hub (neighbour_blocks).
+    """
     tx_counter = 0
     while True:
         await asyncio.sleep(every)
         tx_counter += 1
         now = int(time.time())
         temperature = round(20 + random.uniform(-2, 2), 1)
-        block = type09_block(
-            "090005AC99E2", now, tx_counter, temperature, temperature - 5, 50
-        )
+        blocks = [
+            type09_block(
+                "090005AC99E2", now, tx_counter, temperature, temperature - 5, 50
+            )
+        ]
+        if neighbours:
+            blocks += neighbour_blocks(now, tx_counter)
         for gateway in mock.uploading():
-            await mock.upload(gateway.gateway_id, block)
+            await mock.upload(gateway.gateway_id, *blocks)
 
 
 async def _serve(
-    host: str, port: int, upload_every: float, deaf_file: Path | None = None
+    host: str,
+    port: int,
+    upload_every: float,
+    deaf_file: Path | None = None,
+    neighbours: bool = False,
 ) -> None:
     mock = MockGateways.with_gateways(
         build_config("0A1B2C3D4E01", ip="192.168.1.50"),
@@ -402,7 +437,7 @@ async def _serve(
     )
     port = await mock.start(host, port)
     print(f"Mock gateways 0A1B2C3D4E01 and 0A1B2C3D4E02 on {host}:{port} (UDP)")
-    uploading = asyncio.ensure_future(_upload_forever(mock, upload_every))
+    uploading = asyncio.ensure_future(_upload_forever(mock, upload_every, neighbours))
     try:
         await asyncio.Event().wait()
     finally:
@@ -426,10 +461,21 @@ def main() -> None:
         help="ignore all requests while this file exists (touch it to make the "
         "gateways unreachable, delete it to make them answer again)",
     )
+    parser.add_argument(
+        "--neighbours",
+        action="store_true",
+        help=f"also upload messages of sensors not in the hub: "
+        f"{NEIGHBOUR_HYGROMETER} (type 09), {NEIGHBOUR_THERMOMETER} (type 02) "
+        f"and {NEIGHBOUR_UNREADABLE} (type 17, values not readable)",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     try:
-        asyncio.run(_serve(args.host, args.port, args.upload_every, args.deaf_file))
+        asyncio.run(
+            _serve(
+                args.host, args.port, args.upload_every, args.deaf_file, args.neighbours
+            )
+        )
     except KeyboardInterrupt:
         pass
 

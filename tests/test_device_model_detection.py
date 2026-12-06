@@ -1,8 +1,12 @@
 """Tests for device model detection with real-world measurement data."""
 
+import pytest
+
 from custom_components.mobile_alerts.device import (
     DEVICE_MODELS,
+    MODEL_SENSOR_TYPES,
     find_all_matching_models,
+    find_models_for_sensor_type,
 )
 
 
@@ -466,3 +470,42 @@ class TestDeviceModelDetection:
             assert isinstance(model_info["measurement_keys"], set)
             assert isinstance(model_info["description"], str)
             assert isinstance(model_info["manufacturer"], str)
+
+
+@pytest.mark.parametrize(
+    ("sensor_type", "measurement", "models"),
+    [
+        # Type 09: not the MA10350 (04) or MA10700 (06) with the same values
+        (0x09, {"t1": 20.0, "t2": 15.0, "h": 50.0}, ["MA10300"]),
+        # Type 02: not the MA10120 (01)
+        (0x02, {"t1": 20.0}, ["MA10100"]),
+        # Models whose type isn't known stay
+        (0x03, {"t1": 20.0, "h": 50.0}, ["MA10200", "MA10241", "TFA_30.3303.02"]),
+        # The values match no model of the type: the type's models
+        (0x15, {"kp1t": 1, "kp2t": 0, "kp3t": 0, "kp4t": 0}, ["MA10880"]),
+        # No model of this type, none of unknown type matches
+        (0x05, {"t1": 20.0}, []),
+    ],
+)
+def test_models_for_sensor_type(
+    sensor_type: int, measurement: dict, models: list[str]
+) -> None:
+    """The sensor type narrows the models matching a gateway message's values."""
+    found = find_models_for_sensor_type(sensor_type, {"ts": 1, **measurement})
+
+    assert [model_id for model_id, _ in found] == models
+    assert all(info is DEVICE_MODELS[model_id] for model_id, info in found)
+
+
+def test_model_sensor_types_known_models() -> None:
+    """Every model in the type table exists."""
+    assert set(MODEL_SENSOR_TYPES) <= set(DEVICE_MODELS)
+
+
+def test_sensor_type_without_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """Gateway messages matching no model aren't logged (neighbours' sensors)."""
+    assert find_models_for_sensor_type(0x05, {"x9": 1}) == []
+    assert "Could not detect" not in caplog.text
+
+    assert find_all_matching_models({"x9": 1}) == []
+    assert "Could not detect" in caplog.text

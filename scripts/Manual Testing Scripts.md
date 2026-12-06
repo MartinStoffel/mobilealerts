@@ -1058,6 +1058,41 @@ Setup:
 
 9. **Not reachable when deleted.** Unplug the gateway's network cable, then delete it in Home Assistant. → The repair notice appears. Plug the cable back in. → Within 10 minutes the notice is gone, and the gateway's web page shows *Use Proxy: No*. Add it again afterwards if you want to keep testing.
 
+### Step 15b — Add device: choose from what the gateways hear (3.1)
+
+New:
+- **Add device** on a hub with a gateway has a third entry: *Choose from what my gateways hear*. It's offered only while Mobile Alerts runs with a gateway. The first dialog (adding the integration) never offers it: there's no gateway yet.
+- The list holds every sensor the gateways heard since Mobile Alerts was last started that isn't set up yet: ID · model · up to 4 values · time, newest first. **Nothing is preselected**: the gateways hear the neighbours' sensors too.
+- The model comes from the sensor type (the ID's first two characters). A type 09 sensor is an MA10300, never an MA10350 or MA10700. For type 03 there are three possible models, so you're asked.
+- Sensors whose values the gateway can't read (type 17) are named below the list and not offered.
+- The sensor's message gives the first values: no cloud request. It stays available even if the cloud doesn't know it.
+
+Setup:
+- Start with `bash scripts/start-ha.sh` → **Mock API**, poll interval 30 s.
+- Run the mock gateways in terminal 2 with neighbours: `python3 tests/mock_gateway.py --host 0.0.0.0 --upload-every 30 --neighbours`. Each upload then also has messages of `09CAFE00AA01` (type 09, 23.5 °C), `02CAFE00AA02` (type 02, about 8 °C) and `17CAFE00AA03` (type 17). The mock API knows none of them.
+- The hub needs device `090005AC99E2` and gateway **803D4E01** (Step 14a, step 3).
+- Restart Home Assistant, then wait for an upload in terminal 2 (at most 30 s).
+
+1. `python -m pytest tests` → all pass.
+   - New in `test_gateway_hub.py`: *Add device: choose from what the gateways hear*, `test_heard_values`, `test_heard_sensors_*`, `test_route_reports_all_heard`, `test_mock_neighbours`.
+   - New: `test_models_for_sensor_type` (`test_device_model_detection.py`) and `test_models_from_messages` (`test_gateway_capture.py`, your real data).
+2. **The menu.** Mobile Alerts → **Add device**. → Three entries, the last one *Choose from what my gateways hear*.
+3. **The list.** Choose it.
+   - Listed: `09CAFE00AA01 · MA10300 · 23.5 °C, 18 °C, 61 % · <time>` and `02CAFE00AA02 · MA10100 · 8.x °C · <time>`.
+   - Not listed: `090005AC99E2` (already set up).
+   - Below the list: *Not offered … 17CAFE00AA03*.
+   - Nothing is checked.
+4. **Nothing chosen.** Submit without checking anything. → *Choose at least one device.*
+5. **Add one.** Check `09CAFE00AA01` and submit.
+   - A device *Wireless Thermo-Hygrometer with Cable Sensor* is added with Temperature 23.5 °C.
+   - `curl -s localhost:8888/requests | python3 -m json.tool | grep -c 09CAFE00AA01` → the next polls ask for it, but the mock API doesn't know it. Its entities stay available and update with each upload (terminal 2).
+6. **Add the other.** **Add device** → *Choose from what my gateways hear* → only `02CAFE00AA02` is left. Add it. → *Wireless Thermometer*, about 8 °C.
+7. **Nothing new.** **Add device** → *Choose from what my gateways hear*. → The dialog ends: *Your gateways haven't heard a sensor that isn't set up yet …*, naming `17CAFE00AA03`.
+8. **Without a gateway.** Delete gateway 803D4E01, wait until the log says it has its setting back, then **Add device**. → Only two entries.
+**With your gateway (optional):**
+
+9. **Your neighbours.** **Add device** → *Choose from what my gateways hear*. → The sensors around you that aren't set up, with values you can compare with their displays. Your own sensors are not listed (all set up). Close the dialog without adding anything.
+
 ---
 
 ## Environment Variables

@@ -19,7 +19,7 @@ from typing import Any, Final
 from homeassistant.components import network
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 
-from .local.decoder import decode_upload
+from .local.decoder import GatewayPacket, decode_upload
 from .local.gateway import (
     BROADCAST,
     PORT,
@@ -160,12 +160,14 @@ def gateway_route(
     on_readings: Callable[[list[Reading]], None],
     on_upload: Callable[[str], None] | None = None,
     on_contact: Callable[[str], None] | None = None,
+    on_heard: Callable[[list[GatewayPacket]], None] | None = None,
 ) -> GatewayRoute:
     """What the proxy does with this gateway's uploads.
 
     on_readings gets the decoded sensor messages (types without a known
     layout left out); on_upload is told about every upload (its code);
-    on_contact gets the address each upload came from.
+    on_contact gets the address each upload came from; on_heard gets every
+    decoded sensor message, also of types without a known layout.
     """
 
     def handle(code: str, body: bytes) -> None:
@@ -176,9 +178,10 @@ def gateway_route(
                 "Gateway %s: message %s (%s)", settings.gateway_id, code, body.hex()
             )
             return
-        readings = [
-            packet.to_reading() for packet in decode_upload(body) if packet.supported
-        ]
+        packets = decode_upload(body)
+        if on_heard is not None and packets:
+            on_heard(packets)
+        readings = [packet.to_reading() for packet in packets if packet.supported]
         if readings:
             on_readings(readings)
 
@@ -213,6 +216,7 @@ async def async_start_gateway(
     settings: GatewaySettings,
     on_readings: Callable[[list[Reading]], None],
     on_contact: Callable[[str], None] | None = None,
+    on_heard: Callable[[list[GatewayPacket]], None] | None = None,
 ) -> CALLBACK_TYPE:
     """Take this gateway's uploads; returns the function to stop that.
 
@@ -229,7 +233,7 @@ async def async_start_gateway(
             FORWARD_URL_ENV,
         )
     return server.async_add_gateway(
-        gateway_route(settings, on_readings, on_contact=on_contact)
+        gateway_route(settings, on_readings, on_contact=on_contact, on_heard=on_heard)
     )
 
 

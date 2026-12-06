@@ -76,7 +76,8 @@
           "description": "Wie möchten Sie Geräte hinzufügen?",
           "menu_options": {
             "device": "Geräte-ID eingeben",
-            "phone": "Aus meiner Phone ID auswählen"
+            "phone": "Aus meiner Phone ID auswählen",
+            "gateway": "Aus dem auswählen, was meine Gateways empfangen"
           }
         },
         "device": {
@@ -97,6 +98,13 @@
         "select": {
           "title": "Geräte auswählen",
           "description": "Vorausgewählt: Geräte, die sich in den letzten 24 Stunden gemeldet haben. Bereits eingerichtete Geräte sind nicht aufgeführt.\n\nNicht angeboten, die Cloud hat keine Daten: {no_data}\n\nNicht angeboten, Modell nicht unterstützt (Details im Protokoll): {unsupported}",
+          "data": {
+            "devices": "Geräte"
+          }
+        },
+        "gateway": {
+          "title": "Aus dem auswählen, was meine Gateways empfangen",
+          "description": "Sensoren, die Ihre Gateways seit dem letzten Start von Mobile Alerts empfangen haben, die neuesten zuerst, mit ihren letzten Werten und dem Zeitpunkt. Bereits eingerichtete Geräte sind nicht aufgeführt.\n\nDie Gateways empfangen jeden Sensor in Reichweite, auch die Ihrer Nachbarn: Vergleichen Sie die Werte mit den Anzeigen Ihrer Sensoren. Nichts ist vorausgewählt.\n\nNicht angeboten, die Werte des Gateways sind nicht lesbar oder das Modell wird nicht unterstützt: {unsupported}",
           "data": {
             "devices": "Geräte"
           }
@@ -139,7 +147,8 @@
         "device_not_supported": "Gerät wird noch nicht unterstützt. Bitte öffnen Sie ein Issue auf GitHub und fügen Sie die vollständige Protokollausgabe hinzu.",
         "already_configured": "Dieses Gerät ist bereits eingerichtet",
         "reconfigure_successful": "Das Gerät wurde geändert.",
-        "devices_added": "{count} Geräte hinzugefügt: {devices}"
+        "devices_added": "{count} Geräte hinzugefügt: {devices}",
+        "nothing_heard": "Ihre Gateways haben noch keinen Sensor empfangen, der nicht schon eingerichtet ist. Sensoren senden alle paar Minuten: Versuchen Sie es später noch einmal.\n\nEmpfangen, aber die Werte des Gateways sind nicht lesbar oder das Modell wird nicht unterstützt: {unsupported}"
       }
     },
     "gateway": {

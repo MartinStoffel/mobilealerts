@@ -77,7 +77,8 @@
           "description": "How do you want to add devices?",
           "menu_options": {
             "device": "Enter a device ID",
-            "phone": "Choose from my phone ID"
+            "phone": "Choose from my phone ID",
+            "gateway": "Choose from what my gateways hear"
           }
         },
         "device": {
@@ -98,6 +99,13 @@
         "select": {
           "title": "Choose devices",
           "description": "Preselected: devices that reported in the last 24 hours. Devices already set up are not listed.\n\nNot offered, the cloud has no data for them: {no_data}\n\nNot offered, model not supported (details in the log): {unsupported}",
+          "data": {
+            "devices": "Devices"
+          }
+        },
+        "gateway": {
+          "title": "Choose from what my gateways hear",
+          "description": "Sensors your gateways heard since Mobile Alerts was last started, newest first, with their last values and when they were sent. Devices already set up are not listed.\n\nThe gateways hear every sensor in range, also your neighbours': compare the values with the displays of your sensors. Nothing is preselected.\n\nNot offered, the gateway's values can't be read or the model is not supported: {unsupported}",
           "data": {
             "devices": "Devices"
           }
@@ -141,7 +149,8 @@
         "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
         "already_configured": "This device is already configured",
         "reconfigure_successful": "The device was changed.",
-        "devices_added": "{count} devices added: {devices}"
+        "devices_added": "{count} devices added: {devices}",
+        "nothing_heard": "Your gateways haven't heard a sensor that isn't set up yet. Sensors send every few minutes: try again later.\n\nHeard, but the gateway's values can't be read or the model is not supported: {unsupported}"
       }
     },
     "gateway": {

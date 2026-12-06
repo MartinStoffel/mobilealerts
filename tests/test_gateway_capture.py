@@ -30,6 +30,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.mobile_alerts.api import MobileAlertsApi
 from custom_components.mobile_alerts.const import SUBENTRY_GATEWAY
+from custom_components.mobile_alerts.device import find_models_for_sensor_type
 from custom_components.mobile_alerts.gateways import FORWARD_URL_ENV, GatewaySettings
 from custom_components.mobile_alerts.local.decoder import (
     GatewayPacket,
@@ -194,6 +195,25 @@ def test_rain_gauge_counts_as_the_cloud() -> None:
     assert packet.measurement["t1"] != cloud["t1"]
     assert packet.received_at.timestamp() - cloud["ts"] > 5 * 24 * 3600
     assert transmit_period(packet.device_id) is None  # never unavailable
+
+
+def test_models_from_messages() -> None:
+    """Choose from gateway: each sensor's messages give its model.
+
+    Type 03 also matches two models whose type isn't known: asked for.
+    """
+    for packet in messages():
+        models = [
+            model_id
+            for model_id, _ in find_models_for_sensor_type(
+                packet.sensor_type, dict(packet.measurement)
+            )
+        ]
+        expected = MODELS[packet.device_id[:2]]
+        if packet.sensor_type == 0x03:
+            assert models == [expected, "MA10241", "TFA_30.3303.02"]
+        else:
+            assert models == [expected], packet.device_id
 
 
 def test_messages_one_period_apart() -> None:

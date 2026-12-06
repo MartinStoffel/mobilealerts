@@ -91,11 +91,20 @@ def test_add_device_messages(path: Path):
     assert {"user", "device", "phone", "select", "select_model", "reconfigure"} <= set(
         device["step"]
     )
-    assert set(device["step"]["user"]["menu_options"]) == {"device", "phone"}
+    assert set(device["step"]["user"]["menu_options"]) == {"device", "phone", "gateway"}
     assert ERRORS - set(device["error"]) == set()
-    assert {"already_configured", "device_not_supported", "devices_added"} <= set(
-        device["abort"]
-    )
+    assert {
+        "already_configured",
+        "device_not_supported",
+        "devices_added",
+        "nothing_heard",
+    } <= set(device["abort"])
+    # Choose from what the gateways hear (3.1)
+    gateway = device["step"]["gateway"]
+    assert gateway["title"]
+    assert set(gateway["data"]) == {"devices"}
+    assert re.findall(r"{(\w+)}", gateway["description"]) == ["unsupported"]
+    assert re.findall(r"{(\w+)}", device["abort"]["nothing_heard"]) == ["unsupported"]
 
 
 @pytest.mark.parametrize(

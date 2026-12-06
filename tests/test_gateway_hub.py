@@ -8,6 +8,7 @@ tests/mock_api_server.py (polling and forwarded uploads).
 import asyncio
 import logging
 import socket
+import struct
 import time
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -30,15 +31,35 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components import mobile_alerts
-from custom_components.mobile_alerts import gateway_flow, gateways, restore
+from custom_components.mobile_alerts import (
+    config_flow,
+    coordinator,
+    gateway_flow,
+    gateways,
+    restore,
+)
 from custom_components.mobile_alerts.api import MobileAlertsApi
-from custom_components.mobile_alerts.const import DOMAIN, SUBENTRY_GATEWAY
+from custom_components.mobile_alerts.const import (
+    DOMAIN,
+    SUBENTRY_DEVICE,
+    SUBENTRY_GATEWAY,
+)
+from custom_components.mobile_alerts.coordinator import HeardSensors
+from custom_components.mobile_alerts.device import (
+    DEVICE_MODELS,
+    find_models_for_sensor_type,
+)
 from custom_components.mobile_alerts.gateways import (
     FORWARD_URL_ENV,
     GATEWAY_UDP_PORT_ENV,
     GatewaySettings,
 )
 from custom_components.mobile_alerts.local import gateway
+from custom_components.mobile_alerts.local.decoder import (
+    NOT_CONNECTED,
+    OUT_OF_RANGE,
+    decode_block,
+)
 from custom_components.mobile_alerts.local.gateway import GatewayConfig, ProxySetting
 from custom_components.mobile_alerts.local.proxy import PROXY_SERVERS
 from custom_components.mobile_alerts.restore import (
@@ -49,8 +70,10 @@ from custom_components.mobile_alerts.restore import (
 from tests.mock_gateway import (
     MockGateways,
     build_config,
+    neighbour_blocks,
     saved_proxy,
     sensor_block,
+    temperature_word,
     type09_block,
 )
 from tests.setup_helpers import entity_id_for, hub_entry, poll, setup_hub, ui_entry
@@ -1339,6 +1362,185 @@ async def test_hub_without_gateway_needs_cloud(hass: HomeAssistant, mock_api) ->
     assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
+# --- Add device: choose from what the gateways hear (15b) --------------------
+
+NEIGHBOUR = "09CAFE000001"  # type 09: an MA10300 (not MA10350/MA10700)
+THERMOMETER = "02CAFE000002"  # type 02: an MA10100
+SWITCH = "17CAFE000003"  # type 17: no known layout
+HYGROMETER = "03CAFE000004"  # type 03: MA10200, or a model of unknown type
+
+
+def type02_block(device_id: str, received_at: int, celsius: float) -> bytes:
+    word = temperature_word(celsius)
+    return sensor_block(device_id, received_at, struct.pack(">HHH", 1, word, word))
+
+
+async def start_add_device(hass: HomeAssistant, entry) -> FlowResult:
+    return await hass.config_entries.subentries.async_init(
+        (entry.entry_id, SUBENTRY_DEVICE), context={"source": SOURCE_USER}
+    )
+
+
+async def hear(lan: MockGateways, *blocks: bytes) -> None:
+    assert await lan.upload(GW1, *blocks)
+
+
+async def test_choose_from_gateway(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Heard sensors not in the hub, newest first, none preselected."""
+    entry = await _setup_hub_with_gateway(hass, lan, free_port())
+    now = int(time.time())
+    await hear(
+        lan,
+        type02_block(THERMOMETER, now - 60, 15.5),
+        type09_block(NEIGHBOUR, now - 30, 1, 21.4, 19.0, 40),
+        type09_block(SENSOR, now - 20, 1, 22.0, 18.0, 45),  # in the hub
+        sensor_block(SWITCH, now - 10, bytes(4)),
+    )
+    requests = len(mock_api.state.requests)
+
+    result = await start_add_device(hass, entry)
+    assert result["menu_options"] == ["device", "phone", "gateway"]
+    result = await configure(hass, result, {"next_step_id": "gateway"})
+
+    assert result["step_id"] == "gateway", result
+    assert result["description_placeholders"] == {"unsupported": SWITCH}
+    selector = result["data_schema"].schema["devices"]
+    labels = [option["label"] for option in selector.config["options"]]
+    seen = dt_util.as_local(dt_util.utc_from_timestamp(now - 30))
+    assert labels[0] == (
+        f"{NEIGHBOUR} · MA10300 · 21.4 °C, 19 °C, 40 % · "
+        f"{seen.strftime('%Y-%m-%d %H:%M')}"
+    )
+    assert labels[1].startswith(f"{THERMOMETER} · MA10100 · 15.5 °C · ")
+    assert len(labels) == 2
+    (key,) = [key for key in result["data_schema"].schema if key == "devices"]
+    assert "suggested_value" not in (key.description or {})
+
+    result = await configure(hass, result, {"devices": [NEIGHBOUR]})
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    assert result["title"] == "Wireless Thermo-Hygrometer with Cable Sensor"
+    assert result["data"] == {"device_id": NEIGHBOUR, "model_id": "MA10300"}
+    assert len(mock_api.state.requests) == requests  # the gateway's values
+    t1 = entity_id_for(hass, f"{NEIGHBOUR}t1")
+    assert hass.states.get(t1).state == "21.4"
+    # The cloud doesn't know it (forwarding off, say): its message counts
+    assert NEIGHBOUR in await poll(hass, mock_api)
+    assert hass.states.get(t1).state == "21.4"
+    # Its next message updates it
+    await hear(lan, type09_block(NEIGHBOUR, int(time.time()), 2, 23.5, 19.0, 40))
+    await hass.async_block_till_done()
+    assert hass.states.get(t1).state == "23.5"
+
+
+async def test_choose_several_from_gateway(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Several chosen: all added, in list order."""
+    entry = await _setup_hub_with_gateway(hass, lan, free_port())
+    now = int(time.time())
+    await hear(
+        lan,
+        type02_block(THERMOMETER, now - 60, 15.5),
+        type09_block(NEIGHBOUR, now - 30, 1, 21.4, 19.0, 40),
+    )
+    result = await start_add_device(hass, entry)
+    result = await configure(hass, result, {"next_step_id": "gateway"})
+
+    result = await configure(hass, result, {"devices": [THERMOMETER, NEIGHBOUR]})
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT, result
+    assert result["reason"] == "devices_added"
+    assert hass.states.get(entity_id_for(hass, f"{THERMOMETER}t1")).state == "15.5"
+    assert hass.states.get(entity_id_for(hass, f"{NEIGHBOUR}t1")).state == "21.4"
+
+
+async def test_choose_from_gateway_errors(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """None chosen; chosen but added meanwhile."""
+    entry = await _setup_hub_with_gateway(hass, lan, free_port())
+    now = int(time.time())
+    await hear(lan, type09_block(NEIGHBOUR, now, 1, 21.4, 19.0, 40))
+    result = await start_add_device(hass, entry)
+    result = await configure(hass, result, {"next_step_id": "gateway"})
+
+    result = await configure(hass, result, {"devices": []})
+    assert result["errors"] == {"base": "select_at_least_one"}
+
+    hass.config_entries.async_add_subentry(
+        entry,
+        ConfigSubentry(
+            data=MappingProxyType({"device_id": NEIGHBOUR, "model_id": "MA10300"}),
+            subentry_type=SUBENTRY_DEVICE,
+            title="Added elsewhere",
+            unique_id=NEIGHBOUR,
+        ),
+    )
+    await hass.async_block_till_done()
+    result = await configure(hass, result, {"devices": [NEIGHBOUR]})
+    assert result["errors"] == {"base": "already_configured"}
+
+
+async def test_nothing_heard(hass: HomeAssistant, lan: MockGateways, mock_api) -> None:
+    """Nothing new heard: told so, with what can't be added."""
+    entry = await _setup_hub_with_gateway(hass, lan, free_port())
+    now = int(time.time())
+    await hear(
+        lan,
+        type09_block(SENSOR, now, 1, 22.0, 18.0, 45),
+        sensor_block(SWITCH, now, bytes(4)),
+    )
+    result = await start_add_device(hass, entry)
+
+    result = await configure(hass, result, {"next_step_id": "gateway"})
+
+    assert result["type"] is FlowResultType.ABORT, result
+    assert result["reason"] == "nothing_heard"
+    assert result["description_placeholders"] == {"unsupported": SWITCH}
+
+
+async def test_gateway_choice_only_with_gateways(hass: HomeAssistant, mock_api) -> None:
+    """No gateway, or the hub not loaded: not offered. The hub flow: never."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    result = await start_add_device(hass, entry)
+    assert result["menu_options"] == ["device", "phone"]
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    result = await start_add_device(hass, entry)
+    assert result["menu_options"] == ["device", "phone"]
+
+
+async def test_heard_sensor_model_asked(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """The sensor type doesn't settle the model (models of unknown type): asked."""
+    entry = await _setup_hub_with_gateway(hass, lan, free_port())
+    word = temperature_word(20.5)
+    await hear(
+        lan,
+        sensor_block(HYGROMETER, int(time.time()), struct.pack(">HHH", 1, word, 55)),
+    )
+    result = await start_add_device(hass, entry)
+    result = await configure(hass, result, {"next_step_id": "gateway"})
+
+    result = await configure(hass, result, {"devices": [HYGROMETER]})
+
+    assert result["step_id"] == "select_model", result
+    assert set(result["data_schema"].schema["model_id"].container) == {
+        "MA10200",
+        "MA10241",
+        "TFA_30.3303.02",
+    }
+    result = await configure(hass, result, {"model_id": "MA10200"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    assert result["data"] == {"device_id": HYGROMETER, "model_id": "MA10200"}
+
+
 # --- Settings and routes ---------------------------------------------------
 
 
@@ -1445,3 +1647,96 @@ async def test_dialog_closed_while_waiting(
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert gateway_config(lan, GW1).raw == before.raw
+
+
+def _packet(device_id: str, received_at: int, gateway_values: float = 20.0):
+    return decode_block(type09_block(device_id, received_at, 1, gateway_values, 1, 1))
+
+
+def test_heard_sensors_newest_first() -> None:
+    """Each sensor once, its newest message; a message sent again doesn't win."""
+    heard = HeardSensors()
+    heard.add(GW1, [_packet(SENSOR, 100, 20.0), _packet(NEIGHBOUR, 200)])
+    heard.add(GW2, [_packet(SENSOR, 300, 21.0)])
+    heard.add(GW1, [_packet(SENSOR, 100, 20.0)])  # sent again
+
+    assert [(s.gateway_id, s.packet.device_id) for s in heard.newest_first()] == [
+        (GW2, SENSOR),
+        (GW1, NEIGHBOUR),
+    ]
+    heard.add(GW2, [_packet(SENSOR, 250, 19.0)])  # older, sent again
+    assert heard.newest_first()[0].packet.measurement["t1"] == 21.0
+
+
+def test_heard_sensors_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At most MAX_HEARD; the one heard longest ago goes."""
+    monkeypatch.setattr(coordinator, "MAX_HEARD", 2)
+    heard = HeardSensors()
+    heard.add(GW1, [_packet("09CAFE000011", 300)])
+    heard.add(GW1, [_packet("09CAFE000012", 100)])
+    heard.add(GW1, [_packet("09CAFE000011", 300)])  # heard again
+    heard.add(GW1, [_packet("09CAFE000013", 200)])
+
+    assert {s.packet.device_id for s in heard.newest_first()} == {
+        "09CAFE000011",
+        "09CAFE000013",
+    }
+
+
+def test_route_reports_all_heard() -> None:
+    """Every decoded message is heard, also of types without a known layout."""
+    heard: list = []
+    route = gateways.gateway_route(
+        _settings(), lambda readings: None, on_heard=heard.extend
+    )
+    now = int(time.time())
+
+    route.on_upload(
+        "C0",
+        type09_block(SENSOR, now, 1, 20.0, 15.0, 50)
+        + sensor_block(SWITCH, now, bytes(4)),
+    )
+    route.on_upload("00", bytes(15))
+
+    assert [packet.device_id for packet in heard] == [SENSOR, SWITCH]
+
+
+def test_mock_neighbours() -> None:
+    """The mock's --neighbours: an MA10300, an MA10100, and unreadable values."""
+    packets = [decode_block(block) for block in neighbour_blocks(int(time.time()), 1)]
+
+    assert [
+        [m for m, _ in find_models_for_sensor_type(p.sensor_type, dict(p.measurement))]
+        for p in packets
+        if p.supported
+    ] == [["MA10300"], ["MA10100"]]
+    assert [p.device_id for p in packets if not p.supported] == ["17CAFE00AA03"]
+
+
+@pytest.mark.parametrize(
+    ("measurement", "models", "text"),
+    [
+        (
+            {"ts": 1, "t1": 21.4, "t2": 19.0, "h": 40.0},
+            ["MA10300"],
+            "21.4 °C, 19 °C, 40 %",
+        ),
+        # Sensor errors left out
+        ({"t1": 21.4, "t2": NOT_CONNECTED, "h": 40.0}, ["MA10300"], "21.4 °C, 40 %"),
+        ({"t1": OUT_OF_RANGE, "h": 40.0}, ["MA10200"], "40 %"),
+        # The MA10350's t2 is its water detector
+        ({"t1": 21.4, "t2": 1, "h": 40.0}, ["MA10350"], "21.4 °C, 40 %"),
+        # At most 4
+        (
+            {f"t{n}": float(n) for n in range(1, 5)} | {"h1": 50.0},
+            ["TFA_30.3060.01:IT"],
+            "1 °C, 2 °C, 3 °C, 4 °C",
+        ),
+        ({"ap": 1013.2, "ws": 3.6, "r": 12.4}, [], "1013.2 hPa, 12.4 mm, 3.6 m/s"),
+    ],
+)
+def test_heard_values(measurement: dict, models: list[str], text: str) -> None:
+    """The values in the list of heard sensors."""
+    candidates = [(model_id, DEVICE_MODELS[model_id]) for model_id in models]
+
+    assert config_flow._heard_values(measurement, candidates) == text

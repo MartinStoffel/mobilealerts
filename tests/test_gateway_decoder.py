@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from custom_components.mobile_alerts.device import DEVICE_MODELS
+from custom_components.mobile_alerts.device import DEVICE_MODELS, MODEL_SENSOR_TYPES
 from custom_components.mobile_alerts.local.decoder import (
     BLOCK_SIZE,
     NOT_CONNECTED,
@@ -324,26 +324,6 @@ def test_types_without_layout() -> None:
     assert set(API_KEYS) - SUPPORTED_TYPES == {0x17, 0x20}
 
 
-# Sensor type of the models in device.py (python-mobilealerts' table; type 17
-# from the API documentation)
-TYPE_OF_MODEL = {
-    "MA10120": 0x01,
-    "MA10100": 0x02,
-    "MA10200": 0x03,
-    "MA10350": 0x04,
-    "MA10700": 0x06,
-    "MA10410": 0x07,
-    "MA10650": 0x08,
-    "MA10300": 0x09,
-    "MA10660": 0x0B,
-    "MA10450": 0x0F,
-    "MA10800": 0x10,
-    "TFA_30.3060.01:IT": 0x11,
-    "MA10230": 0x12,
-    "MA10880": 0x15,
-    "MA10870": 0x17,
-    "MA10238": 0x18,
-}
 # Model keys that local readings don't have
 MODEL_KEYS_NOT_DECODED = {
     "MA10880": {"kp1c", "kp2c", "kp3c", "kp4c"},
@@ -351,13 +331,13 @@ MODEL_KEYS_NOT_DECODED = {
 }
 
 
-@pytest.mark.parametrize("model_id", sorted(TYPE_OF_MODEL))
+@pytest.mark.parametrize("model_id", sorted(MODEL_SENSOR_TYPES))
 def test_model_entities_get_local_values(model_id: str) -> None:
     """A model's entities find their keys in local readings, gaps listed."""
     decoded = {
         key
         for _, block, expected in VECTORS
-        if decode_block(block).sensor_type == TYPE_OF_MODEL[model_id]
+        if decode_block(block).sensor_type == MODEL_SENSOR_TYPES[model_id]
         for key in expected
     }
 

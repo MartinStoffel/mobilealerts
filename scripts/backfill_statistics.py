@@ -106,6 +106,18 @@ DEFAULT_TOLERANCES: dict[str, float] = {
     "ppm": 10.0,
     "m/s": 0.3,
 }
+# Units Home Assistant's statistics can have for a cloud unit: its unit class
+# (Home Assistant converts its statistics to the cloud's unit for the
+# comparison) and the units of that class with a fixed conversion. Others
+# (e.g. Beaufort) are left out.
+CONVERTIBLE: dict[str, tuple[str, frozenset[str]]] = {
+    "°C": ("temperature", frozenset({"°C", "°F", "K"})),
+    "hPa": (
+        "pressure",
+        frozenset({"hPa", "Pa", "kPa", "mbar", "bar", "cbar", "mmHg", "inHg", "psi"}),
+    ),
+    "m/s": ("speed", frozenset({"m/s", "km/h", "mph", "kn", "ft/s"})),
+}
 # Units as the page shows them
 PAGE_UNITS: dict[str, str] = {
     "C": "°C",
@@ -810,6 +822,7 @@ class Entity:
     key: str
     unit: str
     unit_class: str | None = None
+    ha_unit: str | None = None  # of its statistics, if convertible
     missing: int = 0
     same: int = 0
     differs: int = 0
@@ -934,13 +947,18 @@ async def _async_read_home_assistant(
             report.skipped.append(f"{entity.entity_id}: a sum in HA")
         elif item.get("mean_type", 1 if item.get("has_mean") else 0) != 1:
             report.skipped.append(f"{entity.entity_id}: not an arithmetic mean in HA")
-        elif unit != entity.unit:
-            report.skipped.append(
-                f"{entity.entity_id}: unit {unit} in HA, the cloud has {entity.unit}"
-            )
         else:
-            entity.unit_class = item.get("unit_class")
-            report.entities.append(entity)
+            unit_class, units = CONVERTIBLE.get(
+                entity.unit, (None, frozenset({entity.unit}))
+            )
+            if unit not in units:
+                report.skipped.append(
+                    f"{entity.entity_id}: unit {unit} in HA, not convertible"
+                    f" from the cloud's {entity.unit}"
+                )
+            else:
+                entity.unit_class, entity.ha_unit = unit_class, unit
+                report.entities.append(entity)
     return report
 
 
@@ -1271,6 +1289,16 @@ def format_report(report: Report) -> str:
             f"{unit} {value:g}" for unit, value in report.tolerances.items()
         )
         lines.append(f"  Same: mean, min and max within {tolerances}.")
+        if converted := [
+            f"{entity.entity_id} ({entity.ha_unit})"
+            for entity in report.entities
+            if entity.ha_unit not in (None, entity.unit)
+        ]:
+            lines.append(
+                "  Compared in the cloud's units; converted from Home Assistant's: "
+                + ", ".join(converted)
+                + "."
+            )
     elif not report.skipped:
         lines += ["", "No MOBILE-ALERTS entities with statistics found."]
     if report.skipped:

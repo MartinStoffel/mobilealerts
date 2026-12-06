@@ -1010,7 +1010,7 @@ async def test_report(
         "090005AC99E4t1": "sensor.office_temperature",  # disabled
         f"{VIEWER_DEAD_DEVICE}t1": "sensor.old_temperature",  # no API reading
         "0E0005AC9900t1": "sensor.neighbour_temperature",  # not on the phone
-        "107EEEB46F00t1": "sensor.pond_temperature",  # °F in HA's statistics
+        "0B0005AC99E6ws": "sensor.roof_wind_speed",  # Beaufort in HA
         "107EEEB46F00h": "sensor.pond_humidity",  # a sum in HA's statistics
         "107EEEB46F00t2": "sensor.pond_cable",  # no mean in HA's statistics
     }
@@ -1056,10 +1056,17 @@ async def test_report(
             "max": expected[moment].max,
         }
 
+    def fahrenheit(row):
+        return {
+            key: value * 1.8 + 32 if key != "start" else value
+            for key, value in row.items()
+        }
+
+    # In °F: Home Assistant converts its statistics to the cloud's °C
     async_import_statistics(
         hass,
-        _metadata("sensor.kitchen_temperature", "°C", "temperature"),
-        [stat(same), stat(differs, 2.0)],
+        _metadata("sensor.kitchen_temperature", "°F", "temperature"),
+        [fahrenheit(stat(same)), fahrenheit(stat(differs, 2.0))],
     )
     for entity_id in (
         "sensor.kitchen_humidity",
@@ -1074,7 +1081,7 @@ async def test_report(
         )
     one = {"start": start - timedelta(days=3), "mean": 1, "min": 1, "max": 1}
     async_import_statistics(
-        hass, _metadata("sensor.pond_temperature", "°F", "temperature"), [one]
+        hass, _metadata("sensor.roof_wind_speed", "Beaufort", None), [one]
     )
     async_import_statistics(
         hass,
@@ -1135,7 +1142,10 @@ async def test_report(
         "sensor.old_temperature: the API has no reading",
         "sensor.pond_cable: not an arithmetic mean in HA",
         "sensor.pond_humidity: a sum in HA",
-        "sensor.pond_temperature: unit °F in HA, the cloud has °C",
+        (
+            "sensor.roof_wind_speed: unit Beaufort in HA, not convertible from the "
+            "cloud's m/s"
+        ),
     ]
     # Start page, overview, the device's page and its month
     assert (report.requests, pauses) == (4, [2.0, 2.0, 2.0])
@@ -1164,6 +1174,10 @@ async def test_report(
     assert (
         f"sensor.kitchen_temperature {differs.astimezone(report.time_zone):%Y-%m-%d %H:%M}"
         in text
+    )
+    assert (
+        "Compared in the cloud's units; converted from Home Assistant's: "
+        "sensor.kitchen_temperature (°F)." in text
     )
     assert VIEWER_PHONE_ID not in text
     assert VENDOR_ID not in text

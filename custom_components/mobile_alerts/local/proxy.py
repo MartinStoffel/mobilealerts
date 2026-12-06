@@ -155,7 +155,8 @@ class ProxyServer:
         try:
             # IPv4 only: gateways have no IPv6
             await web.TCPSite(runner, "0.0.0.0", self.port).start()
-        except OSError:
+        except BaseException:
+            # Also when cancelled: the port may be bound already
             await runner.cleanup()
             raise
         self._runner = runner
@@ -393,22 +394,30 @@ async def async_get_proxy_server(hass: HomeAssistant, port: int) -> ProxyServer:
     servers: dict[int, ProxyServer | asyncio.Future[ProxyServer]] = (
         hass.data.setdefault(DOMAIN, {}).setdefault(PROXY_SERVERS, {})
     )
-    existing = servers.get(port)
-    if isinstance(existing, ProxyServer):
-        return existing
-    if existing is not None:
+    while (existing := servers.get(port)) is not None:
+        if isinstance(existing, ProxyServer):
+            return existing
         # Being started by another caller
-        return await asyncio.shield(existing)
+        try:
+            return await asyncio.shield(existing)
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if not existing.cancelled() or (task is not None and task.cancelling()):
+                raise
+            # That caller was cancelled, not this one: start it here
     starting: asyncio.Future[ProxyServer] = hass.loop.create_future()
     servers[port] = starting
     server = ProxyServer(hass, port)
     try:
         await server.async_start()
-    except OSError as err:
+    except BaseException as err:
         del servers[port]
-        starting.set_exception(err)
-        # Nobody else may be waiting: don't log "exception never retrieved"
-        starting.exception()
+        if isinstance(err, asyncio.CancelledError):
+            starting.cancel()
+        else:
+            starting.set_exception(err)
+            # Nobody else may be waiting: don't log "exception never retrieved"
+            starting.exception()
         raise
     servers[port] = server
     starting.set_result(server)

@@ -4,6 +4,7 @@ Gateways are played by tests/mock_gateway.py (raw HTTP as the gateway sends
 it, through its proxy); the cloud by tests/mock_api_server.py.
 """
 
+import asyncio
 import json
 import logging
 import socket
@@ -400,6 +401,40 @@ async def test_started_once_when_asked_together(
 
     assert await first is await second
     await (await first).async_stop()
+
+
+async def test_cancelled_start_leaves_nothing_behind(
+    hass: HomeAssistant, socket_enabled: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelled while starting (e.g. the dialog was closed): port free again.
+
+    A caller waiting for that start then starts the server itself.
+    """
+    port = free_port()
+    listening = asyncio.Event()
+    start = aiohttp.web.TCPSite.start
+
+    async def start_and_hang(site: aiohttp.web.TCPSite) -> None:
+        await start(site)
+        listening.set()
+        await asyncio.Event().wait()  # cancelled here, with the port bound
+
+    monkeypatch.setattr(aiohttp.web.TCPSite, "start", start_and_hang)
+    first = hass.async_create_task(async_get_proxy_server(hass, port))
+    await listening.wait()
+    waiting = hass.async_create_task(async_get_proxy_server(hass, port))
+    await asyncio.sleep(0)
+    monkeypatch.setattr(aiohttp.web.TCPSite, "start", start)
+
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    async with asyncio.timeout(5):
+        server = await waiting
+
+    assert hass.data["mobile_alerts"][PROXY_SERVERS][port] is server
+    assert server.port == port
+    await server.async_stop()
 
 
 # --- Capture -----------------------------------------------------------------

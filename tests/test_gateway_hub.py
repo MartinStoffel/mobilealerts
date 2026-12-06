@@ -36,9 +36,6 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
-from pytest_homeassistant_custom_component.components.diagnostics import (
-    get_diagnostics_for_config_entry,
-)
 
 from custom_components import mobile_alerts
 from custom_components.mobile_alerts import (
@@ -2266,6 +2263,20 @@ async def test_sensors_not_set_up(
     assert hass.states.get(gateway_entity(hass, "sensors_not_set_up")).state == "1"
 
 
+async def _download_diagnostics(hass: HomeAssistant, hass_client, entry) -> dict:
+    """The entry's diagnostics, as "Download diagnostics" gets them.
+
+    pytest-homeassistant-custom-component's get_diagnostics_for_config_entry
+    does the same, but its versions for HA 2025.3 don't have it.
+    """
+    assert await async_setup_component(hass, "diagnostics", {})
+    await hass.async_block_till_done()
+    client = await hass_client()
+    response = await client.get(f"/api/diagnostics/config_entry/{entry.entry_id}")
+    assert response.status == 200
+    return (await response.json())["data"]
+
+
 async def test_diagnostics(
     hass: HomeAssistant, lan: MockGateways, mock_api, hass_client
 ) -> None:
@@ -2277,7 +2288,7 @@ async def test_diagnostics(
     await _send_damaged(lan, 5)
     await hass.async_block_till_done()
 
-    result = await get_diagnostics_for_config_entry(hass, hass_client, entry)
+    result = await _download_diagnostics(hass, hass_client, entry)
 
     text = json.dumps(result)
     for private in (GW1, "803D4E01", "3D4E01", SENSOR, LOCAL, "192.168.1.1"):

@@ -69,6 +69,7 @@ from custom_components.mobile_alerts.local.decoder import (
     NOT_CONNECTED,
     OUT_OF_RANGE,
     decode_block,
+    decode_blocks,
 )
 from custom_components.mobile_alerts.local.gateway import GatewayConfig, ProxySetting
 from custom_components.mobile_alerts.local.proxy import PROXY_SERVERS
@@ -2548,17 +2549,21 @@ _DAMAGED_TX = itertools.count(1)
 
 
 async def _send_damaged(lan: MockGateways, count: int) -> None:
+    """Damaged messages that fail their checksum, as nearly all do.
+
+    1 in 128 fits by chance; its time, days back, keeps it from being used,
+    but it doesn't count as damaged (an old message may be real).
+    """
     later = int(time.time()) + 10
-    await hear(
-        lan,
-        *(
-            damaged_block(
-                type09_block(SENSOR, later, next(_DAMAGED_TX), 22.0, 18.0, 45),
-                OLD_BLOCK,
-            )
-            for _ in range(count)
-        ),
-    )
+    blocks: list[bytes] = []
+    while len(blocks) < count:
+        block = damaged_block(
+            type09_block(SENSOR, later, next(_DAMAGED_TX), 22.0, 18.0, 45),
+            OLD_BLOCK,
+        )
+        if decode_blocks(block) == [None]:
+            blocks.append(block)
+    await hear(lan, *blocks)
 
 
 async def test_damaged_data_notice(

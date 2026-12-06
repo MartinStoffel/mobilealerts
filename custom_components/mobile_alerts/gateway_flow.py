@@ -321,22 +321,39 @@ class GatewaySteps:
     async def async_step_configure(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Point the gateway at Home Assistant and wait for its first message."""
+        """Point the gateway at Home Assistant and wait for its first message.
+
+        If that ends before it waited for anything (the hub stopped while
+        the dialog was open), the next step follows at once: "progress
+        done" without progress shown first makes Home Assistant submit the
+        settings again, without end and without letting anything else run.
+        """
         if self._task is None:
             self._task = self.hass.async_create_task(self._async_configure())
+            if self._task.done():
+                return await self._async_configured(progress=False)
         if not self._task.done():
             return self.async_show_progress(  # type: ignore[attr-defined]
                 step_id="configure",
                 progress_action="configure",
                 progress_task=self._task,
             )
+        return await self._async_configured(progress=True)
+
+    async def _async_configured(self, *, progress: bool) -> FlowResult:
+        """The step after setting the gateway up (self._error: it failed)."""
         task, self._task = self._task, None
+        assert task is not None
         if (err := task.exception()) is not None:
             _LOGGER.error("Unexpected error setting up the gateway: %r", err)
             self._error = "unknown_error"
+        if progress:
+            return self.async_show_progress_done(  # type: ignore[attr-defined]
+                next_step_id="settings" if self._error else "finish"
+            )
         if self._error:
-            return self.async_show_progress_done(next_step_id="settings")  # type: ignore[attr-defined]
-        return self.async_show_progress_done(next_step_id="finish")  # type: ignore[attr-defined]
+            return await self.async_step_settings()
+        return await self.async_step_finish()
 
     async def async_step_finish(
         self, user_input: dict[str, Any] | None = None

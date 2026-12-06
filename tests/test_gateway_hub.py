@@ -205,6 +205,71 @@ async def add_gateway(
     return await submit_settings(hass, result, port, forward=forward), port
 
 
+@pytest.mark.timeout(60)  # it used to loop without end
+async def test_hub_stopped_while_adding_gateway(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """The hub stops while the dialog is open: an error, the gateway untouched."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    result = await start_add_gateway(hass, entry)
+    result = await configure(hass, result, {"next_step_id": "discover"})
+    result = await configure(hass, result, {"gateway": GW1})
+    assert result["step_id"] == "settings"
+    await hass.config_entries.async_unload(entry.entry_id)
+
+    result = await configure(
+        hass, result, {"proxy_host": LOCAL, "proxy_port": free_port(), "forward": True}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "settings"
+    assert result["errors"] == {"base": "hub_not_loaded"}
+    assert not lan.gateway(GW1).config[114]  # its proxy setting untouched
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize(
+    "fails",
+    [
+        "async_get_proxy_server",  # at once: before it waited for anything
+        "async_set_proxy",  # later: while the dialog shows its progress
+    ],
+)
+async def test_unexpected_error_adding_gateway(
+    hass: HomeAssistant,
+    lan: MockGateways,
+    mock_api,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fails: str,
+) -> None:
+    """An unexpected error setting the gateway up: the form again, no gateway."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    result = await start_add_gateway(hass, entry)
+    result = await configure(hass, result, {"next_step_id": "discover"})
+    result = await configure(hass, result, {"gateway": GW1})
+    monkeypatch.setattr(gateway_flow, fails, AsyncMock(side_effect=RuntimeError))
+
+    result = await configure(
+        hass, result, {"proxy_host": LOCAL, "proxy_port": free_port(), "forward": True}
+    )
+    if fails == "async_set_proxy":
+        assert result["type"] is FlowResultType.SHOW_PROGRESS, result
+        await hass.async_block_till_done()
+        result = await configure(hass, result)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "settings"
+    assert result["errors"] == {"base": "unknown_error"}
+    assert "Unexpected error setting up the gateway" in caplog.text
+    assert not [
+        s for s in entry.subentries.values() if s.subentry_type == SUBENTRY_GATEWAY
+    ]
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await hass.async_block_till_done()
+    assert not hass.data[DOMAIN].get(PROXY_SERVERS)  # none left running
+
+
 async def test_first_setup_with_gateway(
     hass: HomeAssistant, lan: MockGateways, mock_api
 ) -> None:

@@ -1250,6 +1250,21 @@ New:
 3. **Add integration** → **Mobile Alerts** → **Add a gateway** → *Search the network* or *Enter its IP address* → your gateway → **Submit**. → After its restart, the entry **Mobile Alerts** with the gateway's device and no others.
 4. Wait a few minutes, then **Add device** → *Choose from what my gateways hear* → your sensors (and neighbours'), with models and values. Add some; their values come from the gateway.
 
+### Fix after 15h — "Add gateway" froze Home Assistant (3.1)
+
+Why: found by the 15h mutation check, in the dialog since 14a. If setting the gateway up failed before it had to wait for anything (the Mobile Alerts entry stopped while the dialog was open, or an unexpected error at once), the dialog said "done" without having shown its progress. Home Assistant then submitted the settings step again and again without letting anything else run: Home Assistant froze and had to be killed.
+
+New: in that case the dialog goes straight to the next step: the settings form again, with the reason.
+
+1. `python -m pytest tests` → all pass. New in `test_gateway_hub.py`: `test_hub_stopped_while_adding_gateway` (before the fix it hung until its 60-second timeout), `test_unexpected_error_adding_gateway` (an unexpected error at once and while the progress shows).
+
+**In Home Assistant (optional, mock or real gateway):**
+
+2. Mobile Alerts entry → **Add gateway** → find a gateway → stop at the settings form (don't submit yet).
+3. In a second browser tab: the Mobile Alerts entry → ⋮ → **Disable**.
+4. Back in the first tab: **Submit**. → The form again, with "Mobile Alerts isn't running" (or the dialog closes). Home Assistant keeps responding. Before the fix it froze here.
+5. Enable the entry again.
+
 ---
 
 ## Environment Variables

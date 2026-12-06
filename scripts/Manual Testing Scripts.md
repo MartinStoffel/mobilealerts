@@ -69,6 +69,8 @@ The integration reads the cloud every 10 minutes. `start-ha.sh` asks for a short
 
 **Phone ID** `123456789012`: the mock also plays the website that **Choose from my phone ID** reads (`MOBILE_ALERTS_WEB_URL`). Any other phone ID is unknown. Like the real website, it answers HTTP 403 to requests without a browser User-Agent.
 
+It also serves each sensor's page with its history (`/Home/MeasurementDetails`), which `scripts/backfill_statistics.py` reads ([4.11](#411-statistics-from-the-cloud)): invented messages every 7 minutes on a daily wave, as far back as the real cloud keeps them (90 days, 18 months for the Pro types 01, 08, 09, 0B, 0E), page times in UTC+01:00. The newest message is the one the mock's API last answered.
+
 **Faults and states** (`/control`), while Home Assistant runs:
 
 ```bash
@@ -77,7 +79,7 @@ curl -X POST localhost:8888/control -d '{"mode": "ok"}'
 curl -X POST localhost:8888/control -d '{"drop": "090005AC99E3"}'          # missing from the answers; "restore" undoes it
 curl -X POST localhost:8888/control -d '{"low_battery": "090005AC99E3"}'   # "battery_ok" undoes it
 curl -X POST localhost:8888/control -d '{"stale": "0B0005AC99E6"}'         # last reading 3 days old; "fresh" undoes it
-curl -X POST localhost:8888/control -d '{"web": "blocked"}'     # phone list: also down (503), changed (no list), ok
+curl -X POST localhost:8888/control -d '{"web": "blocked"}'     # website (403): also busy (429), down (503), changed (no list or table), ok
 curl -X POST localhost:8888/control -d '{"gateway": "http500"}' # forwarded gateway uploads: also timeout, ok
 curl localhost:8888/control                                     # current state
 curl -X POST localhost:8888/control -d '{"reset": true}'        # everything back to normal
@@ -90,7 +92,7 @@ Several keys can go in one call, e.g. `{"mode": "ok", "restore": "090005AC99E3"}
 ```bash
 curl -s -X POST localhost:8888/control -d '{"clear_requests": true}'; echo   # empty it
 # one line per request: time (UTC), mode, device IDs; then the website requests
-curl -s localhost:8888/requests | python3 -c 'import json, sys; d = json.load(sys.stdin); [print("api", r["time"][11:19], r["mode"], ",".join(r["deviceids"])) for r in d["requests"]]; [print("web", r["time"][11:19], r["method"], "browser" if r["browser"] else "NOT A BROWSER", r["web"]) for r in d["web_requests"]]'
+curl -s localhost:8888/requests | python3 -c 'import json, sys; d = json.load(sys.stdin); [print("api", r["time"][11:19], r["mode"], ",".join(r["deviceids"])) for r in d["requests"]]; [print("web", r["time"][11:19], r["method"], r["path"], "browser" if r["browser"] else "NOT A BROWSER", r["web"]) for r in d["web_requests"]]'
 # forwarded gateway uploads
 curl -s localhost:8888/requests | python3 -m json.tool | grep -A8 gateway_uploads
 ```
@@ -143,6 +145,7 @@ tr '\0' '\n' < /proc/$(cat /tmp/ha_server.pid)/environ | grep MOBILE_ALERTS
 - `scripts/fake_config_entry.py foreign|newer`: adds an entry this version can't use: one from another integration, or one from a newer version. Run it while Home Assistant is stopped.
 - `scripts/discover_gateways.py [--target IP] [--port PORT]`: lists the gateways and their settings. It only reads, never writes; plain `python3`, no Home Assistant needed.
 - `scripts/anonymise_capture.py LOG -o FILE`: turns the captured uploads in a log into test data with invented IDs ([4.7.9](#479-capture-for-a-bug-report)).
+- `scripts/backfill_statistics.py`: compares Home Assistant's hourly statistics with the cloud's history; only reads ([4.11](#411-statistics-from-the-cloud), [5.3](#53-statistics-from-the-real-cloud), `docs/backfill.md`).
 
 ---
 
@@ -536,6 +539,37 @@ Check:
 - the CHANGELOG date is the release date;
 - it makes sense to someone who doesn't know the code.
 
+### 4.11 Statistics from the cloud
+
+[mock] `scripts/backfill_statistics.py` is a separate script, not part of the integration ([docs/backfill.md](../docs/backfill.md)). It only reads: nothing is written to Home Assistant, so this needs no restart.
+
+1. **Setup.** Home Assistant runs with the mock and has had some devices for 2 hours or more (statistics are hourly; the last 2 hours aren't compared). Profile → **Security** → **Long-lived access tokens** → **Create token**. In a second terminal, in the repository:
+
+   ```bash
+   export HA_TOKEN='the token'
+   export MOBILE_ALERTS_WEB_URL=http://localhost:8888
+   export MOBILE_ALERTS_API_URL=http://localhost:8888/api/pv1/device/lastmeasurement
+   export MOBILE_ALERTS_PHONE_ID=123456789012
+   curl -s -X POST localhost:8888/control -d '{"clear_requests": true}'; echo
+   .venv/bin/python scripts/backfill_statistics.py --url http://localhost:8123 --from <last month, e.g. 2026-11> --pause 1
+   ```
+
+2. **The report.** →
+   - *Website: N requests.* N = 2, plus 3 per device that has entities in Home Assistant (its page and two month pages).
+   - *Page times are UTC+01:00, the time measured.*
+   - Each device with its name from the mock's phone list, e.g. *Küche*, and its columns, e.g. `Temperatur -> sensor.…_temperature`.
+   - *Hours* per entity, from the start of last month until 2 hours ago: mostly *missing*; the hours Home Assistant ran *same* or *differs* (the mock's history is invented apart from its live values).
+   - *Left out*: e.g. rain entities (*rain totals are sums: a later version*), disabled entities.
+   - The last line: *Nothing was written to Home Assistant (this version only reports).* Exit code 0 (`echo $?`).
+   - The phone ID isn't in the output: add `2>&1 | grep -c 123456789012` → `0`.
+   - The request log (the one-liner in [1](#the-mock-cloud)): one `POST /` (the overview), then `/Home/MeasurementDetails`, all *browser*, at least 1 s apart.
+3. **Stops.** Each time `Stopped: … Nothing was written.` and exit code 1:
+   - `{"web": "busy"}` → *the website wants fewer requests (HTTP 429)*; `blocked` → *refused the request (HTTP 403)*; `down` → *answered HTTP 503*; `changed` → *the overview page has changed: no sensor list*. The request log ends at the refused request. Then `{"web": "ok"}`.
+   - `{"mode": "http500"}` → *the API answered HTTP 500*. Then `{"mode": "ok"}`.
+   - `MOBILE_ALERTS_PHONE_ID=999999999999` → *the website doesn't know this phone ID, or it has no sensors*.
+   - `HA_TOKEN=wrong` → *Home Assistant refused the token*. Without `HA_TOKEN` → a hint where to create one.
+   - Ctrl+C while it reads the website → *Stopped. Nothing was written.*
+
 ---
 
 ## 5. With real hardware
@@ -580,6 +614,25 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
 8. **Remove it.** ⋮ → **Delete**. → The gateway's web page shows its original proxy setting again; the app keeps updating.
    - **Not reachable when deleted:** unplug its cable first. → The repair notice appears. Plug it back in → within 10 minutes the setting is back and the notice is gone.
 9. **Capture for a bug report.** Entry ⋮ → **Enable debug logging**, wait for a few uploads, **Disable debug logging** (the browser downloads the log). Run `python3 scripts/anonymise_capture.py <log> -o capture.jsonl` and share only `capture.jsonl`, never the log.
+
+
+### 5.3 Statistics from the real cloud
+
+[cloud] Reads your Home Assistant and the MOBILE-ALERTS website; writes nothing.
+
+1. Create a long-lived token in your Home Assistant. On a computer with Python 3.12+ and aiohttp:
+
+   ```bash
+   export HA_TOKEN='the token'
+   python3 scripts/backfill_statistics.py --url http://<Home Assistant>:8123 --from <last month> --to <last month>
+   ```
+
+   Type the phone ID when asked (it doesn't show). → About (2 + 2 per sensor) × 5 s, then the report:
+   - each sensor with its name from the app and its columns;
+   - per entity about 720–744 hours of last month: *same* where Home Assistant ran, *missing* where it didn't, *differs* small (e.g. under 0.5 °C) and explained by the cloud's measuring times;
+   - nothing in the output is your phone ID.
+2. The app's action log: at most one new *Dashboard Anfrage* for the run.
+3. Don't post the output publicly: it holds your entity IDs and sensor names.
 
 ---
 

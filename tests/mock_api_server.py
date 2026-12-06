@@ -24,21 +24,28 @@ Control endpoints (for manual testing, see "scripts/Manual Testing Scripts.md"):
                       {"battery_ok": "<device id>"}   undo "low_battery"
                       {"stale": "<device id>"}        last reading 3 days old
                       {"fresh": "<device id>"}        undo "stale"
-                      {"web": "ok" | "blocked" | "down" | "changed"}  web viewer
+                      {"web": "ok" | "blocked" | "busy" | "down" | "changed"}  web viewer
                       {"gateway": "ok" | "http500" | "timeout"}  gateway uploads
                       {"clear_requests": true}        empty the request logs
                       {"reset": true}                 back to defaults
     GET  /requests  The last requests: time, requested device ids, mode; the
                     last web viewer requests; the last gateway uploads.
 
-Web viewer (like measurements.mobile-alerts.eu, for "Choose from phone ID"):
+Web viewer (like measurements.mobile-alerts.eu, for "Choose from phone ID"
+and scripts/backfill_statistics.py):
     GET  /          Start page with the phone ID form.
     POST /          phoneid=123456789012: overview of that phone's sensors
                     (VIEWER_SENSORS: invented app names, plus a device the API
                     has no data for). Any other phone ID: the start page again.
-    Like the real site, both answer 403 without a browser User-Agent.
-    Control "web": "blocked" = 403, "down" = 503, "changed" = a page with
-    neither sensors nor form.
+    GET  /Home/MeasurementDetails?deviceid=...   A device's values of today.
+    POST /Home/MeasurementDetails   deviceid, from, to ("dd.mm.yyyy HH:MM"),
+                    area: the values in that range, newest first.
+    Device pages show invented history: a message every 7 minutes on a daily
+    wave, kept 90 days (18 months for types 01, 08, 09, 0B, 0E), page times
+    at UTC+1. The newest row is the device's last reading from the API.
+    Like the real site, all answer 403 without a browser User-Agent.
+    Control "web": "blocked" = 403, "busy" = 429, "down" = 503, "changed" =
+    a page with neither sensors nor form nor table.
 
 Gateway uploads (like www.data199.com, for the gateway proxy, 3.1):
     PUT  /gateway/put   Logs the upload and confirms it with a 24-byte answer
@@ -70,6 +77,7 @@ import copy
 import html
 import json
 import logging
+import math
 import os
 import signal
 import struct
@@ -77,7 +85,7 @@ import sys
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from aiohttp import web
@@ -286,7 +294,35 @@ VIEWER_SENSORS: dict[str, str] = {
     "0F0005AC99F1": "Neuer Sensor",
     VIEWER_DEAD_DEVICE: "Alte Station",
 }
-WEB_MODES = ("ok", "blocked", "down", "changed")
+WEB_MODES = ("ok", "blocked", "busy", "down", "changed")
+
+# Device pages of the web viewer: page time = UTC + offset (CET); invented
+# history, one message every HISTORY_PERIOD seconds on a daily wave.
+VIEWER_UTC_OFFSET = timedelta(hours=1)
+HISTORY_PERIOD = 420
+VIEWER_PRO_TYPES = frozenset({0x01, 0x08, 0x09, 0x0B, 0x0E})
+VIEWER_STANDARD_DAYS = 90
+VIEWER_PRO_DAYS = 548  # 18 months
+# Columns in the real site's order for a weather station: humidity before
+# the second temperature (so tools must not rely on the API's key order)
+VIEWER_COLUMNS: dict[str, tuple[str, str, float]] = {  # label, unit, wave
+    "t1": ("Temperatur", " C", 3.0),
+    "h": ("Luftfeuchte", "%", 5.0),
+    "t2": ("Temperatur Kabel", " C", 2.0),
+    "h3havg": ("Avg Hum 3H", "%", 0.0),
+    "h24havg": ("Avg Hum 24H", "%", 0.0),
+    "h7davg": ("Avg Hum 7D", "%", 0.0),
+    "h30davg": ("Avg Hum 30D", "%", 0.0),
+    "ap": ("Luftdruck", " hPa", 4.0),
+    "ws": ("Windgeschwindigkeit", " m/s", 1.0),
+    "wg": ("Böe", " m/s", 1.5),
+    "wd": ("Windrichtung", "", 0.0),
+    "r": ("Regen", " mm", 0.0),
+    "rf": ("Wippenschläge", "", 0.0),
+    "w": ("Kontakt", "", 0.0),
+}
+# Values the site shows as text (the formats aren't known): flags, contact
+VIEWER_TEXT_VALUES = {("MA10350", "t2"): "nein", ("MA10870", "t2"): "ein"}
 GATEWAY_MODES = ("ok", "http500", "timeout")
 
 
@@ -337,6 +373,9 @@ class MockState:
     web_requests: deque[dict[str, Any]] = field(
         default_factory=lambda: deque(maxlen=REQUEST_LOG_SIZE)
     )
+    # The last measurement the API returned per device: the newest row of
+    # its web viewer page
+    served: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         """Return the state as JSON-serializable dict."""
@@ -391,6 +430,70 @@ def _viewer_overview(phone_id: str) -> str:
     return _viewer_page(sensors, menu)
 
 
+def _viewer_cell(model: str | None, key: str, value: Any) -> str:
+    """A value as the device page shows it: "21,3 C", "45,0%", text for flags."""
+    if (model, key) in VIEWER_TEXT_VALUES:
+        return VIEWER_TEXT_VALUES[(model, key)]
+    if key == "w":
+        return "offen" if value else "geschlossen"
+    if key == "wd":
+        return "SO"
+    unit = VIEWER_COLUMNS[key][1]
+    if key == "rf":
+        return f"{int(value)}{unit}"
+    return f"{value:.1f}".replace(".", ",") + unit
+
+
+def _viewer_details(
+    device_id: str,
+    columns: list[str],
+    rows: list[tuple[float, list[str]]],
+    start: datetime,
+    end: datetime,
+    area: str,
+) -> str:
+    """A device page: the form (hidden fields, range, area) and the table."""
+    head = "".join(
+        f'<th class="measurement">{html.escape(VIEWER_COLUMNS[key][0])}</th>'
+        for key in columns
+    )
+    body = "\n".join(
+        '<tr><td class="timestamp">'
+        + (datetime.fromtimestamp(stamp, timezone.utc) + VIEWER_UTC_OFFSET).strftime(
+            "%d.%m.%Y %H:%M:%S"
+        )
+        + "</td>"
+        + "".join(f'<td class="measurement">{html.escape(cell)}</td>' for cell in cells)
+        + "</tr>"
+        for stamp, cells in rows
+    )
+    areas = "".join(
+        f'<label class="btn btn-default"><input id="area{n}" name="area" '
+        f'type="radio" value="{value}"{" checked" if value == area else ""}>'
+        f"{label}</label>"
+        for n, (value, label) in enumerate(
+            (("day", "Tag"), ("week", "Woche"), ("month", "Monat")), 1
+        )
+    )
+    return _viewer_page(
+        f"""<form class="form-inline" id="MeasurementDetails" method="post">
+<div class="well">
+<input id="deviceid" name="deviceid" type="hidden" value="{device_id}">
+<input id="vendorid" name="vendorid" type="hidden" value="00000000-0000-0000-0000-000000000000">
+<input id="appbundle" name="appbundle" type="hidden" value="de.synertronixx.remotemonitor">
+<input id="from" name="from" type="text" value="{start:%d.%m.%Y %H:%M}">
+<input id="to" name="to" type="text" value="{end:%d.%m.%Y %H:%M}">
+<div id="areapanel" class="btn-group">{areas}</div>
+<button class="btn btn-primary" type="submit" name="command" value="refresh">Aktualisieren</button>
+</div>
+<table class="table table-striped">
+<tr><th class="timestamp">Zeitpunkt</th>{head}</tr>
+{body}
+</table>
+</form>"""
+    )
+
+
 class MockAPIServer:
     """Mock Mobile Alerts API Server."""
 
@@ -399,6 +502,7 @@ class MockAPIServer:
         self.port = port
         self.timeout_delay = timeout_delay
         self.state = MockState()
+        self.history_period = HISTORY_PERIOD
         self.app = web.Application()
         self.runner = None
         self.site = None
@@ -414,6 +518,8 @@ class MockAPIServer:
         self.app.router.add_get("/requests", self.handle_requests)
         self.app.router.add_get("/", self.handle_viewer_start)
         self.app.router.add_post("/", self.handle_viewer_form)
+        self.app.router.add_get("/Home/MeasurementDetails", self.handle_viewer_details)
+        self.app.router.add_post("/Home/MeasurementDetails", self.handle_viewer_details)
         self.app.router.add_put("/gateway/put", self.handle_gateway_put)
 
     def _device_payload(self, device_id: str, now: int) -> dict[str, Any]:
@@ -438,6 +544,7 @@ class MockAPIServer:
             value = measurement.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 measurement[key] = round(value + drift, 1)
+        self.state.served[device_id] = copy.deepcopy(measurement)
         return device_data
 
     async def handle_api(self, request: web.Request) -> web.Response:
@@ -614,13 +721,15 @@ class MockAPIServer:
             {
                 "time": datetime.now(timezone.utc).isoformat(),
                 "method": request.method,
+                "path": request.path,
                 "browser": browser,
                 "web": self.state.web,
             }
         )
         _LOGGER.info(
-            "Web viewer: %s / (browser=%s, web=%s)",
+            "Web viewer: %s %s (browser=%s, web=%s)",
             request.method,
+            request.path,
             browser,
             self.state.web,
         )
@@ -630,6 +739,8 @@ class MockAPIServer:
                 text=_viewer_page("<h1>403 Forbidden</h1>"),
                 content_type="text/html",
             )
+        if self.state.web == "busy":
+            return web.Response(status=429, text="Too Many Requests")
         if self.state.web == "down":
             return web.Response(status=503, text="Service Unavailable")
         if self.state.web == "changed":
@@ -656,6 +767,95 @@ class MockAPIServer:
                 content_type="text/html",
             )
         return web.Response(text=_viewer_overview(phone_id), content_type="text/html")
+
+    def viewer_history(
+        self, device_id: str, start: float, end: float
+    ) -> list[tuple[float, dict[str, Any]]]:
+        """A device's messages from start to end (UTC seconds), oldest first.
+
+        Invented: one every history_period seconds on a daily wave around the
+        device's values, within what the cloud keeps. Ends with the device's
+        last reading from the API, if it was asked for.
+        """
+        device = TEST_DEVICES[device_id]
+        now = time.time()
+        served = self.state.served.get(device_id)
+        days = (
+            VIEWER_PRO_DAYS
+            if int(device_id[:2], 16) in VIEWER_PRO_TYPES
+            else VIEWER_STANDARD_DAYS
+        )
+        start = max(start, now - days * 86400)
+        last = min(end, served["ts"] if served else now)
+        period = self.history_period
+        phase = int(device_id, 16) % period
+        stamp = math.ceil((start - phase) / period) * period + phase
+        history = []
+        while stamp < last:
+            wave = math.sin(2 * math.pi * (stamp % 86400) / 86400)
+            values = {
+                key: round(value + VIEWER_COLUMNS[key][2] * wave, 1)
+                if isinstance(value, float)
+                else value
+                for key, value in device["measurement"].items()
+                if key in VIEWER_COLUMNS
+            }
+            history.append((float(stamp), values))
+            stamp += period
+        if served and start <= served["ts"] < end:
+            history.append(
+                (
+                    float(served["ts"]),
+                    {key: served[key] for key in served if key in VIEWER_COLUMNS},
+                )
+            )
+        return history
+
+    async def handle_viewer_details(self, request: web.Request) -> web.Response:
+        """A device page: today's values (GET) or a range from the form (POST)."""
+        if (refusal := self._viewer_refusal(request)) is not None:
+            return refusal
+        # Page times: the page's clock read as UTC (page time = UTC + offset)
+        if request.method == "GET":
+            device_id = request.query.get("deviceid", "")
+            today = (datetime.now(timezone.utc) + VIEWER_UTC_OFFSET).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+            start, end, area = today, today + timedelta(days=1), "day"
+        else:
+            form = await request.post()
+            device_id = str(form.get("deviceid", ""))
+            try:
+                start, end = (
+                    datetime.strptime(
+                        f"{form.get(name, '')} +0000", "%d.%m.%Y %H:%M %z"
+                    )
+                    for name in ("from", "to")
+                )
+            except ValueError:
+                return web.Response(status=400, text="Bad Request")
+            area = str(form.get("area", "day"))
+        model = (TEST_DEVICES.get(device_id) or {}).get("model")
+        columns = [
+            key
+            for key in VIEWER_COLUMNS
+            if key in (TEST_DEVICES.get(device_id) or {}).get("measurement", {})
+        ]
+        rows = []
+        if device_id in TEST_DEVICES:
+            utc_start, utc_end = (
+                (moment - VIEWER_UTC_OFFSET).timestamp() for moment in (start, end)
+            )
+            rows = [
+                (stamp, [_viewer_cell(model, key, values.get(key)) for key in columns])
+                for stamp, values in reversed(
+                    self.viewer_history(device_id, utc_start, utc_end)
+                )
+            ]
+        return web.Response(
+            text=_viewer_details(device_id, columns, rows, start, end, area),
+            content_type="text/html",
+        )
 
     async def handle_register(self, request: web.Request) -> web.Response:
         """Handle device registration."""

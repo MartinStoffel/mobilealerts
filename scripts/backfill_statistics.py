@@ -1,0 +1,1307 @@
+#!/usr/bin/env python3
+"""Fill Home Assistant's long-term statistics from the MOBILE-ALERTS web viewer.
+
+This version only reports: it compares the cloud's history with Home
+Assistant's hourly statistics and writes nothing. See docs/backfill.md.
+
+What it does:
+1. Reads Home Assistant over its WebSocket API (a long-lived token): the
+   MOBILE-ALERTS entities (unique ID = device ID + value key), their statistics
+   metadata and their hourly statistics.
+2. Reads the web viewer (https://measurements.mobile-alerts.eu) with the phone
+   ID: the overview, then per device its page and one page per month. The
+   cloud keeps 90 days, 18 months for Pro sensors (types 01, 08, 09, 0B, 0E).
+3. Finds the columns and the page's time offset by looking for the device's
+   last reading from the documented API among the rows.
+4. Computes hourly mean, min and max the way Home Assistant does, and compares
+   them with Home Assistant's hours: missing, same, differs, HA only.
+
+The web viewer is a website, not an API. It answers only browsers, so the
+requests carry one fixed browser identity, one at a time with a pause. The run
+stops at the first refusal (HTTP 403 or 429) or changed page: no workarounds.
+The cloud logs the overview query in the app's action log (one entry per run).
+
+The phone ID is asked for (hidden input) or read from MOBILE_ALERTS_PHONE_ID,
+used for the overview and never stored, logged or printed. Neither is the
+token (HA_TOKEN) nor the website's vendor ID.
+
+Needs Python 3.12+ and aiohttp (Home Assistant's own environment has both).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import calendar
+import getpass
+import itertools
+import os
+import re
+import statistics
+import sys
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from html.parser import HTMLParser
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import aiohttp
+
+WEB_URL = "https://measurements.mobile-alerts.eu"
+API_URL = "https://www.data199.com/api/pv1/device/lastmeasurement"
+# Testing aids, as in the integration (e.g. tests/mock_api_server.py)
+WEB_URL_ENV = "MOBILE_ALERTS_WEB_URL"
+API_URL_ENV = "MOBILE_ALERTS_API_URL"
+TOKEN_ENV = "HA_TOKEN"
+PHONE_ID_ENV = "MOBILE_ALERTS_PHONE_ID"
+DEFAULT_HA_URL = "http://homeassistant.local:8123"
+
+# The add dialog's browser identity (web_viewer.py), in German: the only
+# format seen from the website. Fixed: nothing rotates.
+BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.0) "
+        "Gecko/20100101 Firefox/161.0"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "de-DE,de;q=0.8,en;q=0.5",
+}
+
+PAUSE = 5.0  # seconds between two website requests
+REQUEST_TIMEOUT = 60  # a month page takes about 1 s and is about 1.3 MB
+
+# How long the cloud keeps data (the web viewer's start page)
+STANDARD_DAYS = 90
+PRO_MONTHS = 18
+PRO_TYPES = frozenset({0x01, 0x08, 0x09, 0x0B, 0x0E})
+
+RECENT_HOURS = 2  # Home Assistant may still be compiling these hours
+HOLD_PERIODS = 6  # a reading counts for at most 6 send intervals of its sensor
+MAX_OFFSET = 14 * 3600  # seconds between page time and UTC, at most
+WINDOW = timedelta(minutes=5)  # Home Assistant's short-term statistics
+
+# Values of the integration's entities with a mean, by entity key (the unique
+# ID is device ID + key), with their unit on the page and in the API.
+MEAN_KEYS: dict[str, str] = {
+    **{f"t{n}": "°C" for n in range(1, 5)},
+    **{key: "%" for key in ("h", "h1", "h2", "h3", "h4")},
+    "ap": "hPa",
+    "ppm": "ppm",
+    "ws": "m/s",
+    "wg": "m/s",
+}
+# Entities with statistics this version leaves out, and why
+LATER_KEYS: dict[str, str] = {
+    "r": "rain totals are sums: a later version",
+    "rf": "rain flip counts are sums: a later version",
+    "wd_degrees": "wind direction: the page's format isn't known yet",
+}
+DEFAULT_TOLERANCES: dict[str, float] = {
+    "°C": 0.2,
+    "%": 1.0,
+    "hPa": 0.3,
+    "ppm": 10.0,
+    "m/s": 0.3,
+}
+# Units as the page shows them
+PAGE_UNITS: dict[str, str] = {
+    "C": "°C",
+    "°C": "°C",
+    "%": "%",
+    "hPa": "hPa",
+    "ppm": "ppm",
+    "m/s": "m/s",
+    "mm": "mm",
+}
+# API keys in the order columns of the same unit are matched when values tie
+KEY_ORDER = (
+    *(f"t{n}" for n in range(1, 5)),
+    "h",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h3havg",
+    "h24havg",
+    "h7davg",
+    "h30davg",
+    "ap",
+    "ppm",
+    "ws",
+    "wg",
+    "r",
+    "rr",
+)
+VALUE_TOLERANCE = 0.051  # page and API both round to 0.1
+
+_DEVICE_ID = re.compile(r"[0-9A-F]{12}")
+_UNIQUE_ID = re.compile(r"([0-9A-F]{12})(.+)")
+_VALUE = re.compile(r"([+-]?\d+(?:[.,]\d+)?)\s*(\S*)")
+_PAGE_TIME = "%d.%m.%Y %H:%M:%S"
+_FORM_TIME = "%d.%m.%Y %H:%M"
+
+
+class StopError(Exception):
+    """The run stops; the message says why."""
+
+
+class WebsiteError(StopError):
+    """The website refused, failed or changed."""
+
+
+class UnknownPhoneIdError(StopError):
+    """The website doesn't know the phone ID."""
+
+
+class HomeAssistantError(StopError):
+    """Home Assistant refused or failed a request."""
+
+
+class ApiError(StopError):
+    """The documented API failed."""
+
+
+# --- Values -----------------------------------------------------------------
+
+
+def api_unit(key: str) -> str | None:
+    """The unit of an API value (None: not a number with a unit)."""
+    if re.fullmatch(r"t\d", key):
+        return "°C"
+    if re.fullmatch(r"h\d?|h\d+[hd]avg", key):
+        return "%"
+    return {"ap": "hPa", "ppm": "ppm", "ws": "m/s", "wg": "m/s", "r": "mm"}.get(key)
+
+
+def parse_value(cell: str) -> tuple[float, str] | None:
+    """A page cell as (value, unit): "-9,9 C" -> (-9.9, "°C"). None: unreadable."""
+    text = cell.replace("−", "-").replace("\xa0", " ").strip()
+    match = _VALUE.fullmatch(text)
+    if match is None or (unit := PAGE_UNITS.get(match.group(2))) is None:
+        return None
+    return float(match.group(1).replace(",", ".")), unit
+
+
+def page_time(text: str) -> datetime:
+    """A page time ("05.12.2026 23:56:12") on the page clock.
+
+    The page clock is the page's time read as UTC, as the site's own form
+    epochs are: real UTC = page clock - the page's offset.
+    """
+    return datetime.strptime(f"{text} +0000", f"{_PAGE_TIME} %z")
+
+
+def page_clock(day: date) -> datetime:
+    """The start of a day on the page clock."""
+    return datetime(day.year, day.month, day.day, tzinfo=UTC)
+
+
+def sensor_type(device_id: str) -> int:
+    """The sensor type: the first byte of the device ID."""
+    return int(device_id[:2], 16)
+
+
+def oldest_month(device_id: str, now: datetime) -> date:
+    """The first month the cloud may still have data of (90 days or 18 months)."""
+    if sensor_type(device_id) in PRO_TYPES:
+        months = now.year * 12 + now.month - 1 - PRO_MONTHS
+        return date(months // 12, months % 12 + 1, 1)
+    return (now - timedelta(days=STANDARD_DAYS)).date().replace(day=1)
+
+
+def oldest_data(device_id: str, now: datetime) -> datetime:
+    """The oldest time the cloud may still have data of."""
+    if sensor_type(device_id) in PRO_TYPES:
+        month = oldest_month(device_id, now)
+        day = min(now.day, calendar.monthrange(month.year, month.month)[1])
+        return now.replace(year=month.year, month=month.month, day=day)
+    return now - timedelta(days=STANDARD_DAYS)
+
+
+def next_month(month: date) -> date:
+    """The first day of the following month."""
+    return date(month.year + month.month // 12, month.month % 12 + 1, 1)
+
+
+def months_between(first: date, last: date) -> list[date]:
+    """First days of the months from first to last, newest first."""
+    months = []
+    while first <= last:
+        months.append(first)
+        first = next_month(first)
+    return months[::-1]
+
+
+# --- Web viewer pages -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Overview:
+    """A phone's sensors on the web viewer, and the fields its links carry."""
+
+    sensors: dict[str, str]  # device id -> name from the app
+    vendor_id: str
+    app_bundle: str
+
+
+@dataclass
+class Table:
+    """A device's measurement table: column labels and rows, newest first."""
+
+    columns: list[str]
+    rows: list[tuple[datetime, list[str]]]  # page clock, value cells
+
+
+class _OverviewParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.sensors: dict[str, str] = {}
+        self.fields: dict[str, str] = {}
+        self.is_overview = False
+        self.has_phone_form = False
+        self._device: str | None = None
+        self._text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        if tag == "input" and attributes.get("name") == "phoneid":
+            self.has_phone_form = True
+        elif tag == "a":
+            href = urlsplit(attributes.get("href") or "")
+            page = href.path.rstrip("/").rsplit("/", 1)[-1].lower()
+            if page == "sensorsoverview":
+                self.is_overview = True
+            elif page == "measurementdetails":
+                query = {key: values[0] for key, values in parse_qs(href.query).items()}
+                device_id = query.get("deviceid", "").upper()
+                if _DEVICE_ID.fullmatch(device_id):
+                    self._device = device_id
+                    self._text = []
+                    for key in ("vendorid", "appbundle"):
+                        if query.get(key):
+                            self.fields.setdefault(key, query[key])
+
+    def handle_data(self, data: str) -> None:
+        if self._device is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._device is not None:
+            self.sensors.setdefault(self._device, " ".join("".join(self._text).split()))
+            self._device = None
+
+
+def parse_overview(page: str) -> Overview:
+    """The sensors of the overview page.
+
+    Raises:
+        UnknownPhoneIdError: the start page with the phone ID form again.
+        WebsiteError: neither an overview nor the start page.
+    """
+    parser = _OverviewParser()
+    parser.feed(page)
+    parser.close()
+    if parser.sensors and {"vendorid", "appbundle"} <= parser.fields.keys():
+        return Overview(
+            parser.sensors, parser.fields["vendorid"], parser.fields["appbundle"]
+        )
+    if parser.is_overview and not parser.sensors:
+        return Overview({}, "", "")
+    if parser.has_phone_form and not parser.sensors:
+        raise UnknownPhoneIdError(
+            "the website doesn't know this phone ID, or it has no sensors"
+        )
+    raise WebsiteError("the overview page has changed: no sensor list")
+
+
+class _TableParser(HTMLParser):
+    """The table whose header has a cell of class "timestamp"."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables: list[tuple[list[str], list[list[str]]]] = []
+        self._depth = 0
+        self._header: list[str] | None = None
+        self._rows: list[list[str]] = []
+        self._row: list[tuple[str, str, str]] | None = None  # tag, class, text
+        self._cell: list[str] | None = None
+        self._cell_tag = ""
+        self._cell_class = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "table":
+            self._depth += 1
+            if self._depth == 1:
+                self._header, self._rows = None, []
+        elif self._depth == 1 and tag == "tr":
+            self._row = []
+        elif self._depth == 1 and tag in ("th", "td") and self._row is not None:
+            self._cell, self._cell_tag = [], tag
+            self._cell_class = dict(attrs).get("class") or ""
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("th", "td") and self._cell is not None and self._row is not None:
+            text = " ".join("".join(self._cell).split())
+            self._row.append((self._cell_tag, self._cell_class, text))
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            if self._row and all(cell[0] == "th" for cell in self._row):
+                if "timestamp" in self._row[0][1].split():
+                    self._header = [cell[2] for cell in self._row]
+            elif self._row:
+                self._rows.append([cell[2] for cell in self._row])
+            self._row = None
+        elif tag == "table" and self._depth:
+            if self._depth == 1 and self._header is not None:
+                self.tables.append((self._header, self._rows))
+            self._depth -= 1
+
+
+def parse_measurements(page: str) -> Table:
+    """The measurement table of a device page (empty: no data in the range).
+
+    Raises:
+        WebsiteError: no measurement table, or rows that can't be read.
+    """
+    parser = _TableParser()
+    parser.feed(page)
+    parser.close()
+    if not parser.tables:
+        raise WebsiteError("the measurement page has changed: no table")
+    header, cells = parser.tables[0]
+    rows = []
+    for row in cells:
+        if len(row) != len(header):
+            raise WebsiteError("the measurement page has changed: rows don't fit")
+        try:
+            time = page_time(row[0])
+        except ValueError:
+            raise WebsiteError(
+                f"the measurement page has changed: time {row[0][:30]!r}"
+            ) from None
+        rows.append((time, row[1:]))
+    return Table(header[1:], rows)
+
+
+# --- Clients ----------------------------------------------------------------
+
+
+class WebViewer:
+    """The web viewer, one request at a time with a pause in between."""
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        pause: float = PAUSE,
+        sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    ) -> None:
+        """Use a session of its own (cookies), for the website only."""
+        self._session = session
+        self._url = url.rstrip("/")
+        self._pause = pause
+        self._sleep = sleep
+        self.requests = 0
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        data: dict[str, str] | None = None,
+        referer: str | None = None,
+    ) -> str:
+        if self.requests:
+            await self._sleep(self._pause)
+        self.requests += 1
+        headers = dict(BROWSER_HEADERS)
+        if method == "POST":
+            headers["Origin"] = self._url
+        if referer is not None:
+            headers["Referer"] = referer
+        try:
+            async with (
+                asyncio.timeout(REQUEST_TIMEOUT),
+                self._session.request(
+                    method, self._url + path, params=params, data=data, headers=headers
+                ) as response,
+            ):
+                if response.status == 403:
+                    raise WebsiteError("the website refused the request (HTTP 403)")
+                if response.status == 429:
+                    raise WebsiteError("the website wants fewer requests (HTTP 429)")
+                if response.status != 200:
+                    raise WebsiteError(f"the website answered HTTP {response.status}")
+                return await response.text()
+        except TimeoutError:
+            raise WebsiteError(
+                f"the website didn't answer within {REQUEST_TIMEOUT} s"
+            ) from None
+        except aiohttp.ClientError as err:
+            # Not the error text: it may hold the URL with the vendor ID
+            raise WebsiteError(
+                f"connection to the website failed ({type(err).__name__})"
+            ) from None
+
+    async def async_overview(self, phone_id: str) -> Overview:
+        """The start page (cookies), then the phone's overview."""
+        await self._request("GET", "/")
+        page = await self._request(
+            "POST", "/", data={"phoneid": phone_id}, referer=f"{self._url}/"
+        )
+        return parse_overview(page)
+
+    def _details(self, overview: Overview, device_id: str) -> dict[str, str]:
+        return {
+            "deviceid": device_id,
+            "vendorid": overview.vendor_id,
+            "appbundle": overview.app_bundle,
+        }
+
+    async def async_device_page(self, overview: Overview, device_id: str) -> Table:
+        """A device's page as the overview links it (today's values)."""
+        page = await self._request(
+            "GET",
+            "/Home/MeasurementDetails",
+            params=self._details(overview, device_id),
+            referer=f"{self._url}/",
+        )
+        return parse_measurements(page)
+
+    async def async_month(
+        self, overview: Overview, device_id: str, month: date
+    ) -> Table:
+        """A device's values of one month (page time), as the form asks for it."""
+        start, end = page_clock(month), page_clock(next_month(month))
+        page = await self._request(
+            "POST",
+            "/Home/MeasurementDetails",
+            data={
+                **self._details(overview, device_id),
+                # The form's epochs are its times read as UTC
+                "fromepoch": str(int(start.timestamp())),
+                "toepoch": str(int(end.timestamp())),
+                "from": start.strftime(_FORM_TIME),
+                "to": end.strftime(_FORM_TIME),
+                "area": "month",
+            },
+            referer=f"{self._url}/Home/MeasurementDetails",
+        )
+        return parse_measurements(page)
+
+
+async def async_last_measurements(
+    session: aiohttp.ClientSession, url: str, device_ids: Iterable[str]
+) -> dict[str, dict[str, Any]]:
+    """The last measurement of each device from the documented API, one request."""
+    try:
+        async with (
+            asyncio.timeout(REQUEST_TIMEOUT),
+            session.post(url, json={"deviceids": ",".join(device_ids)}) as response,
+        ):
+            if response.status == 429:
+                raise ApiError("the API wants fewer requests (HTTP 429): try later")
+            if response.status != 200:
+                raise ApiError(f"the API answered HTTP {response.status}")
+            body = await response.json(content_type=None)
+    except TimeoutError:
+        raise ApiError(f"the API didn't answer within {REQUEST_TIMEOUT} s") from None
+    except (aiohttp.ClientError, ValueError) as err:
+        raise ApiError(f"the API request failed ({type(err).__name__})") from None
+    if not isinstance(body, dict) or not body.get("success"):
+        raise ApiError("the API reported an error")
+    return {
+        device["deviceid"]: device["measurement"]
+        for device in body.get("devices") or []
+        if isinstance(device, dict) and isinstance(device.get("measurement"), dict)
+    }
+
+
+class HomeAssistant:
+    """Home Assistant's WebSocket API."""
+
+    def __init__(self, websocket: aiohttp.ClientWebSocketResponse) -> None:
+        """Use a connection that is authenticated."""
+        self._websocket = websocket
+        self._id = 0
+
+    @classmethod
+    async def async_connect(
+        cls, session: aiohttp.ClientSession, url: str, token: str
+    ) -> HomeAssistant:
+        """Connect and authenticate."""
+        try:
+            websocket = await session.ws_connect(
+                url.rstrip("/") + "/api/websocket", max_msg_size=0
+            )
+        except (aiohttp.ClientError, OSError) as err:
+            raise HomeAssistantError(
+                f"can't connect to Home Assistant at {url} ({type(err).__name__})"
+            ) from None
+        client = cls(websocket)
+        try:
+            if (await client._receive()).get("type") != "auth_required":
+                raise HomeAssistantError("unexpected answer from Home Assistant")
+            await websocket.send_json({"type": "auth", "access_token": token})
+            if (await client._receive()).get("type") != "auth_ok":
+                raise HomeAssistantError("Home Assistant refused the token")
+        except BaseException:
+            await websocket.close()
+            raise
+        return client
+
+    async def _receive(self) -> dict[str, Any]:
+        message = await self._websocket.receive()
+        if message.type is not aiohttp.WSMsgType.TEXT:
+            raise HomeAssistantError("Home Assistant closed the connection")
+        return message.json()
+
+    async def async_command(self, command: str, **fields: Any) -> Any:
+        """Send a command and return its result."""
+        self._id += 1
+        await self._websocket.send_json({"id": self._id, "type": command, **fields})
+        while True:
+            message = await self._receive()
+            if message.get("id") == self._id and message.get("type") == "result":
+                break
+        if not message.get("success"):
+            error = (message.get("error") or {}).get("message", "failed")
+            raise HomeAssistantError(f"Home Assistant: {command}: {error}")
+        return message.get("result")
+
+    async def async_close(self) -> None:
+        """Close the connection."""
+        await self._websocket.close()
+
+
+# --- Columns, time offset, hourly values -------------------------------------
+
+
+@dataclass(frozen=True)
+class ColumnCheck:
+    """Which column holds which API value, and the page's time offset."""
+
+    columns: dict[int, str]  # column index -> API key
+    offset: timedelta  # page time - UTC
+    time_field: str  # the API field the page shows: "ts" (measured) or "c"
+
+
+def _match_columns(
+    cells: list[str], measurement: dict[str, Any], keys: list[str]
+) -> dict[int, str] | None:
+    """The columns of a row holding these API values (None: not this reading)."""
+    units = {api_unit(key) for key in keys}
+    columns: dict[int, str] = {}
+    for index, cell in enumerate(cells):
+        if (parsed := parse_value(cell)) is None or parsed[1] not in units:
+            continue
+        value, unit = parsed
+        key = next(
+            (
+                key
+                for key in keys
+                if key not in columns.values()
+                and api_unit(key) == unit
+                and abs(measurement[key] - value) < VALUE_TOLERANCE
+            ),
+            None,
+        )
+        if key is None:
+            return None
+        columns[index] = key
+    return columns or None
+
+
+def check_columns(table: Table, measurement: dict[str, Any]) -> ColumnCheck | None:
+    """Find the API's last reading among the rows: columns and time offset.
+
+    The reading's row is a row at its time plus a whole number of quarter
+    hours (at most 14 hours) whose values are the API's. Stable values can
+    repeat, so rows at several offsets are possible: a single one at whole
+    hours wins. None: no such row, or no single one.
+    """
+    keys = sorted(
+        (
+            key
+            for key, value in measurement.items()
+            if api_unit(key) is not None
+            and isinstance(value, int | float)
+            and not isinstance(value, bool)
+        ),
+        key=lambda key: KEY_ORDER.index(key) if key in KEY_ORDER else len(KEY_ORDER),
+    )
+    for time_field in ("ts", "c"):
+        stamp = measurement.get(time_field)
+        if not keys or not isinstance(stamp, int) or isinstance(stamp, bool):
+            continue
+        utc = datetime.fromtimestamp(stamp, UTC)
+        found = {}
+        for time, cells in table.rows:
+            delta = int((time - utc).total_seconds())
+            if delta % 900 or abs(delta) > MAX_OFFSET:
+                continue
+            if (columns := _match_columns(cells, measurement, keys)) is not None:
+                found.setdefault(delta, columns)
+        if len(found) > 1:
+            found = {delta: found[delta] for delta in found if delta % 3600 == 0}
+        if len(found) == 1:
+            ((delta, columns),) = found.items()
+            return ColumnCheck(columns, timedelta(seconds=delta), time_field)
+        if found:
+            return None
+    return None
+
+
+@dataclass(frozen=True)
+class Stat:
+    """An hour's mean, min and max."""
+
+    mean: float
+    min: float
+    max: float
+
+
+def hourly_statistics(
+    samples: list[tuple[datetime, float]], hold: timedelta
+) -> dict[datetime, Stat]:
+    """Hourly statistics as Home Assistant compiles them from states.
+
+    Home Assistant computes a time-weighted mean, min and max for every 5
+    minutes (each value holds until the next; the value before the window
+    counts from its start), then the hour's mean as the average of its 5-minute
+    means, min and max over theirs. A value holds at most `hold` (the sensor
+    stopped sending): a window after that has no statistics, as Home Assistant
+    has none while the entity is unavailable.
+    """
+    if not samples:
+        return {}
+    samples = sorted(samples)
+    windows: dict[datetime, list[Stat]] = {}
+    start = samples[0][0]
+    window = start - timedelta(
+        minutes=start.minute % 5, seconds=start.second, microseconds=start.microsecond
+    )
+    end = samples[-1][0] + hold
+    index = 0
+    carried: tuple[datetime, float] | None = None
+    while window < end:
+        window_end = window + WINDOW
+        inside = []
+        while index < len(samples) and samples[index][0] < window_end:
+            inside.append(samples[index])
+            index += 1
+        if carried is not None and carried[0] + hold <= window:
+            carried = None
+        states = ([(window, carried[1])] if carried else []) + inside
+        if states:
+            weighted = sum(
+                value * (until - time).total_seconds()
+                for (time, value), (until, _) in zip(
+                    states, [*states[1:], (window_end, 0.0)], strict=True
+                )
+            )
+            mean = weighted / (window_end - states[0][0]).total_seconds()
+            values = [value for _, value in states]
+            hour = window.replace(minute=0)
+            windows.setdefault(hour, []).append(Stat(mean, min(values), max(values)))
+        if inside:
+            carried = inside[-1]
+        window = window_end
+    return {
+        hour: Stat(
+            statistics.fmean(stat.mean for stat in stats),
+            min(stat.min for stat in stats),
+            max(stat.max for stat in stats),
+        )
+        for hour, stats in windows.items()
+    }
+
+
+def hold_time(times: list[datetime]) -> timedelta:
+    """How long a reading counts: 6 times the sensor's usual send interval."""
+    gaps = [
+        (later - earlier).total_seconds()
+        for earlier, later in itertools.pairwise(times)
+        if later > earlier
+    ]
+    return timedelta(seconds=HOLD_PERIODS * statistics.median(gaps or [420.0]))
+
+
+# --- The run ------------------------------------------------------------------
+
+
+@dataclass
+class Options:
+    """What to compare."""
+
+    ha_url: str
+    token: str
+    phone_id: str
+    web_url: str = WEB_URL
+    api_url: str = API_URL
+    first_month: date | None = None
+    last_month: date | None = None
+    devices: frozenset[str] = frozenset()  # empty: all
+    pause: float = PAUSE
+    tolerances: dict[str, float] = field(
+        default_factory=lambda: dict(DEFAULT_TOLERANCES)
+    )
+
+
+@dataclass
+class Entity:
+    """An entity of the integration with statistics, and its comparison."""
+
+    entity_id: str
+    device_id: str
+    key: str
+    unit: str
+    unit_class: str | None = None
+    missing: int = 0
+    same: int = 0
+    differs: int = 0
+    ha_only: int = 0
+    differences: list[tuple[datetime, Stat, Stat]] = field(default_factory=list)
+
+
+@dataclass
+class Device:
+    """A device as read from the website."""
+
+    device_id: str
+    name: str
+    entities: list[Entity]
+    months: list[date] = field(default_factory=list)
+    rows: dict[datetime, list[str]] = field(default_factory=dict)  # page time
+    columns: list[str] = field(default_factory=list)
+    check: ColumnCheck | None = None
+    unreadable: int = 0
+
+
+@dataclass
+class Report:
+    """The result of a run."""
+
+    time_zone: tzinfo
+    until: datetime
+    tolerances: dict[str, float]
+    entities: list[Entity] = field(default_factory=list)
+    devices: list[Device] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    requests: int = 0
+    offset: timedelta | None = None
+    time_field: str = "ts"
+
+
+async def async_report(
+    options: Options,
+    *,
+    now: datetime | None = None,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> Report:
+    """Compare the cloud's history with Home Assistant's statistics.
+
+    Raises:
+        StopError: Home Assistant, the API or the website failed.
+    """
+    now = now or datetime.now(UTC)
+    until = now.replace(minute=0, second=0, microsecond=0) - timedelta(
+        hours=RECENT_HOURS
+    )
+    async with aiohttp.ClientSession() as session:
+        hass = await HomeAssistant.async_connect(session, options.ha_url, options.token)
+        try:
+            report = await _async_read_home_assistant(hass, options, until)
+            devices = _devices(report)
+            if devices:
+                await _async_read_website(session, options, report, devices, now, sleep)
+                _apply_offset(report, devices)
+                await _async_compare(hass, report, devices, now)
+        finally:
+            await hass.async_close()
+    return report
+
+
+async def _async_read_home_assistant(
+    hass: HomeAssistant, options: Options, until: datetime
+) -> Report:
+    """The integration's entities that have statistics with a mean."""
+    config = await hass.async_command("get_config")
+    try:
+        time_zone: tzinfo = ZoneInfo(config.get("time_zone") or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        time_zone = UTC
+    report = Report(time_zone, until, options.tolerances)
+    entries = await hass.async_command("config/entity_registry/list")
+    candidates: list[Entity] = []
+    for entry in entries:
+        if entry.get("platform") != "mobile_alerts":
+            continue
+        match = _UNIQUE_ID.fullmatch(entry.get("unique_id") or "")
+        if match is None:
+            continue
+        device_id, key = match.groups()
+        if options.devices and device_id not in options.devices:
+            continue
+        entity_id = entry["entity_id"]
+        if key in LATER_KEYS:
+            report.skipped.append(f"{entity_id}: {LATER_KEYS[key]}")
+        elif key in MEAN_KEYS:
+            if entry.get("disabled_by"):
+                report.skipped.append(f"{entity_id}: disabled")
+            else:
+                candidates.append(Entity(entity_id, device_id, key, MEAN_KEYS[key]))
+    if not candidates:
+        return report
+    metadata = {
+        item["statistic_id"]: item
+        for item in await hass.async_command(
+            "recorder/get_statistics_metadata",
+            statistic_ids=[entity.entity_id for entity in candidates],
+        )
+    }
+    for entity in candidates:
+        item = metadata.get(entity.entity_id)
+        unit = item and item.get("statistics_unit_of_measurement")
+        if item is None:
+            report.skipped.append(f"{entity.entity_id}: no statistics in HA yet")
+        elif item.get("has_sum"):
+            report.skipped.append(f"{entity.entity_id}: a sum in HA")
+        elif item.get("mean_type", 1 if item.get("has_mean") else 0) != 1:
+            report.skipped.append(f"{entity.entity_id}: not an arithmetic mean in HA")
+        elif unit != entity.unit:
+            report.skipped.append(
+                f"{entity.entity_id}: unit {unit} in HA, the cloud has {entity.unit}"
+            )
+        else:
+            entity.unit_class = item.get("unit_class")
+            report.entities.append(entity)
+    return report
+
+
+def _devices(report: Report) -> dict[str, Device]:
+    devices: dict[str, Device] = {}
+    for entity in report.entities:
+        devices.setdefault(
+            entity.device_id, Device(entity.device_id, "", [])
+        ).entities.append(entity)
+    return devices
+
+
+async def _async_read_website(
+    session: aiohttp.ClientSession,
+    options: Options,
+    report: Report,
+    devices: dict[str, Device],
+    now: datetime,
+    sleep: Callable[[float], Awaitable[Any]],
+) -> None:
+    """The overview, then per device its page and its months."""
+    measurements = await async_last_measurements(
+        session, options.api_url, list(devices)
+    )
+    async with aiohttp.ClientSession() as web_session:
+        viewer = WebViewer(web_session, options.web_url, options.pause, sleep)
+        try:
+            overview = await viewer.async_overview(options.phone_id)
+            for device_id, device in list(devices.items()):
+                if device_id not in overview.sensors:
+                    _skip(report, devices, device_id, "not on this phone ID")
+                elif (measurement := measurements.get(device_id)) is None:
+                    _skip(report, devices, device_id, "the API has no reading")
+                else:
+                    device.name = (
+                        overview.sensors[device_id] or device.entities[0].entity_id
+                    )
+                    why = await _async_read_device(
+                        viewer, overview, device, measurement, options, now
+                    )
+                    if why:
+                        _skip(report, devices, device_id, why)
+        finally:
+            report.requests = viewer.requests
+
+
+async def _async_read_device(
+    viewer: WebViewer,
+    overview: Overview,
+    device: Device,
+    measurement: dict[str, Any],
+    options: Options,
+    now: datetime,
+) -> str | None:
+    """A device's page, its months and the column check; why it's left out."""
+    first = oldest_month(device.device_id, now)
+    if options.first_month:
+        first = max(first, options.first_month)
+    last = now.date().replace(day=1)
+    if options.last_month:
+        last = min(last, options.last_month)
+    # Nothing after its last reading: the latest month (page time) it can be in
+    last_seen = datetime.fromtimestamp(measurement.get("ts") or 0, UTC)
+    seen_month = last_seen.date().replace(day=1)
+    latest = (last_seen + timedelta(seconds=MAX_OFFSET)).date().replace(day=1)
+    device.months = months_between(first, min(last, latest))
+    if not device.months:
+        return "no data in the range"
+    # As a browser: the device's page first (today), then the months. The
+    # month of the last reading too, for the column check, if not today's.
+    page = await viewer.async_device_page(overview, device.device_id)
+    tables = [page]
+    months = device.months
+    if seen_month not in months and check_columns(page, measurement) is None:
+        months = [*months, seen_month]
+    for month in months:
+        tables.append(await viewer.async_month(overview, device.device_id, month))
+    for table in tables:
+        device.columns = device.columns or table.columns
+        for time, cells in table.rows:
+            device.rows.setdefault(time, cells)
+    device.check = check_columns(
+        Table(device.columns, sorted(device.rows.items(), reverse=True)), measurement
+    )
+    if device.check is None:
+        return "its last reading from the API isn't on the page (columns unchecked)"
+    return None
+
+
+def _skip(report: Report, devices: dict[str, Device], device_id: str, why: str) -> None:
+    device = devices.pop(device_id)
+    for entity in device.entities:
+        report.entities.remove(entity)
+        report.skipped.append(f"{entity.entity_id}: {why}")
+
+
+def _apply_offset(report: Report, devices: dict[str, Device]) -> None:
+    """The page time offset most devices agree on; the others are skipped."""
+    offsets = [device.check.offset for device in devices.values() if device.check]
+    if not offsets:
+        return
+    report.offset = statistics.mode(offsets)
+    for device_id, device in list(devices.items()):
+        assert device.check is not None
+        if device.check.offset != report.offset:
+            _skip(report, devices, device_id, "its page times differ from the others")
+    report.devices = list(devices.values())
+    report.time_field = statistics.mode(
+        device.check.time_field for device in report.devices if device.check
+    )
+
+
+async def _async_compare(
+    hass: HomeAssistant, report: Report, devices: dict[str, Device], now: datetime
+) -> None:
+    """Hourly values from the pages, compared with Home Assistant's."""
+    assert report.offset is not None
+    for device in devices.values():
+        assert device.check is not None
+        oldest = oldest_data(device.device_id, now)
+        # The range's months on the page clock, within what the cloud keeps
+        start = max(
+            page_clock(device.months[-1]) - report.offset,
+            oldest.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1),
+        )
+        end = min(
+            page_clock(next_month(device.months[0])) - report.offset, report.until
+        )
+        times = sorted(device.rows)
+        hold = hold_time(times)
+        samples: dict[str, list[tuple[datetime, float]]] = {}
+        for time in times:
+            utc = time - report.offset
+            cells = device.rows[time]
+            for index, key in device.check.columns.items():
+                parsed = parse_value(cells[index])
+                if parsed is None or parsed[1] != api_unit(key):
+                    device.unreadable += 1  # e.g. a sensor error
+                else:
+                    samples.setdefault(key, []).append((utc, parsed[0]))
+        for entity in list(device.entities):
+            if entity.key not in device.check.columns.values():
+                report.entities.remove(entity)
+                report.skipped.append(
+                    f"{entity.entity_id}: no column on the page has its values"
+                )
+                continue
+            cloud = {
+                hour: stat
+                for hour, stat in hourly_statistics(
+                    samples.get(entity.key, []), hold
+                ).items()
+                if start <= hour < end
+            }
+            ha = await _async_ha_hours(hass, entity, start, end)
+            _compare(entity, cloud, ha, report.tolerances[entity.unit])
+
+
+async def _async_ha_hours(
+    hass: HomeAssistant, entity: Entity, start: datetime, until: datetime
+) -> dict[datetime, Stat]:
+    """Home Assistant's hourly statistics of an entity, in its statistics unit."""
+    query: dict[str, Any] = {
+        "start_time": start.isoformat(),
+        "end_time": until.isoformat(),
+        "statistic_ids": [entity.entity_id],
+        "period": "hour",
+        "types": ["mean", "min", "max"],
+    }
+    if entity.unit_class:
+        query["units"] = {entity.unit_class: entity.unit}
+    result = await hass.async_command("recorder/statistics_during_period", **query)
+    hours = {}
+    for row in result.get(entity.entity_id, []):
+        if None in (row.get("mean"), row.get("min"), row.get("max")):
+            continue
+        hours[_time(row["start"])] = Stat(row["mean"], row["min"], row["max"])
+    return hours
+
+
+def _time(value: float | str) -> datetime:
+    """A statistics time: milliseconds since 1970, or ISO text (older versions)."""
+    if isinstance(value, int | float):
+        return datetime.fromtimestamp(value / 1000, UTC)
+    return datetime.fromisoformat(value).astimezone(UTC)
+
+
+def _compare(
+    entity: Entity,
+    cloud: dict[datetime, Stat],
+    ha: dict[datetime, Stat],
+    tolerance: float,
+) -> None:
+    for hour in sorted(cloud.keys() | ha.keys()):
+        ours, theirs = cloud.get(hour), ha.get(hour)
+        if theirs is None:
+            entity.missing += 1
+        elif ours is None:
+            entity.ha_only += 1
+        elif all(
+            abs(getattr(ours, part) - getattr(theirs, part)) <= tolerance
+            for part in ("mean", "min", "max")
+        ):
+            entity.same += 1
+        else:
+            entity.differs += 1
+            entity.differences.append((hour, ours, theirs))
+
+
+def largest_difference(item: tuple[datetime, Stat, Stat]) -> float:
+    """The largest difference of mean, min and max."""
+    _, ours, theirs = item
+    return max(
+        abs(getattr(ours, part) - getattr(theirs, part))
+        for part in ("mean", "min", "max")
+    )
+
+
+# --- Output -------------------------------------------------------------------
+
+
+def _offset_text(offset: timedelta) -> str:
+    minutes = int(offset.total_seconds()) // 60
+    sign = "+" if minutes >= 0 else "-"
+    return f"UTC{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+
+
+def _stat_text(stat: Stat) -> str:
+    return f"{stat.mean:.2f} / {stat.min:.1f} / {stat.max:.1f}"
+
+
+def format_report(report: Report) -> str:
+    """The report as text."""
+    lines = ["MOBILE-ALERTS statistics from the cloud: report", ""]
+    time_text = "measured" if report.time_field == "ts" else "received by the cloud"
+    lines.append(f"Website: {report.requests} requests.")
+    if report.offset is not None:
+        lines.append(
+            f"Page times are {_offset_text(report.offset)}, the time {time_text}."
+        )
+    entity_ids = {entity.entity_id for entity in report.entities}
+    if report.devices:
+        lines += ["", "Devices:"]
+    for device in report.devices:
+        assert device.check is not None
+        months = f"{device.months[-1]:%Y-%m} to {device.months[0]:%Y-%m}"
+        lines.append(f"  {device.name}: {len(device.rows)} messages, {months}")
+        for index, key in sorted(device.check.columns.items()):
+            label = device.columns[index] if index < len(device.columns) else key
+            names = [
+                entity.entity_id
+                for entity in device.entities
+                if entity.key == key and entity.entity_id in entity_ids
+            ]
+            lines.append(f"    {label} -> {', '.join(names) or f'{key} (no entity)'}")
+        if device.unreadable:
+            lines.append(f"    cells that can't be read: {device.unreadable}")
+    if report.entities:
+        until = report.until.astimezone(report.time_zone)
+        width = max(len(entity.entity_id) for entity in report.entities)
+        lines += [
+            "",
+            f"Hours, up to {until:%Y-%m-%d %H:%M} ({report.time_zone}):",
+            f"  {'entity':<{width}}  unit  missing   same  differs  HA only",
+        ]
+        lines += [
+            f"  {entity.entity_id:<{width}}  {entity.unit:<4}  {entity.missing:7d}"
+            f"  {entity.same:5d}  {entity.differs:7d}  {entity.ha_only:7d}"
+            for entity in report.entities
+        ]
+        differences = sorted(
+            (
+                (entity, item)
+                for entity in report.entities
+                for item in entity.differences
+            ),
+            key=lambda pair: largest_difference(pair[1]),
+            reverse=True,
+        )[:10]
+        if differences:
+            lines += ["", "Largest differences (mean / min / max):"]
+            for entity, (hour, ours, theirs) in differences:
+                local = hour.astimezone(report.time_zone)
+                lines.append(
+                    f"  {entity.entity_id} {local:%Y-%m-%d %H:%M}: cloud "
+                    f"{_stat_text(ours)}, HA {_stat_text(theirs)}"
+                )
+        tolerances = ", ".join(
+            f"{unit} {value:g}" for unit, value in report.tolerances.items()
+        )
+        lines.append(f"  Same: mean, min and max within {tolerances}.")
+    elif not report.skipped:
+        lines += ["", "No MOBILE-ALERTS entities with statistics found."]
+    if report.skipped:
+        lines += ["", "Left out:"]
+        lines += [f"  {line}" for line in report.skipped]
+    lines += ["", "Nothing was written to Home Assistant (this version only reports)."]
+    return "\n".join(lines)
+
+
+# --- Command line ---------------------------------------------------------------
+
+
+def _month(text: str) -> date:
+    try:
+        return date.fromisoformat(f"{text}-01")
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a month like 2026-11: {text}") from None
+
+
+def _tolerance(text: str) -> tuple[str, float]:
+    unit, _, value = text.partition("=")
+    unit = PAGE_UNITS.get(unit.strip(), unit.strip())
+    try:
+        number = float(value)
+    except ValueError:
+        number = -1.0
+    if unit not in DEFAULT_TOLERANCES or number < 0:
+        raise argparse.ArgumentTypeError(
+            f"not like C=0.3 (units: C, %, hPa, ppm, m/s): {text}"
+        )
+    return unit, number
+
+
+def _device_id(text: str) -> str:
+    if not _DEVICE_ID.fullmatch(text.upper()):
+        raise argparse.ArgumentTypeError(f"not a device ID: {text}")
+    return text.upper()
+
+
+def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
+    """The command line."""
+    parser = argparse.ArgumentParser(
+        description=(
+            "Compare the MOBILE-ALERTS cloud's history with Home Assistant's "
+            "hourly statistics. Writes nothing. See docs/backfill.md."
+        )
+    )
+    parser.add_argument(
+        "--url",
+        default=DEFAULT_HA_URL,
+        help=f"Home Assistant's address (default {DEFAULT_HA_URL})",
+    )
+    parser.add_argument(
+        "--from", dest="first_month", type=_month, help="first month, e.g. 2026-09"
+    )
+    parser.add_argument(
+        "--to", dest="last_month", type=_month, help="last month, e.g. 2026-11"
+    )
+    parser.add_argument(
+        "--device",
+        dest="devices",
+        action="append",
+        type=_device_id,
+        default=[],
+        help="only this device (repeatable)",
+    )
+    parser.add_argument(
+        "--pause",
+        type=float,
+        default=PAUSE,
+        help=f"seconds between website requests (default {PAUSE:g}, at least 1)",
+    )
+    parser.add_argument(
+        "--tolerance",
+        action="append",
+        type=_tolerance,
+        default=[],
+        help="when hours count as the same, e.g. C=0.3 (repeatable)",
+    )
+    arguments = parser.parse_args(argv)
+    if arguments.pause < 1:
+        parser.error("--pause must be at least 1 second")
+    return arguments
+
+
+def read_phone_id() -> str:
+    """The phone ID from the environment, or asked for (hidden input)."""
+    text = os.environ.get(PHONE_ID_ENV) or getpass.getpass("Phone ID (hidden): ")
+    phone_id = "".join(text.split())
+    if not re.fullmatch(r"\d{12}", phone_id):
+        raise StopError("the phone ID has 12 digits (the app shows it in Settings)")
+    return phone_id
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the report; exit code 0, or 1 when stopped."""
+    arguments = parse_arguments(argv)
+    token = os.environ.get(TOKEN_ENV, "").strip()
+    if not token:
+        print(
+            f"Set {TOKEN_ENV} to a long-lived access token of an administrator "
+            "(your profile in Home Assistant, Security tab).",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        options = Options(
+            ha_url=arguments.url,
+            token=token,
+            phone_id=read_phone_id(),
+            web_url=os.environ.get(WEB_URL_ENV, WEB_URL),
+            api_url=os.environ.get(API_URL_ENV, API_URL),
+            first_month=arguments.first_month,
+            last_month=arguments.last_month,
+            devices=frozenset(arguments.devices),
+            pause=arguments.pause,
+            tolerances={**DEFAULT_TOLERANCES, **dict(arguments.tolerance)},
+        )
+        report = asyncio.run(async_report(options))
+    except StopError as err:
+        print(f"Stopped: {err}. Nothing was written.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Stopped. Nothing was written.", file=sys.stderr)
+        return 1
+    print(format_report(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -242,7 +242,8 @@ async def test_viewer_refuses_non_browsers(client):
 
 
 @pytest.mark.parametrize(
-    ("web", "status"), [("blocked", 403), ("down", 503), ("changed", 200)]
+    ("web", "status"),
+    [("blocked", 403), ("busy", 429), ("down", 503), ("changed", 200)],
 )
 async def test_viewer_faults(client, web, status):
     """The web control breaks the viewer; a changed page has neither list nor form."""

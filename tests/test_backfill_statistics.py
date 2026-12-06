@@ -1,0 +1,1103 @@
+"""Tests for scripts/backfill_statistics.py: pages, columns, hourly values, report.
+
+Pages are synthetic or come from tests/mock_api_server.py (invented IDs,
+values and names), never from a capture of the real website.
+"""
+
+import importlib.util
+import sys
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from aiohttp import web
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.models import StatisticMetaData
+from homeassistant.components.recorder.statistics import (
+    async_import_statistics,
+    statistics_during_period,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.components.recorder.common import (
+    async_wait_recording_done,
+    do_adhoc_statistics,
+)
+
+from custom_components.mobile_alerts import web_viewer
+from custom_components.mobile_alerts.api import MobileAlertsApi
+from tests.mock_api_server import (
+    VIEWER_DEAD_DEVICE,
+    VIEWER_PHONE_ID,
+    _viewer_overview,
+    _viewer_start_page,
+)
+
+SCRIPT = Path(__file__).parent.parent / "scripts" / "backfill_statistics.py"
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location("backfill_statistics", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses look their module up
+    spec.loader.exec_module(module)
+    return module
+
+
+backfill = _load_script()
+Stat = backfill.Stat
+
+VENDOR_ID = "00000000-0000-0000-0000-000000000000"  # the mock's
+
+
+def _page(rows, columns=("Temperatur", "Luftfeuchte")) -> str:
+    """A device page like the website's: form, then the table."""
+    head = "".join(f'<th class="measurement">{label}</th>' for label in columns)
+    body = "".join(
+        f'<tr><td class="timestamp">{time}</td>'
+        + "".join(f'<td class="measurement">{cell}</td>' for cell in cells)
+        + "</tr>"
+        for time, cells in rows
+    )
+    return (
+        "<html><body><table><tr><th>Sensor</th></tr><tr><td>menu</td></tr></table>"
+        '<form id="MeasurementDetails"><input name="deviceid" type="hidden" '
+        'value="0300CAFE0001"><table class="table table-striped">'
+        f'<tr><th class="timestamp">Zeitpunkt</th>{head}</tr>{body}</table>'
+        "</form></body></html>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [
+        ("-9,9 C", (-9.9, "°C")),
+        ("21,3 °C", (21.3, "°C")),
+        ("45,0%", (45.0, "%")),
+        ("45%", (45.0, "%")),
+        ("1013,2 hPa", (1013.2, "hPa")),
+        ("3.2 m/s", (3.2, "m/s")),
+        ("−0,5 C", (-0.5, "°C")),
+        ("850 ppm", (850.0, "ppm")),
+        (" 0,3\xa0mm ", (0.3, "mm")),
+        ("---", None),
+        ("nein", None),
+        ("12,0 K", None),
+        ("", None),
+    ],
+)
+def test_parse_value(cell, expected):
+    """Decimal comma or point, the unit from the cell; anything else unreadable."""
+    assert backfill.parse_value(cell) == expected
+
+
+def test_parse_measurements():
+    """The table with a timestamp header; times on the page clock, newest first."""
+    table = backfill.parse_measurements(
+        _page(
+            [
+                ("05.12.2026 23:56:12", ["-1,2 C", "88,0%"]),
+                ("05.12.2026 23:49:09", ["-1,1 C", "87,5%"]),
+            ],
+            columns=("Temperatur Au&szlig;en", "Luftfeuchte"),
+        )
+    )
+
+    assert table.columns == ["Temperatur Außen", "Luftfeuchte"]
+    assert table.rows == [
+        (datetime(2026, 12, 5, 23, 56, 12, tzinfo=UTC), ["-1,2 C", "88,0%"]),
+        (datetime(2026, 12, 5, 23, 49, 9, tzinfo=UTC), ["-1,1 C", "87,5%"]),
+    ]
+    assert backfill.parse_measurements(_page([])).rows == []
+
+
+@pytest.mark.parametrize(
+    ("page", "message"),
+    [
+        ("<html><p>Our new dashboard</p></html>", "no table"),
+        (_page([("2026-12-05 23:56", ["1,0 C", "50%"])]), "time '2026-12-05 23:56'"),
+        (_page([("05.12.2026 23:56:12", ["1,0 C"])]), "rows don't fit"),
+    ],
+)
+def test_parse_measurements_changed(page, message):
+    """A page that doesn't look like the measurement page stops the run."""
+    with pytest.raises(backfill.WebsiteError, match=message):
+        backfill.parse_measurements(page)
+
+
+def test_parse_overview():
+    """Sensors with their names, and the fields the device links carry."""
+    overview = backfill.parse_overview(_viewer_overview(VIEWER_PHONE_ID))
+
+    assert overview.sensors["090005AC99E3"] == "Wohnzimmer / Sofa"
+    assert overview.vendor_id == VENDOR_ID
+    assert overview.app_bundle == "de.synertronixx.remotemonitor"
+
+
+def test_parse_overview_otherwise():
+    """Unknown phone ID, no sensors, or a changed page."""
+    with pytest.raises(backfill.UnknownPhoneIdError):
+        backfill.parse_overview(_viewer_start_page("unknown"))
+    empty = '<a href="/Home/SensorsOverview?phoneid=1">Sensors</a>'
+    assert backfill.parse_overview(empty).sensors == {}
+    with pytest.raises(backfill.WebsiteError, match="changed"):
+        backfill.parse_overview("<html><p>Our new dashboard</p></html>")
+
+
+TS = int(datetime(2026, 11, 3, 13, 4, 20, tzinfo=UTC).timestamp())
+MEASUREMENT = {
+    "idx": 7,
+    "ts": TS,
+    "c": TS + 40,
+    "lb": False,
+    "t1": 21.3,
+    "t2": -2.5,
+    "h": 45.0,
+    "h2": 88.0,
+}
+STATION = ("Temperatur Innen", "Luftfeuchte Innen", "Temperatur Außen", "Luft Außen")
+
+
+def _table(rows) -> "backfill.Table":
+    return backfill.Table(
+        list(STATION), [(backfill.page_time(time), cells) for time, cells in rows]
+    )
+
+
+def test_check_columns():
+    """The API's reading is found at its time plus the offset; columns by value."""
+    table = _table(
+        [
+            ("03.11.2026 14:11:23", ["21,4 C", "45,0%", "-2,6 C", "88,0%"]),
+            ("03.11.2026 14:04:20", ["21,3 C", "45,0%", "-2,5 C", "88,0%"]),
+            ("03.11.2026 13:57:17", ["21,3 C", "45,0%", "-2,5 C", "87,0%"]),
+        ]
+    )
+
+    assert backfill.check_columns(table, MEASUREMENT) == backfill.ColumnCheck(
+        {0: "t1", 1: "h", 2: "t2", 3: "h2"}, timedelta(hours=1), "ts"
+    )
+
+
+def test_check_columns_cases():
+    """Ties by key order; the arrival time; stable values; no reading."""
+    same = {**MEASUREMENT, "t2": 21.3}
+    row = ["21,3 C", "45,0%", "21,3 C", "88,0%"]
+    assert backfill.check_columns(
+        _table([("03.11.2026 14:04:20", row)]), same
+    ).columns == {0: "t1", 1: "h", 2: "t2", 3: "h2"}
+
+    row = ["21,3 C", "45,0%", "-2,5 C", "88,0%"]
+    arrived = backfill.check_columns(
+        _table([("03.11.2026 14:05:00", row)]), MEASUREMENT
+    )
+    assert (arrived.time_field, arrived.offset) == ("c", timedelta(hours=1))
+    # Rows at both times: the measured time wins
+    both = _table([("03.11.2026 14:05:00", row), ("03.11.2026 14:04:20", row)])
+    assert backfill.check_columns(both, MEASUREMENT).time_field == "ts"
+
+    # The same values again 15 minutes later: the whole hour wins ...
+    stable = _table([("03.11.2026 14:19:20", row), ("03.11.2026 14:04:20", row)])
+    assert backfill.check_columns(stable, MEASUREMENT).offset == timedelta(hours=1)
+    # ... but two whole hours can't be told apart
+    twice = _table([("03.11.2026 15:04:20", row), ("03.11.2026 14:04:20", row)])
+    assert backfill.check_columns(twice, MEASUREMENT) is None
+
+    other = _table([("03.11.2026 14:04:20", ["21,3 C", "45,0%", "-2,4 C", "88,0%"])])
+    assert backfill.check_columns(other, MEASUREMENT) is None
+    seconds_off = _table([("03.11.2026 14:04:21", row)])
+    assert backfill.check_columns(seconds_off, MEASUREMENT) is None
+    # A column the API's values can't be read from (a water flag) is left out
+    water = backfill.Table(
+        ["Temperatur", "Luftfeuchte", "Wasser"],
+        [(backfill.page_time("03.11.2026 14:04:20"), ["21,3 C", "45,0%", "nein"])],
+    )
+    flagged = {"ts": TS, "t1": 21.3, "h": 45.0, "t2": 0}
+    assert backfill.check_columns(water, flagged).columns == {0: "t1", 1: "h"}
+    contact = {"ts": TS, "w": False}
+    assert (
+        backfill.check_columns(_table([("03.11.2026 14:04:20", row)]), contact) is None
+    )
+
+
+def _at(minutes: float) -> datetime:
+    return datetime(2026, 11, 3, 10, tzinfo=UTC) + timedelta(minutes=minutes)
+
+
+def test_hourly_statistics():
+    """Each value holds until the next, at most `hold`; 5-minute means averaged."""
+    hours = backfill.hourly_statistics(
+        [(_at(30), 22.0), (_at(0), 20.0)], timedelta(hours=1)
+    )
+
+    assert hours == {
+        _at(0): Stat(21.0, 20.0, 22.0),
+        _at(60): Stat(22.0, 22.0, 22.0),  # held until 11:30
+    }
+    # The first value in the middle of a window counts from its own time
+    assert backfill.hourly_statistics([(_at(2), 5.0)], timedelta(minutes=3)) == {
+        _at(0): Stat(5.0, 5.0, 5.0)
+    }
+    # No hour in a gap longer than `hold`
+    gap = backfill.hourly_statistics(
+        [(_at(0), 1.0), (_at(185), 2.0)], timedelta(minutes=20)
+    )
+    assert sorted(gap) == [_at(0), _at(180)]
+    assert backfill.hourly_statistics([], timedelta(hours=1)) == {}
+
+
+def test_hold_time():
+    """Six send intervals: the median gap between messages."""
+    times = [_at(7 * n) for n in range(10)] + [_at(200)]
+    assert backfill.hold_time(times) == timedelta(minutes=42)
+    assert backfill.hold_time([]) == timedelta(minutes=42)
+
+
+async def test_hourly_values_as_home_assistant_computes_them(
+    recorder_mock, hass: HomeAssistant, freezer
+):
+    """Home Assistant's own compiler gives the same hours from the same values."""
+    assert await async_setup_component(hass, "sensor", {})
+    attributes = {
+        "state_class": "measurement",
+        "unit_of_measurement": "°C",
+        "device_class": "temperature",
+    }
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    # A value before the first hour, irregular times, one on a window's
+    # start, a 25-minute gap. One on the second hour's start: the value it
+    # replaces (26.0) still counts for that hour's max, at Home Assistant too.
+    seconds = (
+        -587,
+        125,
+        580,
+        900,
+        1019,
+        1410,
+        2941,
+        3300,
+        3600,
+        4082,
+        4544,
+        6030,
+        6420,
+        6909,
+        7830,
+        9000,
+    )
+    values = (20.1, 20.4, 20.0, 21.7, 19.3, 22.5, 18.9, 26.0, 21.0, 20.8, 25.0)
+    values += (17.5, 21.1, 22.2, 19.9, 20.5)
+    samples = []
+    for second, value in zip(seconds, values, strict=True):
+        moment = hour + timedelta(seconds=second)
+        freezer.move_to(moment)
+        hass.states.async_set("sensor.outside", str(value), attributes)
+        await hass.async_block_till_done()
+        samples.append((moment, value))
+    await async_wait_recording_done(hass)
+    freezer.move_to(hour + timedelta(hours=3, minutes=1))
+    for window in range(36):
+        do_adhoc_statistics(hass, start=hour + window * backfill.WINDOW)
+    await async_wait_recording_done(hass)
+
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        hour + timedelta(hours=3),
+        {"sensor.outside"},
+        "hour",
+        None,
+        {"mean", "min", "max"},
+    )
+    ours = backfill.hourly_statistics(samples, timedelta(hours=1))
+
+    assert len(rows["sensor.outside"]) == 3
+    assert rows["sensor.outside"][1]["max"] == 26.0
+    for row in rows["sensor.outside"]:
+        stat = ours[datetime.fromtimestamp(row["start"], UTC)]
+        assert (stat.mean, stat.min, stat.max) == (
+            pytest.approx(row["mean"]),
+            row["min"],
+            row["max"],
+        )
+
+
+def test_months():
+    """What the cloud keeps: 90 days, 18 months for Pro sensors."""
+    now = datetime(2026, 12, 6, 15, tzinfo=UTC)
+
+    assert backfill.oldest_month("0300CAFE0001", now) == date(2026, 9, 1)
+    assert backfill.oldest_month("0900CAFE0001", now) == date(2025, 6, 1)
+    assert backfill.oldest_data("0300CAFE0001", now) == now - timedelta(days=90)
+    assert backfill.oldest_data("0B00CAFE0001", now) == now.replace(year=2025, month=6)
+    assert backfill.months_between(date(2026, 10, 1), date(2027, 1, 1)) == [
+        date(2027, 1, 1),
+        date(2026, 12, 1),
+        date(2026, 11, 1),
+        date(2026, 10, 1),
+    ]
+
+
+def test_compare():
+    """Each hour: missing in HA, same within the tolerance, differs, HA only."""
+    entity = backfill.Entity("sensor.x", "0300CAFE0001", "t1", "°C")
+    cloud = {_at(0): Stat(20, 19, 21), _at(60): Stat(20, 19, 21)}
+    cloud[_at(120)] = Stat(20, 19, 21)
+    ha = {_at(60): Stat(20.25, 19.25, 20.75), _at(120): Stat(20.5, 19, 21)}
+    ha[_at(180)] = Stat(1, 1, 1)
+
+    backfill._compare(entity, cloud, ha, 0.25)
+
+    assert (entity.missing, entity.same, entity.differs, entity.ha_only) == (1, 1, 1, 1)
+    assert entity.differences == [(_at(120), cloud[_at(120)], ha[_at(120)])]
+
+
+class _Session:
+    """Records the requests; answers each with an empty device page."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict]] = []
+
+    def request(self, method: str, url: str, **kwargs):
+        self.calls.append((method, url, kwargs))
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args) -> None:
+        return None
+
+    status = 200
+
+    async def text(self) -> str:
+        return _page([])
+
+
+async def test_month_form():
+    """A month as the website's form asks for it (fields as in a browser)."""
+    session = _Session()
+    viewer = backfill.WebViewer(session, "https://viewer.example/", 0)
+    overview = backfill.Overview({"0300CAFE0001": "x"}, "vendor", "bundle")
+
+    await viewer.async_month(overview, "0300CAFE0001", date(2026, 11, 1))
+
+    ((method, url, kwargs),) = session.calls
+    assert (method, url) == ("POST", "https://viewer.example/Home/MeasurementDetails")
+    assert kwargs["data"] == {
+        "deviceid": "0300CAFE0001",
+        "vendorid": "vendor",
+        "appbundle": "bundle",
+        # The form's times read as UTC, as the website's own script sends them
+        "fromepoch": "1793491200",
+        "toepoch": "1796083200",
+        "from": "01.11.2026 00:00",
+        "to": "01.12.2026 00:00",
+        "area": "month",
+    }
+    assert kwargs["headers"]["Origin"] == "https://viewer.example"
+    assert kwargs["headers"]["Referer"] == (
+        "https://viewer.example/Home/MeasurementDetails"
+    )
+
+
+async def test_months_end_with_the_last_reading(mock_api):
+    """No month after a device's last reading; a range after it: nothing read."""
+    mock_api.state.stale.add("090005AC99E2")  # last reading 3 days ago
+    mock_api.history_period = 3600
+    real_now = dt_util.utcnow()
+    now = real_now + timedelta(days=70)
+    first = (real_now - timedelta(days=35)).date().replace(day=1)
+    async with backfill.aiohttp.ClientSession() as session:
+        (measurement,) = (
+            await backfill.async_last_measurements(
+                session, MobileAlertsApi.API_URL, ["090005AC99E2"]
+            )
+        ).values()
+        last_seen = datetime.fromtimestamp(measurement["ts"], UTC)
+        seen = (last_seen + timedelta(hours=14)).date().replace(day=1)
+        viewer = backfill.WebViewer(session, web_viewer.WEB_URL, 0)
+        overview = await viewer.async_overview(VIEWER_PHONE_ID)
+        device = backfill.Device("090005AC99E2", "Küche", [])
+        options = backfill.Options("", "", "", first_month=first)
+        assert (
+            await backfill._async_read_device(
+                viewer, overview, device, measurement, options, now
+            )
+            is None
+        )
+        assert device.months == backfill.months_between(first, seen)
+
+        requests = viewer.requests
+        later = backfill.Options("", "", "", first_month=backfill.next_month(seen))
+        assert (
+            await backfill._async_read_device(
+                viewer, overview, device, measurement, later, now
+            )
+            == "no data in the range"
+        )
+        assert viewer.requests == requests
+
+
+def test_offset_most_devices_agree():
+    """A device whose page times differ from the others' is left out."""
+    report = backfill.Report(UTC, _at(0), {})
+    devices = {}
+    for device_id, hours in (("0300CAFE0001", 1), ("0300CAFE0002", 2)):
+        entity = backfill.Entity(f"sensor.d{device_id[-1]}", device_id, "t1", "°C")
+        report.entities.append(entity)
+        devices[device_id] = backfill.Device(
+            device_id,
+            device_id,
+            [entity],
+            check=backfill.ColumnCheck({0: "t1"}, timedelta(hours=hours), "ts"),
+        )
+    for device_id in ("0300CAFE0003", "0300CAFE0004"):
+        entity = backfill.Entity(f"sensor.d{device_id[-1]}", device_id, "t1", "°C")
+        report.entities.append(entity)
+        devices[device_id] = backfill.Device(
+            device_id,
+            "",
+            [entity],
+            check=backfill.ColumnCheck({0: "t1"}, timedelta(hours=1), "c"),
+        )
+
+    backfill._apply_offset(report, devices)
+
+    assert report.offset == timedelta(hours=1)
+    assert list(devices) == ["0300CAFE0001", "0300CAFE0003", "0300CAFE0004"]
+    assert [entity.entity_id for entity in report.entities] == [
+        "sensor.d1",
+        "sensor.d3",
+        "sensor.d4",
+    ]
+    assert report.skipped == ["sensor.d2: its page times differ from the others"]
+    assert report.time_field == "c"  # most devices
+
+
+class _HomeAssistant:
+    """Answers statistics queries from a list of hourly rows, as HA filters them."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+        self.queries: list[dict] = []
+
+    async def async_command(self, command: str, **fields):
+        self.queries.append({"type": command, **fields})
+        start, end = (
+            datetime.fromisoformat(fields[name]) for name in ("start_time", "end_time")
+        )
+        return {
+            fields["statistic_ids"][0]: [
+                row
+                for row in self.rows
+                if start <= datetime.fromtimestamp(row["start"] / 1000, UTC) < end
+            ]
+        }
+
+
+async def test_compare_within_what_the_cloud_keeps():
+    """Only hours the cloud still keeps; cells of another unit not used."""
+    now = datetime(2026, 12, 6, 15, 20, tzinfo=UTC)
+    entity = backfill.Entity(
+        "sensor.attic", "0300CAFE0001", "t1", "°C", unit_class="temperature"
+    )
+    humidity = backfill.Entity("sensor.attic_humidity", "0300CAFE0001", "h", "%")
+    rows = {
+        datetime(2026, 9, 7, 17, 30, tzinfo=UTC) + timedelta(minutes=30 * n): [
+            f"{20 + n},0 C"
+        ]
+        for n in range(6)
+    }
+    rows[datetime(2026, 9, 7, 18, 10, tzinfo=UTC)] = ["50,0%"]  # not a temperature
+    device = backfill.Device(
+        "0300CAFE0001",
+        "Attic",
+        [entity, humidity],
+        months=[date(2026, 9, 1)],
+        rows=rows,
+        columns=["Temperatur"],
+        check=backfill.ColumnCheck({0: "t1"}, timedelta(hours=1), "ts"),
+    )
+    report = backfill.Report(UTC, now.replace(minute=0) - timedelta(hours=2), {})
+    report.tolerances = {"°C": 0.2}
+    report.offset = timedelta(hours=1)
+    report.entities = [entity, humidity]
+    # Kept since 7 September, 15:20: an hour from the 6th isn't compared
+    hass = _HomeAssistant(
+        [
+            {
+                "start": datetime(2026, 9, 6, 10, tzinfo=UTC).timestamp() * 1000,
+                "mean": 1.0,
+                "min": 1.0,
+                "max": 1.0,
+            },
+            {  # no mean (e.g. a sensor without state class then): not counted
+                "start": datetime(2026, 9, 7, 20, tzinfo=UTC).timestamp() * 1000,
+                "mean": None,
+                "min": None,
+                "max": None,
+            },
+        ]
+    )
+
+    await backfill._async_compare(hass, report, {"0300CAFE0001": device}, now)
+
+    assert report.entities == [entity]
+    assert report.skipped == [
+        "sensor.attic_humidity: no column on the page has its values"
+    ]
+    assert device.unreadable == 1
+    # 16:00 to 21:00: the last value holds 6 send intervals (3 hours)
+    assert (entity.missing, entity.same, entity.differs, entity.ha_only) == (6, 0, 0, 0)
+    assert hass.queries == [
+        {
+            "type": "recorder/statistics_during_period",
+            "start_time": "2026-09-07T16:00:00+00:00",
+            "end_time": "2026-09-30T23:00:00+00:00",  # 1 October on the page
+            "statistic_ids": ["sensor.attic"],
+            "period": "hour",
+            "types": ["mean", "min", "max"],
+            "units": {"temperature": "°C"},
+        }
+    ]
+    report.devices = [device]
+    text = backfill.format_report(report)
+    assert "  Attic: 7 messages, 2026-09 to 2026-09" in text
+    assert "    Temperatur -> sensor.attic" in text
+    assert "    cells that can't be read: 1" in text
+    assert "sensor.attic_humidity: no column on the page has its values" in text
+
+
+def test_statistics_times():
+    """Milliseconds since 1970, or ISO text from older versions."""
+    moment = datetime(2026, 9, 7, 16, tzinfo=UTC)
+    assert backfill._time(moment.timestamp() * 1000) == moment
+    assert backfill._time("2026-09-07T18:00:00+02:00") == moment
+
+
+class _Registry:
+    """Home Assistant with a time zone it doesn't know and no usable entities."""
+
+    async def async_command(self, command: str, **fields):
+        if command == "get_config":
+            return {"time_zone": "Mars/Olympus"}
+        assert command == "config/entity_registry/list"
+        return [
+            {
+                "platform": "mobile_alerts",
+                "unique_id": "gateway_0A1B_upload",
+                "entity_id": "sensor.gateway_last_upload",
+            },
+            {
+                "platform": "mobile_alerts",
+                "unique_id": "0300CAFE0001_battery",
+                "entity_id": "sensor.attic_battery",
+            },
+            {
+                "platform": "mobile_alerts",
+                "unique_id": "0300CAFE0002t1",  # not asked for (--device)
+                "entity_id": "sensor.cellar_temperature",
+            },
+            {"platform": "other", "unique_id": "0300CAFE0001t1", "entity_id": "x.y"},
+        ]
+
+
+async def test_nothing_to_compare():
+    """No entities with statistics: no further requests, said so."""
+    report = await backfill._async_read_home_assistant(
+        _Registry(),
+        backfill.Options("", "", "", devices=frozenset({"0300CAFE0001"})),
+        _at(0),
+    )
+
+    assert report.time_zone is UTC
+    assert (report.entities, report.skipped) == ([], [])
+    assert "No MOBILE-ALERTS entities with statistics found." in (
+        backfill.format_report(report)
+    )
+
+
+async def test_website_shows_nothing(mock_api, monkeypatch):
+    """No page has a device's last reading: left out, no offset."""
+    monkeypatch.setattr(mock_api, "viewer_history", lambda *args: [])
+    report = backfill.Report(UTC, _at(0), {})
+    entity = backfill.Entity("sensor.kitchen", "090005AC99E2", "t1", "°C")
+    report.entities.append(entity)
+    devices = {"090005AC99E2": backfill.Device("090005AC99E2", "", [entity])}
+    options = backfill.Options(
+        "",
+        "",
+        VIEWER_PHONE_ID,
+        web_url=web_viewer.WEB_URL,
+        api_url=MobileAlertsApi.API_URL,
+        first_month=dt_util.utcnow().date().replace(day=1),
+        pause=0,
+    )
+    async with backfill.aiohttp.ClientSession() as session:
+        await backfill._async_read_website(
+            session, options, report, devices, dt_util.utcnow(), backfill.asyncio.sleep
+        )
+    backfill._apply_offset(report, devices)
+
+    assert devices == {}
+    assert report.offset is None
+    assert report.skipped == [
+        (
+            "sensor.kitchen: its last reading from the API isn't on the page "
+            "(columns unchecked)"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mode", "message"),
+    [
+        ("http429", r"fewer requests \(HTTP 429\)"),
+        ("http500", "answered HTTP 500"),
+        ("success_false", "reported an error"),
+        ("timeout", "didn't answer"),
+    ],
+)
+async def test_api_errors(mock_api, monkeypatch, mode, message):
+    """The documented API failing stops the run."""
+    mock_api.state.mode = mode
+    mock_api.timeout_delay = 1
+    monkeypatch.setattr(backfill, "REQUEST_TIMEOUT", 0.1)
+    async with backfill.aiohttp.ClientSession() as session:
+        with pytest.raises(backfill.ApiError, match=message):
+            await backfill.async_last_measurements(
+                session, MobileAlertsApi.API_URL, ["090005AC99E2"]
+            )
+
+
+async def test_home_assistant_errors(
+    hass: HomeAssistant, hass_client_no_auth, hass_access_token
+):
+    """A wrong token, a failing command."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    url = str((await hass_client_no_auth()).make_url("/"))
+    async with backfill.aiohttp.ClientSession() as session:
+        with pytest.raises(backfill.HomeAssistantError, match="refused the token"):
+            await backfill.HomeAssistant.async_connect(session, url, "wrong")
+        client = await backfill.HomeAssistant.async_connect(
+            session, url, hass_access_token
+        )
+        with pytest.raises(backfill.HomeAssistantError, match="Home Assistant: nope: "):
+            await client.async_command("nope")
+        await client.async_close()
+
+
+async def test_home_assistant_answers_oddly(aiohttp_client, socket_enabled):
+    """Not Home Assistant's greeting, or the connection closed."""
+    behaviour = {"mode": "hello"}
+
+    async def websocket(request):
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        if behaviour["mode"] == "hello":
+            await socket.send_json({"type": "hello"})
+        else:
+            await socket.send_json({"type": "auth_required"})
+            await socket.receive()
+            if behaviour["mode"] in ("command", "result"):
+                await socket.send_json({"type": "auth_ok"})
+                command = (await socket.receive()).json()
+                if behaviour["mode"] == "result":
+                    # Something else first: only the command's result counts
+                    await socket.send_json({"id": 99, "type": "event"})
+                    await socket.send_json(
+                        {"id": command["id"], "type": "result", "success": True}
+                        | {"result": {"time_zone": "UTC"}}
+                    )
+                    await socket.receive()
+        await socket.close()
+        return socket
+
+    app = web.Application()
+    app.router.add_get("/api/websocket", websocket)
+    url = str((await aiohttp_client(app)).make_url("/"))
+    async with backfill.aiohttp.ClientSession() as session:
+        with pytest.raises(backfill.HomeAssistantError, match="unexpected answer"):
+            await backfill.HomeAssistant.async_connect(session, url, "token")
+        behaviour["mode"] = "auth"
+        with pytest.raises(backfill.HomeAssistantError, match="closed the connection"):
+            await backfill.HomeAssistant.async_connect(session, url, "token")
+        behaviour["mode"] = "command"
+        client = await backfill.HomeAssistant.async_connect(session, url, "token")
+        with pytest.raises(backfill.HomeAssistantError, match="closed the connection"):
+            await client.async_command("get_config")
+        await client.async_close()
+        behaviour["mode"] = "result"
+        client = await backfill.HomeAssistant.async_connect(session, url, "token")
+        assert await client.async_command("get_config") == {"time_zone": "UTC"}
+        await client.async_close()
+
+
+def test_browser_identity_is_the_add_dialogs():
+    """The same fixed browser as the add dialog, only in German."""
+    for header in ("User-Agent", "Accept"):
+        assert backfill.BROWSER_HEADERS[header] == web_viewer.BROWSER_HEADERS[header]
+    assert backfill.BROWSER_HEADERS["Accept-Language"].startswith("de")
+
+
+async def test_website_requests(mock_api):
+    """As a browser: start page, overview, device page, month; paced."""
+    pauses = []
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+
+    async with backfill.aiohttp.ClientSession() as session:
+        viewer = backfill.WebViewer(session, web_viewer.WEB_URL, 3.0, sleep)
+        overview = await viewer.async_overview(VIEWER_PHONE_ID)
+        today = await viewer.async_device_page(overview, "090005AC99E2")
+        month = (dt_util.utcnow().date().replace(day=1) - timedelta(days=1)).replace(
+            day=1
+        )
+        table = await viewer.async_month(overview, "090005AC99E2", month)
+
+    assert pauses == [3.0, 3.0, 3.0]
+    assert [
+        (entry["method"], entry["path"], entry["browser"])
+        for entry in mock_api.state.web_requests
+    ] == [
+        ("GET", "/", True),
+        ("POST", "/", True),
+        ("GET", "/Home/MeasurementDetails", True),
+        ("POST", "/Home/MeasurementDetails", True),
+    ]
+    assert today.columns == ["Temperatur", "Luftfeuchte", "Temperatur Kabel"]
+    assert table.rows
+    assert {(time.year, time.month) for time, _ in table.rows} == {
+        (month.year, month.month)
+    }
+
+
+@pytest.mark.parametrize(
+    ("web", "message"),
+    [
+        ("blocked", r"refused the request \(HTTP 403\)"),
+        ("busy", r"wants fewer requests \(HTTP 429\)"),
+        ("down", "answered HTTP 503"),
+        ("changed", "page has changed: no table"),
+    ],
+)
+async def test_website_stops(mock_api, web, message):
+    """A refusal, an error or a changed page stops the run."""
+    async with backfill.aiohttp.ClientSession() as session:
+        viewer = backfill.WebViewer(session, web_viewer.WEB_URL, 0)
+        overview = await viewer.async_overview(VIEWER_PHONE_ID)
+        mock_api.state.web = web
+        with pytest.raises(backfill.WebsiteError, match=message):
+            await viewer.async_device_page(overview, "090005AC99E2")
+
+
+async def test_website_unreachable(socket_enabled):
+    """No connection: stopped, without the URL (it can hold the vendor ID)."""
+    async with backfill.aiohttp.ClientSession() as session:
+        viewer = backfill.WebViewer(session, "http://127.0.0.1:9", 0)
+        with pytest.raises(backfill.WebsiteError) as caught:
+            await viewer.async_overview(VIEWER_PHONE_ID)
+    assert "127.0.0.1" not in str(caught.value)
+
+
+async def test_last_reading_in_another_month(mock_api):
+    """Not sent today, not in the range: its month is read for the check."""
+    mock_api.state.stale.add("090005AC99E2")  # last reading 3 days ago
+    now = dt_util.utcnow()
+    month = (now - timedelta(days=100)).date().replace(day=1)
+    async with backfill.aiohttp.ClientSession() as session:
+        measurements = await backfill.async_last_measurements(
+            session, MobileAlertsApi.API_URL, ["090005AC99E2"]
+        )
+        viewer = backfill.WebViewer(session, web_viewer.WEB_URL, 0)
+        overview = await viewer.async_overview(VIEWER_PHONE_ID)
+        device = backfill.Device("090005AC99E2", "Küche", [])
+        why = await backfill._async_read_device(
+            viewer,
+            overview,
+            device,
+            measurements["090005AC99E2"],
+            backfill.Options("", "", "", first_month=month, last_month=month),
+            now,
+        )
+
+    assert why is None
+    assert device.months == [month]
+    assert device.check.offset == timedelta(hours=1)
+    # Start page, overview, the device's page, the range's month, the
+    # month of the last reading
+    assert viewer.requests == 5
+
+
+async def test_website_too_slow(monkeypatch):
+    """No answer in time: stopped."""
+
+    class _Slow(_Session):
+        async def __aenter__(self):
+            await backfill.asyncio.sleep(1)
+
+    monkeypatch.setattr(backfill, "REQUEST_TIMEOUT", 0.01)
+    viewer = backfill.WebViewer(_Slow(), "https://viewer.example", 0)
+    with pytest.raises(backfill.WebsiteError, match="didn't answer within 0.01 s"):
+        await viewer.async_overview(VIEWER_PHONE_ID)
+
+
+async def test_api_unreachable(socket_enabled):
+    """No connection to the API: stopped."""
+    async with backfill.aiohttp.ClientSession() as session:
+        with pytest.raises(backfill.ApiError, match="ClientConnectorError"):
+            await backfill.async_last_measurements(
+                session, "http://127.0.0.1:9/api", ["090005AC99E2"]
+            )
+
+
+async def test_unknown_phone_id(mock_api):
+    """The website shows its start page again."""
+    async with backfill.aiohttp.ClientSession() as session:
+        viewer = backfill.WebViewer(session, web_viewer.WEB_URL, 0)
+        with pytest.raises(backfill.UnknownPhoneIdError):
+            await viewer.async_overview("999999999999")
+
+
+def _metadata(
+    entity_id: str,
+    unit: str,
+    unit_class: str | None,
+    *,
+    mean: bool = True,
+    has_sum: bool = False,
+) -> StatisticMetaData:
+    """Statistics metadata as the recorder of this Home Assistant version wants it."""
+    metadata = {
+        "has_sum": has_sum,
+        "name": None,
+        "source": "recorder",
+        "statistic_id": entity_id,
+        "unit_of_measurement": unit,
+    }
+    try:
+        from homeassistant.components.recorder.models import (
+            StatisticMeanType,
+        )
+    except ImportError:  # before 2025.4
+        metadata["has_mean"] = mean
+    else:
+        metadata["mean_type"] = (
+            StatisticMeanType.ARITHMETIC if mean else StatisticMeanType.NONE
+        )
+    if "unit_class" in StatisticMetaData.__annotations__:
+        metadata["unit_class"] = unit_class
+    return metadata
+
+
+async def test_report(
+    recorder_mock,
+    hass: HomeAssistant,
+    mock_api,
+    hass_client_no_auth,
+    hass_access_token,
+):
+    """The whole run against Home Assistant and the mock: last month's hours."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    assert await async_setup_component(hass, "config", {})
+    mock_api.history_period = 1200
+    registry = er.async_get(hass)
+    entities = {
+        "090005AC99E2t1": "sensor.kitchen_temperature",
+        "090005AC99E2h": "sensor.kitchen_humidity",
+        "090005AC99E2t2": "sensor.kitchen_cable",  # no statistics yet
+        "150005AC99E5r": "sensor.garden_rain",
+        "090005AC99E4t1": "sensor.office_temperature",  # disabled
+        f"{VIEWER_DEAD_DEVICE}t1": "sensor.old_temperature",  # no API reading
+        "0E0005AC9900t1": "sensor.neighbour_temperature",  # not on the phone
+        "107EEEB46F00t1": "sensor.pond_temperature",  # °F in HA's statistics
+        "107EEEB46F00h": "sensor.pond_humidity",  # a sum in HA's statistics
+        "107EEEB46F00t2": "sensor.pond_cable",  # no mean in HA's statistics
+    }
+    for unique_id, entity_id in entities.items():
+        registry.async_get_or_create(
+            "sensor",
+            "mobile_alerts",
+            unique_id,
+            suggested_object_id=entity_id.split(".")[1],
+            disabled_by=er.RegistryEntryDisabler.USER
+            if entity_id == "sensor.office_temperature"
+            else None,
+        )
+    registry.async_get_or_create("sensor", "other", "090005AC99E2t1")
+
+    now = dt_util.utcnow()
+    this_month = now.date().replace(day=1)
+    month = (this_month - timedelta(days=1)).replace(day=1)
+    # The range on the page clock (UTC+1): its hours in UTC
+    start = datetime(month.year, month.month, 1, tzinfo=UTC) - timedelta(hours=1)
+    end = min(
+        datetime(this_month.year, this_month.month, 1, tzinfo=UTC) - timedelta(hours=1),
+        now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=2),
+    )
+    hours = int((end - start).total_seconds() // 3600)
+    history = mock_api.viewer_history(
+        "090005AC99E2", start.timestamp(), end.timestamp()
+    )
+    expected = backfill.hourly_statistics(
+        [
+            (datetime.fromtimestamp(stamp, UTC), values["t1"])
+            for stamp, values in history
+        ],
+        timedelta(seconds=6 * 1200),
+    )
+    same, differs = start + timedelta(hours=10), start + timedelta(hours=11)
+
+    def stat(moment, plus=0.0):
+        return {
+            "start": moment,
+            "mean": expected[moment].mean + plus,
+            "min": expected[moment].min,
+            "max": expected[moment].max,
+        }
+
+    async_import_statistics(
+        hass,
+        _metadata("sensor.kitchen_temperature", "°C", "temperature"),
+        [stat(same), stat(differs, 2.0)],
+    )
+    for entity_id in (
+        "sensor.kitchen_humidity",
+        "sensor.old_temperature",
+        "sensor.neighbour_temperature",
+    ):
+        unit = "%" if entity_id.endswith("humidity") else "°C"
+        async_import_statistics(
+            hass,
+            _metadata(entity_id, unit, None if unit == "%" else "temperature"),
+            [{"start": start - timedelta(days=3), "mean": 1, "min": 1, "max": 1}],
+        )
+    one = {"start": start - timedelta(days=3), "mean": 1, "min": 1, "max": 1}
+    async_import_statistics(
+        hass, _metadata("sensor.pond_temperature", "°F", "temperature"), [one]
+    )
+    async_import_statistics(
+        hass,
+        _metadata("sensor.pond_humidity", "%", None, has_sum=True),
+        [{**one, "sum": 1.0, "state": 1.0}],
+    )
+    async_import_statistics(
+        hass,
+        _metadata("sensor.pond_cable", "°C", "temperature", mean=False),
+        [{"start": one["start"], "state": 1.0}],
+    )
+    await async_wait_recording_done(hass)
+    client = await hass_client_no_auth()
+    pauses = []
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+
+    report = await backfill.async_report(
+        backfill.Options(
+            ha_url=str(client.make_url("/")),
+            token=hass_access_token,
+            phone_id=VIEWER_PHONE_ID,
+            web_url=web_viewer.WEB_URL,
+            api_url=MobileAlertsApi.API_URL,
+            first_month=month,
+            last_month=month,
+            pause=2.0,
+        ),
+        now=now,
+        sleep=sleep,
+    )
+
+    results = {
+        entity.entity_id: (entity.missing, entity.same, entity.differs, entity.ha_only)
+        for entity in report.entities
+    }
+    assert results == {
+        "sensor.kitchen_temperature": (hours - 2, 1, 1, 0),
+        "sensor.kitchen_humidity": (hours, 0, 0, 0),
+    }
+    assert sorted(report.skipped) == [
+        "sensor.garden_rain: rain totals are sums: a later version",
+        "sensor.kitchen_cable: no statistics in HA yet",
+        "sensor.neighbour_temperature: not on this phone ID",
+        "sensor.office_temperature: disabled",
+        "sensor.old_temperature: the API has no reading",
+        "sensor.pond_cable: not an arithmetic mean in HA",
+        "sensor.pond_humidity: a sum in HA",
+        "sensor.pond_temperature: unit °F in HA, the cloud has °C",
+    ]
+    # Start page, overview, the device's page and its month
+    assert (report.requests, pauses) == (4, [2.0, 2.0, 2.0])
+    assert report.offset == timedelta(hours=1)
+    text = backfill.format_report(report)
+    assert "Page times are UTC+01:00, the time measured." in text
+    assert "Temperatur Kabel -> t2 (no entity)" in text
+    assert (
+        "Same: mean, min and max within °C 0.2, % 1, hPa 0.3, ppm 10, m/s 0.3." in text
+    )
+    assert (
+        f"sensor.kitchen_temperature {differs.astimezone(report.time_zone):%Y-%m-%d %H:%M}"
+        in text
+    )
+    assert VIEWER_PHONE_ID not in text
+    assert VENDOR_ID not in text
+
+
+def test_arguments():
+    """Months, devices, tolerances and the pause from the command line."""
+    arguments = backfill.parse_arguments(
+        ["--from", "2026-09", "--to", "2026-11", "--device", "0300cafe0001"]
+        + ["--tolerance", "C=0.3", "--tolerance", "%=2", "--pause", "2"]
+    )
+
+    assert (arguments.first_month, arguments.last_month) == (
+        date(2026, 9, 1),
+        date(2026, 11, 1),
+    )
+    assert arguments.devices == ["0300CAFE0001"]
+    assert dict(arguments.tolerance) == {"°C": 0.3, "%": 2.0}
+    assert arguments.pause == 2.0
+    for wrong in (
+        ["--from", "11/2026"],
+        ["--device", "kitchen"],
+        ["--tolerance", "K=1"],
+        ["--tolerance", "C=-1"],
+        ["--tolerance", "C=a"],
+        ["--pause", "0.5"],
+    ):
+        with pytest.raises(SystemExit):
+            backfill.parse_arguments(wrong)
+
+
+def test_phone_id(monkeypatch):
+    """From the environment or asked for; 12 digits, spaces allowed."""
+    monkeypatch.setenv(backfill.PHONE_ID_ENV, "1234 5678 9012")
+    assert backfill.read_phone_id() == "123456789012"
+
+    monkeypatch.delenv(backfill.PHONE_ID_ENV)
+    monkeypatch.setattr(backfill.getpass, "getpass", lambda prompt: "12345")
+    with pytest.raises(backfill.StopError, match="12 digits"):
+        backfill.read_phone_id()
+
+
+def test_main(monkeypatch, capsys, socket_enabled):
+    """No token: a hint. Home Assistant unreachable: stopped, nothing written."""
+    monkeypatch.delenv(backfill.TOKEN_ENV, raising=False)
+    assert backfill.main([]) == 1
+    assert "long-lived access token" in capsys.readouterr().err
+
+    monkeypatch.setenv(backfill.TOKEN_ENV, "secret-token")
+    monkeypatch.setenv(backfill.PHONE_ID_ENV, VIEWER_PHONE_ID)
+    assert backfill.main(["--url", "http://127.0.0.1:9"]) == 1
+    output = capsys.readouterr()
+    assert "Stopped: can't connect to Home Assistant" in output.err
+    assert "Nothing was written" in output.err
+    for secret in ("secret-token", VIEWER_PHONE_ID):
+        assert secret not in output.out + output.err

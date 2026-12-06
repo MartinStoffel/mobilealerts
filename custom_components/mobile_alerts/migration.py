@@ -220,7 +220,6 @@ async def _async_migrate_entry(
 
 
 @callback
-@callback
 def rename_hub(hass: HomeAssistant) -> None:
     """Give the hub its new title (3.1), unless the user gave it another one."""
     for entry in hass.config_entries.async_entries(DOMAIN):

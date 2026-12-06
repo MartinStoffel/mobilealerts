@@ -224,7 +224,7 @@ class ProxyServer:
         identify = request.headers.get(IDENTIFY_HEADER, "").split(":")
         if request.method != hdrs.METH_PUT or len(identify) != 3:
             _LOGGER.warning(
-                "Unexpected %s request for %s from %s; Mobile Alerts gateways send "
+                "Unexpected %s request for %s from %s; MOBILE-ALERTS gateways send "
                 "PUT requests with an %s header",
                 request.method,
                 request.path,
@@ -239,7 +239,7 @@ class ProxyServer:
                 self._refused.add(gateway_id)
                 _LOGGER.warning(
                     "Refusing data of gateway %s from %s: it isn't set up in Home "
-                    "Assistant (Mobile Alerts > Add gateway)",
+                    "Assistant (MOBILE-ALERTS > Add gateway)",
                     gateway_id,
                     request.remote,
                 )

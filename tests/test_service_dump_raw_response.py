@@ -85,7 +85,7 @@ async def test_dump_without_loaded_hub(hass: HomeAssistant, mock_api):
     response = await _dump(hass)
 
     assert response["success"] is False
-    assert "No Mobile Alerts entries found" in response["error"]
+    assert "No MOBILE-ALERTS entries found" in response["error"]
     assert len(mock_api.state.requests) == 0
 
 
@@ -96,4 +96,4 @@ async def test_dump_without_entries(hass: HomeAssistant):
     response = await _dump(hass)
 
     assert response["success"] is False
-    assert "No Mobile Alerts entries found" in response["error"]
+    assert "No MOBILE-ALERTS entries found" in response["error"]

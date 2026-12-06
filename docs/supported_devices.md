@@ -1,8 +1,8 @@
-# Supported Mobile Alerts Devices
+# Supported MOBILE-ALERTS Devices
 
-This document lists all Mobile Alerts devices supported by this Home Assistant integration. The integration automatically detects the device model based on the measurement data received from the API.
+This document lists all MOBILE-ALERTS devices supported by this Home Assistant integration. The integration automatically detects the device model based on the measurement data received from the API.
 
-## Mobile Alerts Devices
+## MOBILE-ALERTS Devices
 
 ### Temperature Sensors
 
@@ -79,7 +79,7 @@ This document lists all Mobile Alerts devices supported by this Home Assistant i
 
 ## TFA Dostmann Devices
 
-TFA Dostmann manufactures devices that use the same Mobile Alerts API and sensor technology. These devices are listed separately to distinguish them from the Mobile Alerts branded products.
+TFA Dostmann manufactures devices that use the same MOBILE-ALERTS API and sensor technology. These devices are listed separately to distinguish them from the MOBILE-ALERTS branded products.
 
 ### TFA Thermo-Hygrometers
 
@@ -114,7 +114,7 @@ All devices listed above are currently supported by this integration.
 
 When you add a new device in the config flow, the integration automatically:
 
-1. Fetches the latest measurement data from the Mobile Alerts API
+1. Fetches the latest measurement data from the MOBILE-ALERTS API
 2. Analyzes the measurement keys present
 3. Identifies the device model based on the measurement combination
 4. Displays the device model name in the UI
@@ -124,9 +124,9 @@ This automatic detection means you don't need to manually specify the device typ
 
 ## Adding not supported Devices
 
-If you have a Mobile Alerts device that is not listed here, please:
+If you have a MOBILE-ALERTS device that is not listed here, please:
 
-1. Check the [Mobile Alerts website](https://mobile-alerts.eu) for the device model number
+1. Check the [MOBILE-ALERTS website](https://mobile-alerts.eu) for the device model number
 2. Open an issue with:
    - Device model number (e.g., MA10XXX)
    - Device name

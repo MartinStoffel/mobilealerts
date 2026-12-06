@@ -95,7 +95,7 @@ async def async_migrate_device_entries(hass: HomeAssistant) -> None:
     # Disabled entries keep their devices disabled in an enabled hub
     all_disabled = all(entry.disabled_by is not None for entry in [hub, *legacy])
     _LOGGER.info(
-        "Converting %d Mobile Alerts device entries into devices of the hub",
+        "Converting %d MOBILE-ALERTS device entries into devices of the hub",
         len(legacy),
     )
 
@@ -104,7 +104,7 @@ async def async_migrate_device_entries(hass: HomeAssistant) -> None:
             await _async_migrate_entry(hass, hub, entry, all_disabled)
         except Exception as err:
             _LOGGER.exception(
-                "Could not convert the Mobile Alerts entry '%s' into a device of "
+                "Could not convert the MOBILE-ALERTS entry '%s' into a device of "
                 "the hub; it stays as it is and is tried again at the next start",
                 entry.title,
             )
@@ -259,7 +259,7 @@ def adopt_orphans(hass: HomeAssistant) -> None:
         ):
             continue
         if subentry := subentries.get(entity.unique_id[:_DEVICE_ID_LENGTH]):
-            _LOGGER.info("Attaching %s to the Mobile Alerts hub", entity.entity_id)
+            _LOGGER.info("Attaching %s to the MOBILE-ALERTS hub", entity.entity_id)
             ent_reg.async_update_entity(
                 entity.entity_id,
                 config_entry_id=hub.entry_id,
@@ -294,7 +294,7 @@ def adopt_orphans(hass: HomeAssistant) -> None:
             for entry_id, subentry_id in owners
         ):
             continue
-        _LOGGER.info("Attaching device %s to the Mobile Alerts hub", device_ids[0])
+        _LOGGER.info("Attaching device %s to the MOBILE-ALERTS hub", device_ids[0])
         old_entry_id = next(iter(owners))[0] if owners else hub.entry_id
         _move_device(dev_reg, device, old_entry_id, hub, subentry, {})
 

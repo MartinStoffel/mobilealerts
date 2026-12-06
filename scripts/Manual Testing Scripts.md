@@ -1,13 +1,13 @@
-# Manual Testing Guide - Mobile Alerts Integration
+# Manual Testing Guide - MOBILE-ALERTS Integration
 
 ## Overview
 
-This guide explains how to manually test the Mobile Alerts Home Assistant integration. You can choose between:
+This guide explains how to manually test the MOBILE-ALERTS Home Assistant integration. You can choose between:
 
 - **Mock API** - Test with simulated devices (no real hardware needed)
-- **Real API** - Test with your actual Mobile Alerts devices
+- **Real API** - Test with your actual MOBILE-ALERTS devices
 
-The test environment automatically sets up Home Assistant with the Mobile Alerts integration.
+The test environment automatically sets up Home Assistant with the MOBILE-ALERTS integration.
 
 ## Quick Start
 
@@ -21,7 +21,7 @@ bash scripts/start-ha.sh
 You will be prompted to choose:
 
 1. **Mock API** (default) - For testing without real devices
-2. **Real API** - For testing with actual Mobile Alerts devices
+2. **Real API** - For testing with actual MOBILE-ALERTS devices
 
 The script will then:
 
@@ -41,12 +41,12 @@ The script will then:
   - Perfect for development and testing
 
 - **Real API** (Option 2):
-  - Connects to actual Mobile Alerts cloud service
+  - Connects to actual MOBILE-ALERTS cloud service
   - Requires real devices and internet connection
   - No `MOBILE_ALERTS_API_URL` set (uses default production API)
-  - Use your real Device IDs from the Mobile Alerts app
+  - Use your real Device IDs from the MOBILE-ALERTS app
 
-**Important:** The script automatically creates a symlink so Home Assistant finds the Mobile Alerts integration:
+**Important:** The script automatically creates a symlink so Home Assistant finds the MOBILE-ALERTS integration:
 
 ```bash
 ln -s /workspaces/mobilealerts/custom_components /workspaces/mobilealerts/config/custom_components
@@ -64,10 +64,10 @@ Attention: port forwarding in VS Code 8123 to localhost:8123 must be active, bec
 
 1. Go to **Settings** → **Devices & Services**
 2. Click **Add Integration**
-3. Search for **Mobile Alerts**
+3. Search for **MOBILE-ALERTS**
 4. Enter a Device ID:
    - **Mock API**: Use test Device IDs (see table below)
-   - **Real API**: Use your actual Device ID from Mobile Alerts app
+   - **Real API**: Use your actual Device ID from MOBILE-ALERTS app
 5. Watch the detection and sensor creation
 
 ### 4. Stop the Test Environment
@@ -113,7 +113,7 @@ Normally the integration polls every 10 minutes. For testing, `start-ha.sh` asks
 MOBILE_ALERTS_SCAN_INTERVAL_SECONDS=30 bash scripts/start-ha.sh
 ```
 
-The minimum is 20 seconds. When the override is active, the HA log shows a warning `Polling every 30 seconds because MOBILE_ALERTS_SCAN_INTERVAL_SECONDS is set (testing aid only)`. Don't use it with the real API: Mobile Alerts allows at most 3 calls per minute per sensor.
+The minimum is 20 seconds. When the override is active, the HA log shows a warning `Polling every 30 seconds because MOBILE_ALERTS_SCAN_INTERVAL_SECONDS is set (testing aid only)`. Don't use it with the real API: MOBILE-ALERTS allows at most 3 calls per minute per sensor.
 
 ### Changing values
 
@@ -185,7 +185,7 @@ curl -s localhost:8888/requests | python3 -c 'import json, sys; d = json.load(sy
 
 ### Mock web viewer (phone ID)
 
-The mock also plays the Mobile Alerts website `measurements.mobile-alerts.eu`, which "Choose from my phone ID" reads. `start-ha.sh` points the integration at it (`MOBILE_ALERTS_WEB_URL`). Its phone ID is **`123456789012`**; any other phone ID gets "unknown". The list has all mock devices with invented app names (table below), plus two that can't be added: **Alte Station** `0A0005AC99D0` (the API has no data for it) and **Neuer Sensor** `0F0005AC99F1` (values no model has). Like the real website, the mock answers HTTP 403 to requests without a browser User-Agent.
+The mock also plays the MOBILE-ALERTS website `measurements.mobile-alerts.eu`, which "Choose from my phone ID" reads. `start-ha.sh` points the integration at it (`MOBILE_ALERTS_WEB_URL`). Its phone ID is **`123456789012`**; any other phone ID gets "unknown". The list has all mock devices with invented app names (table below), plus two that can't be added: **Alte Station** `0A0005AC99D0` (the API has no data for it) and **Neuer Sensor** `0F0005AC99F1` (values no model has). Like the real website, the mock answers HTTP 403 to requests without a browser User-Agent.
 
 ---
 
@@ -206,7 +206,7 @@ bash scripts/start-ha.sh   # 1 (Mock API), Enter at the poll interval prompt
 
 **2. Set it up like a real user** (http://localhost:8123)
 
-Add these devices (Settings → Devices & services → Add integration → Mobile Alerts):
+Add these devices (Settings → Devices & services → Add integration → MOBILE-ALERTS):
 
 | Device ID      | Model question  | Name          |
 | -------------- | --------------- | ------------- |
@@ -293,7 +293,7 @@ Then on GitHub:
 
 1. `python -m pytest tests` → all pass, including `test_upgrade_contract.py` (2 tests) and `test_registry_snapshot.py` (2 tests).
 2. Run the [Upgrade test procedure](#upgrade-test-procedure) with `BASE=main` → `No differences.`
-3. Check that the compare does catch changes: start HA again, rename any Mobile Alerts entity ID, stop HA, then
+3. Check that the compare does catch changes: start HA again, rename any MOBILE-ALERTS entity ID, stop HA, then
    ```bash
    python3 scripts/registry_snapshot.py -o config/upgrade-renamed.json
    python3 scripts/registry_snapshot.py --compare config/upgrade-after.json config/upgrade-renamed.json
@@ -331,11 +331,11 @@ Every line has a time after the `date` output: requests that came in after clear
 With the default mock config, every poll also contains `090005AC99E1` and `090005AC99E2`: the YAML sensors in `config/configuration.yaml` share the coordinator with the UI devices. The lists below leave them out.
 
 1. `python -m pytest tests` → all pass (new: `test_coordinator_lifecycle.py`).
-2. **Rename A** (Settings → Devices & services → Mobile Alerts → A's ⋮ → Rename). → The requests still contain B and C every 30 s, and B's temperature keeps changing.
+2. **Rename A** (Settings → Devices & services → MOBILE-ALERTS → A's ⋮ → Rename). → The requests still contain B and C every 30 s, and B's temperature keeps changing.
 3. **Disable B** (⋮ → Disable) → the requests contain only A and C. **Enable B** again → B is back in the requests and shows values.
 4. **Remove A** (⋮ → Delete) → the requests contain only B and C; B and C keep updating.
 5. **Setup error:** `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, then reload C (⋮ → Reload) → C shows **Retrying setup** (before: C looked loaded but had no entities, and never retried). `{"mode": "ok"}` → within about a minute C sets itself up again, without you doing anything.
-6. **Restart with errors:** set `{"mode": "http500"}` again and restart HA (Settings → System → ⋮ top right → Restart Home Assistant). → All Mobile Alerts entries show **Retrying setup**. `{"mode": "ok"}` → they all recover by themselves within a couple of minutes.
+6. **Restart with errors:** set `{"mode": "http500"}` again and restart HA (Settings → System → ⋮ top right → Restart Home Assistant). → All MOBILE-ALERTS entries show **Retrying setup**. `{"mode": "ok"}` → they all recover by themselves within a couple of minutes.
 
 ### Step 6 — Availability and config flow
 
@@ -346,7 +346,7 @@ Four fixes in what the entities show:
 - The battery sensor always showed **OK**: it looked for a field the API doesn't send.
 - An entity whose value the device doesn't report (the YAML `Fake MA10100 T2`: an MA10100 has no t2) logged `Invalid value for entity sensor.temperature_t2: unknown` on every poll.
 
-Setup: `bash scripts/reset-ha.sh` (option 2, the default mock config with the YAML sensors), `bash scripts/start-ha.sh` with Mock API and poll interval **30**. Add **A** `090005AC99E3` and **B** `090005AC99E4`. Open A's and B's device pages side by side (Settings → Devices & services → Mobile Alerts → device).
+Setup: `bash scripts/reset-ha.sh` (option 2, the default mock config with the YAML sensors), `bash scripts/start-ha.sh` with Mock API and poll interval **30**. Add **A** `090005AC99E3` and **B** `090005AC99E4`. Open A's and B's device pages side by side (Settings → Devices & services → MOBILE-ALERTS → device).
 
 1. `python -m pytest tests` → all pass (new: `test_entity_availability.py`, availability and battery tests in `test_sensor.py`).
 2. **Device missing:** `curl -X POST localhost:8888/control -d '{"drop": "090005AC99E3"}'` → within 30 s **all** of A's entities (temperature, humidity, battery, last seen) show **Unavailable**; B keeps updating. `{"restore": "090005AC99E3"}` → A has values again after the next poll.
@@ -358,7 +358,7 @@ Setup: `bash scripts/reset-ha.sh` (option 2, the default mock config with the YA
    grep -c "Invalid value" config/home-assistant.log   # 0
    ```
 
-6. **API errors:** `{"mode": "success_false"}` → all Mobile Alerts entities **Unavailable**; `{"mode": "ok"}` → back within 30 s.
+6. **API errors:** `{"mode": "success_false"}` → all MOBILE-ALERTS entities **Unavailable**; `{"mode": "ok"}` → back within 30 s.
 
 ### Step 7 — Edge cases, docs, release 2.3.3
 
@@ -380,11 +380,11 @@ Setup: `bash scripts/reset-ha.sh` (option 2: the default mock config, with YAML 
    Restart two more times: same result each time. Home Assistant sets things up in a different order now and then; before, that could lose Garden's entities.
 3. **Disabled UI entry:** disable Garden (⋮ → Disable), restart. → Garden's entities are still listed under Garden (disabled), not as loose YAML entities, and the requests contain only `090005AC99E1`. Enable Garden again → back with values.
 4. **Entry from another integration:** `bash scripts/stop-services.sh`, `python3 scripts/fake_config_entry.py foreign`, `bash scripts/start-ha.sh`. →
-   - Settings → Repairs shows **Mobile Alerts entry from another integration** (German UI: *Mobile-Alerts-Eintrag einer anderen Integration*), naming *Gateway 001D8C0E1234 (fake)*.
-   - On the Mobile Alerts page that entry shows **Failed to set up**; Garden keeps working.
+   - Settings → Repairs shows **MOBILE-ALERTS entry from another integration** (German UI: *MOBILE-ALERTS-Eintrag einer anderen Integration*), naming *Gateway 001D8C0E1234 (fake)*.
+   - On the MOBILE-ALERTS page that entry shows **Failed to set up**; Garden keeps working.
    - Delete the fake entry (⋮ → Delete) → the notice is gone (reload the Repairs page).
-5. **Downgrade:** stop, `python3 scripts/fake_config_entry.py newer`, start. → Settings → Repairs shows **Mobile Alerts was downgraded** (*Mobile Alerts wurde auf eine ältere Version zurückgesetzt*), naming *Mobile Alerts (fake version 2)*; the entry shows a migration error; Garden keeps working. Delete the fake entry → the notice is gone.
-6. **dump_raw_response:** clear the request log and note the time (`date -u +%T`), then Developer tools → Actions → **Mobile Alerts: Dump Raw API Response** → Perform action. → The response lists all devices. The request log has **one** line at the time of the action (and the regular polls every 30 s); before, a second request followed 10 s later.
+5. **Downgrade:** stop, `python3 scripts/fake_config_entry.py newer`, start. → Settings → Repairs shows **MOBILE-ALERTS was downgraded** (*MOBILE-ALERTS wurde auf eine ältere Version zurückgesetzt*), naming *MOBILE-ALERTS (fake version 2)*; the entry shows a migration error; Garden keeps working. Delete the fake entry → the notice is gone.
+6. **dump_raw_response:** clear the request log and note the time (`date -u +%T`), then Developer tools → Actions → **MOBILE-ALERTS: Dump Raw API Response** → Perform action. → The response lists all devices. The request log has **one** line at the time of the action (and the regular polls every 30 s); before, a second request followed 10 s later.
 7. **Upgrade test procedure** (above) from `main` to this branch → `registry_snapshot.py --compare` prints **No differences**.
 8. **Docs:** after pushing, read `docs/manual.md` and `README.md` on GitHub: links work, images show, and it makes sense to someone who doesn't know the code.
 
@@ -400,7 +400,7 @@ Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML s
 
 1. `python -m pytest tests` → all pass. New: `test_models.py`, `test_coordinator.py` and `test_build_entities.py`; `test_api.py` was rewritten for the new API client.
 2. **Everything as before:** A, B and C show values right away. B has **Wind Direction** and **Wind Direction (Degrees)**. C has **Moisture** (the water detector), not a T2 temperature. The YAML sensors (`sensor.temperature_t1`, `sensor.humidity`, …) show values; `sensor.temperature_t2` is Unavailable as in Step 6.
-3. **Rate limit:** `curl -X POST localhost:8888/control -d '{"mode": "http429"}'` → within 30 s all Mobile Alerts entities are **Unavailable**. The log has one line `Error fetching MobileAlertsCoordinator data: Mobile Alerts API rate limit reached (HTTP 429); it blocks requests for 7 minutes`. `{"mode": "ok"}` → values are back within 30 s, and the log says `Fetching MobileAlertsCoordinator data recovered`.
+3. **Rate limit:** `curl -X POST localhost:8888/control -d '{"mode": "http429"}'` → within 30 s all MOBILE-ALERTS entities are **Unavailable**. The log has one line `Error fetching MobileAlertsCoordinator data: MOBILE-ALERTS API rate limit reached (HTTP 429); it blocks requests for 7 minutes`. `{"mode": "ok"}` → values are back within 30 s, and the log says `Fetching MobileAlertsCoordinator data recovered`.
 4. **Step 6 checks still work:** `{"drop": "090005AC99E3"}` → only A goes Unavailable; `{"restore": ...}` brings it back. `{"low_battery": "090005AC99E3"}` → A's Battery shows **Low**; `{"battery_ok": ...}` → **OK**. A's **Last Seen** shows the time of the last poll.
 5. **dump_raw_response** (Developer tools → Actions) → the same layout as in the manual: per entry, `devices` with `deviceid`, `lastseen`, `lowbattery` and `measurement`.
 6. **Duplicate YAML line:** in `config/configuration.yaml`, copy the last item (`Fake MA10300 h`, type `h`) so it's listed twice, then restart HA. → `sensor.humidity` works, and `grep -c "does not generate unique IDs" config/home-assistant.log` prints `0` (before: `1`). Remove the copy again.
@@ -408,9 +408,9 @@ Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML s
 
 ### Step 9 — Hub entry and "Add device"
 
-New installs get one entry, **Mobile Alerts** (the hub), instead of one entry per device:
+New installs get one entry, **MOBILE-ALERTS** (the hub), instead of one entry per device:
 
-- **Adding the integration** creates the hub with the first device. Further devices are added with **Add device** (German: *Gerät hinzufügen*) on the Mobile Alerts integration page. Each device is a subentry of the hub, with its own device page as before.
+- **Adding the integration** creates the hub with the first device. Further devices are added with **Add device** (German: *Gerät hinzufügen*) on the MOBILE-ALERTS integration page. Each device is a subentry of the hub, with its own device page as before.
 - **Changing a device:** the device's ⋮ menu under the hub has **Change device** (German: *Gerät ändern*), where you can edit the name and the model. Only models that match the device's values are offered. **Delete** removes the device and its entities.
 - **One request:** all devices of the hub are read in one request per interval.
 - **Reload on every change:** adding, changing or removing a device reloads the hub. All its devices are read again (one request) and are unavailable for a moment. Step 11 avoids this.
@@ -422,9 +422,9 @@ New installs get one entry, **Mobile Alerts** (the hub), instead of one entry pe
 Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML sensors for `090005AC99E1` and `090005AC99E2`), `bash scripts/start-ha.sh` with Mock API and poll interval **30**.
 
 1. `python -m pytest tests` → all pass. New: `test_hub.py`; `test_config_flow.py` was rewritten for the hub.
-2. **First device:** Settings → Devices & services → Add integration → **Mobile Alerts**. The form is titled *Set up Mobile Alerts*. Enter `090005AC99E3`, name `Living Room` → Submit. → The integration page shows one entry, **Mobile Alerts**, with **Living Room** under it. Its device page shows values.
-3. **Only one hub:** Add integration → Mobile Alerts again → it stops at once with *Mobile Alerts is already set up … choose Add device*.
-4. **Add device:** on the Mobile Alerts integration page, **Add device** → `107EEEB46F02` → the model question appears → choose **MA10300**. → A second device appears under the hub, with **Temperature T2**.
+2. **First device:** Settings → Devices & services → Add integration → **MOBILE-ALERTS**. The form is titled *Set up MOBILE-ALERTS*. Enter `090005AC99E3`, name `Living Room` → Submit. → The integration page shows one entry, **MOBILE-ALERTS**, with **Living Room** under it. Its device page shows values.
+3. **Only one hub:** Add integration → MOBILE-ALERTS again → it stops at once with *MOBILE-ALERTS is already set up … choose Add device*.
+4. **Add device:** on the MOBILE-ALERTS integration page, **Add device** → `107EEEB46F02` → the model question appears → choose **MA10300**. → A second device appears under the hub, with **Temperature T2**.
 5. **Refused devices:**
    - Add device `090005AC99E3` → *This device is already configured*.
    - Add device `090005AC99E1` (a YAML sensor) → *This device is configured in configuration.yaml …*.
@@ -439,7 +439,7 @@ Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML s
 
 Adding the integration and **Add device** now start with a menu: **Enter a device ID** (as in Step 9) or **Choose from my phone ID** (German: *Geräte-ID eingeben* / *Aus meiner Phone ID auswählen*).
 
-- **Choose from my phone ID:** Home Assistant reads the device list of the phone from the Mobile Alerts website (`measurements.mobile-alerts.eu`), then all listed devices in one API request. You choose from a list: name from the app · device ID · model(s) · last report.
+- **Choose from my phone ID:** Home Assistant reads the device list of the phone from the MOBILE-ALERTS website (`measurements.mobile-alerts.eu`), then all listed devices in one API request. You choose from a list: name from the app · device ID · model(s) · last report.
 - **Preselected:** devices that reported in the last 24 hours. Devices already set up (hub, 2.x entries, YAML) are not listed. Devices without data in the cloud, or with a model the integration doesn't know, are named above the list and can't be chosen.
 - **Model question:** for each chosen device with several matching models, one after the other, with the device's name.
 - **Names:** the devices get their names from the app.
@@ -456,7 +456,7 @@ curl -s -X POST localhost:8888/control -d '{"clear_requests": true}'; echo
 ```
 
 1. `python -m pytest tests` → all pass. New: `test_web_viewer.py`, `test_phone_flow.py`; `test_mock_api_server.py` covers the mock web viewer.
-2. **Menu:** Settings → Devices & services → Add integration → **Mobile Alerts** → *Set up Mobile Alerts* with **Enter a device ID** and **Choose from my phone ID**.
+2. **Menu:** Settings → Devices & services → Add integration → **MOBILE-ALERTS** → *Set up MOBILE-ALERTS* with **Enter a device ID** and **Choose from my phone ID**.
 3. **The list:** choose **Choose from my phone ID**. The form explains the website, the action log and that the phone ID isn't stored. Enter `123456789012` → *Choose devices*:
    - 10 devices (the 12 mock devices without the 2 YAML ones), e.g. *Wohnzimmer / Sofa · 090005AC99E3 · MA10230 · 2026-12-05 15:40* and *Büro & Werkstatt · 090005AC99E4 · MA10238 · …*. Ambiguous ones show both models, e.g. *Keller Wasser · 107EEEB46F02 · MA10300 / MA10350 · …*.
    - All are checked except **Dach Wind** (stale: last report 3 days ago).
@@ -468,20 +468,20 @@ curl -s -X POST localhost:8888/control -d '{"clear_requests": true}'; echo
 8. **Errors** (Add device → Choose from my phone ID):
    - `12345678901a`, `12345678901` (11 digits) and `1234567890123` (13 digits) → *The phone ID consists of 12 digits.*
    - `999999999999` → *No devices found for this phone ID …*
-   - `curl -X POST localhost:8888/control -d '{"web": "blocked"}'`, phone ID `123456789012` → *Couldn't read the device list from the Mobile Alerts website … **Enter a device ID** instead.* The HA log has `Could not read the device list from the Mobile Alerts website: HTTP 403: the website refused the request`. The same with `{"web": "down"}` (`HTTP 503`) and `{"web": "changed"}` (`unexpected page`).
+   - `curl -X POST localhost:8888/control -d '{"web": "blocked"}'`, phone ID `123456789012` → *Couldn't read the device list from the MOBILE-ALERTS website … **Enter a device ID** instead.* The HA log has `Could not read the device list from the MOBILE-ALERTS website: HTTP 403: the website refused the request`. The same with `{"web": "down"}` (`HTTP 503`) and `{"web": "changed"}` (`unexpected page`).
    - Still with `{"web": "changed"}`: close the dialog, Add device → **Enter a device ID** → `030005AC99E8` → works (model question). Then `{"web": "ok"}`.
 9. **Phone ID not kept:** `grep -c 123456789012 config/home-assistant.log` → `0`. `grep -rl 123456789012 config/.storage` → prints nothing.
 10. **German:** profile language Deutsch → Add device → *Geräte-ID eingeben* / *Aus meiner Phone ID auswählen*; the phone step and the list are in German.
-11. **Live, with your phone ID (optional):** `bash scripts/reset-ha.sh`, `bash scripts/start-ha.sh` with the **real API** (the website is then the real one too). Add integration → **Choose from my phone ID** → your phone ID → your sensors with their app names. Wohnung ALT (no data since 2021) is either listed but not checked, or named under *no data*. Cancel, or add a few. The Mobile Alerts app's action log shows a dashboard query at that time.
+11. **Live, with your phone ID (optional):** `bash scripts/reset-ha.sh`, `bash scripts/start-ha.sh` with the **real API** (the website is then the real one too). Add integration → **Choose from my phone ID** → your phone ID → your sensors with their app names. Wohnung ALT (no data since 2021) is either listed but not checked, or named under *no data*. Cancel, or add a few. The MOBILE-ALERTS app's action log shows a dashboard query at that time.
 
 ### Step 10 — Automatic migration to the hub
 
-At the first start of this version, Home Assistant turns the 2.x device entries (one entry per device) into devices of one hub entry, **Mobile Alerts**, before any of them loads:
+At the first start of this version, Home Assistant turns the 2.x device entries (one entry per device) into devices of one hub entry, **MOBILE-ALERTS**, before any of them loads:
 
 - **The hub:** the oldest enabled 2.x entry becomes the hub; the other entries disappear once their device has moved. If a hub exists already (e.g. from testing Step 9), the devices move into it.
 - **Kept:** each device keeps its device page, entities, entity IDs, unique IDs, names, area, labels, disabled and hidden flags, history and statistics. Automations keep working. The device is listed under the hub with the name it was added with.
 - **Disabled entries:** the device of a disabled 2.x entry stays disabled in the hub (now as *disabled by the user*), so you can enable it on its own. Only if all entries were disabled is the hub disabled too.
-- **Failure:** an entry that can't be converted stays as it was and shows a migration error. Settings → Repairs shows **Mobile Alerts couldn't convert a device** (German: *Mobile Alerts konnte ein Gerät nicht umwandeln*) with the error. The next start tries again. If the hub's own entry fails, nothing is converted that time.
+- **Failure:** an entry that can't be converted stays as it was and shows a migration error. Settings → Repairs shows **MOBILE-ALERTS couldn't convert a device** (German: *MOBILE-ALERTS konnte ein Gerät nicht umwandeln*) with the error. The next start tries again. If the hub's own entry fails, nothing is converted that time.
 - **Interrupted:** Home Assistant saves the entity and device registries up to 3 minutes after the config entries while it is starting. If it stops in between, the next start attaches the entities and devices to the hub again.
 - **HA before 2026.1:** changing an entity ID there detaches the entity from its device's subentry and links the device to the hub without one; deleting that device later left its device page behind (HA bug, fixed in 2026.1). Every start repairs this and removes such left-over devices. The devcontainer's HA 2026.7.4 doesn't have the bug, so only the automated test `test_repairs_what_entity_renames_leave` checks it.
 - 2.x entries no longer load next to the hub; their code is gone. Entries of another integration (ha_mobilealerts) are left alone, with the notice from Step 7.
@@ -489,9 +489,9 @@ At the first start of this version, Home Assistant turns the 2.x device entries 
 
 1. `python -m pytest tests` → all pass. New: `test_migration.py`. Removed: `test_coordinator_lifecycle.py` (it tested 2.x entries side by side, which no longer load). Adapted to the hub: `test_edge_cases.py`, `test_entity_availability.py`, `test_service_dump_raw_response.py`, `test_upgrade_contract.py`, `test_registry_snapshot.py`.
 2. **Upgrade from 2.3.3:** the [Upgrade test procedure](#upgrade-test-procedure) with `BASE=0996066` (2.3.3). In its step 2, also disable the entry **Front Door** (⋮ next to it → Disable). Step 3 still prints `5 config entries, 5 devices, 22 entities`. In step 4, before stopping:
-   - The Mobile Alerts page shows one entry, **Mobile Alerts**, with the 5 devices under it. `grep "Converting 5 Mobile Alerts" config/home-assistant.log` prints one line.
+   - The MOBILE-ALERTS page shows one entry, **MOBILE-ALERTS**, with the 5 devices under it. `grep "Converting 5 MOBILE-ALERTS" config/home-assistant.log` prints one line.
    - All devices show values except Front Door (disabled). The automation and the history work as the procedure says.
-   - Settings → Repairs: no Mobile Alerts notice.
+   - Settings → Repairs: no MOBILE-ALERTS notice.
 
    Compare with `--to-hub`:
 
@@ -511,7 +511,7 @@ At the first start of this version, Home Assistant turns the 2.x device entries 
    A line with `!` means a device didn't move completely. Send me the output if it differs.
 3. **Second start changes nothing:** `bash scripts/start-ha.sh`, then `bash scripts/stop-services.sh`, `python3 scripts/registry_snapshot.py -o config/upgrade-again.json`, `python3 scripts/registry_snapshot.py --compare config/upgrade-after.json config/upgrade-again.json` → `No differences.` The log of this start has no `Converting` and no `Attaching` lines.
 4. **Enable the disabled device:** start HA. Front Door's device page → ✏️ (device settings) → **Enabled** on → Update. → Its three entities are enabled again and show values within about a minute (Home Assistant reloads the hub 30 s after entities are enabled).
-5. **Entry from another integration:** stop, `python3 scripts/fake_config_entry.py foreign`, start. → Settings → Repairs shows **Mobile Alerts entry from another integration**. The fake entry stays as it is and shows a migration error; the log has `has no device id: not created by this integration`. The hub and its devices work. Delete the fake entry → the notice is gone.
+5. **Entry from another integration:** stop, `python3 scripts/fake_config_entry.py foreign`, start. → Settings → Repairs shows **MOBILE-ALERTS entry from another integration**. The fake entry stays as it is and shows a migration error; the log has `has no device id: not created by this integration`. The hub and its devices work. Delete the fake entry → the notice is gone.
 6. **Interrupted conversion (optional, about 10 minutes):** a fresh 2.3.3 with two devices.
 
    ```bash
@@ -531,7 +531,7 @@ At the first start of this version, Home Assistant turns the 2.x device entries 
    In a **second terminal**, in the repository, start this watcher. It kills Home Assistant 3 s after the conversion, after the config entries were saved but before the registries were:
 
    ```bash
-   until grep -qs "Converting 2 Mobile Alerts device entries" config/home-assistant.log; do sleep 0.5; done; sleep 3; kill -9 "$(cat /tmp/ha_server.pid)"; echo "HA killed"
+   until grep -qs "Converting 2 MOBILE-ALERTS device entries" config/home-assistant.log; do sleep 0.5; done; sleep 3; kill -9 "$(cat /tmp/ha_server.pid)"; echo "HA killed"
    ```
 
    In the first terminal `bash scripts/start-ha.sh` (1, Mock API). The watcher prints `HA killed`; start-ha.sh then waits in vain (Ctrl+C is fine). Check the state the kill left:
@@ -543,7 +543,7 @@ At the first start of this version, Home Assistant turns the 2.x device entries 
 
    → Lines `entities: ! … is not in the hub's subentry for …` and `devices: ! …`: the registries still point at the old entries, as intended. (`expected one hub, found 0`: killed too early, nothing was saved; `No differences besides the move into the hub.`: killed too late. In both cases repeat from the reset.)
 
-   Now start normally: `bash scripts/stop-services.sh`, `bash scripts/start-ha.sh`. → The log has `Attaching sensor.… to the Mobile Alerts hub` for each entity and `Attaching device … to the Mobile Alerts hub` for both devices; both devices show values under the hub. Stop, `python3 scripts/registry_snapshot.py -o config/crash-after.json`, compare `config/crash-before.json config/crash-after.json --to-hub` → `No differences besides the move into the hub.`
+   Now start normally: `bash scripts/stop-services.sh`, `bash scripts/start-ha.sh`. → The log has `Attaching sensor.… to the MOBILE-ALERTS hub` for each entity and `Attaching device … to the MOBILE-ALERTS hub` for both devices; both devices show values under the hub. Stop, `python3 scripts/registry_snapshot.py -o config/crash-after.json`, compare `config/crash-before.json config/crash-after.json --to-hub` → `No differences besides the move into the hub.`
 7. **Newer Home Assistant (optional):** from 2026.8 on, a device belongs to exactly one config entry and the migration moves it with a different call. CI runs the automated tests on the newest HA; to see it for real, repeat item 2 with it:
 
    ```bash
@@ -570,15 +570,15 @@ Since Step 9, every change of a device reloaded the hub: all devices were read a
 Setup: `bash scripts/reset-ha.sh` (option 2, default mock config with the YAML sensors for `090005AC99E1` and `090005AC99E2`), `bash scripts/start-ha.sh` with Mock API and the **default poll interval** (press Enter at the question). Polls then come only every 10 minutes, so the request log shows the requests your actions cause. Clear and print it with the commands under [Request log](#request-log-requests). Lines `090005AC99E1,090005AC99E2` are the YAML sensors' polls; ignore them.
 
 1. `python -m pytest tests` → all pass. New in `test_hub.py`: adding one and several devices, adding while the cloud fails, deleting, renaming, a model change, deleting and adding again. New in `test_coordinator.py`: the readings handed over by the dialog, and a poll that runs while a device is added.
-2. **New hub, one request:** clear the log. Add integration → **Mobile Alerts** → **Enter a device ID** → `090005AC99E3`, name `Living Room` → Submit. → Living Room shows values. The log has **one** line, `090005AC99E3` (the dialog reading the device). Before this step, the hub's setup made a second one.
+2. **New hub, one request:** clear the log. Add integration → **MOBILE-ALERTS** → **Enter a device ID** → `090005AC99E3`, name `Living Room` → Submit. → Living Room shows values. The log has **one** line, `090005AC99E3` (the dialog reading the device). Before this step, the hub's setup made a second one.
 3. **Add a device:** clear the log. **Add device** → **Enter a device ID** → `090005AC99E4`, name `Office` → Submit. → Office shows values at once. The log has one line, `090005AC99E4`, and no other.
 4. **Add several from the phone ID:** clear the log. **Add device** → **Choose from my phone ID** → `123456789012` → uncheck all, check **Dach Wind**, **Haustür** and **Garten Regen** → Submit → *3 devices added: …*. → All three show values. The log has one line with the 10 listed devices that aren't set up yet (the list), and no other.
 5. **Nothing interrupted:** open the **Logbook** (sidebar) and choose the entity **Living Room Battery**. → Since the start, only its first value; no *became unavailable* (before this step, each of items 3 and 4 caused one).
 6. **Rename:** clear the log. ⋮ next to **Office** → **Change device** → name `Workshop`, model unchanged → Submit. → The device is called **Workshop**, and its entities at once too (e.g. *Workshop Air Pressure*); their entity IDs stay `sensor.office_…`. The log stays empty.
-7. **Delete:** clear the log. ⋮ next to **Haustür** → **Delete**. → The device and its entities are gone; the log stays empty. Then **Developer tools → Actions → Mobile Alerts: Dump Raw API Response → Perform action**. → The response lists 4 devices, without `1200099803A1`, and the log has one line with the same 4.
+7. **Delete:** clear the log. ⋮ next to **Haustür** → **Delete**. → The device and its entities are gone; the log stays empty. Then **Developer tools → Actions → MOBILE-ALERTS: Dump Raw API Response → Perform action**. → The response lists 4 devices, without `1200099803A1`, and the log has one line with the same 4.
 8. **A model change still reloads:** **Add device** → **Enter a device ID** → `107EEEB46F02` → model **MA10300**. Then ⋮ next to it → **Change device** → model **MA10350** → Submit. → It has **Moisture** instead of Temperature T2. The Logbook of **Living Room Battery** now shows *became unavailable*, then its value again: the hub reloaded, as expected for a model change.
 9. **Upgrade from 2.3.3 still works:** the [Upgrade test procedure](#upgrade-test-procedure) with `BASE=0996066`, as in Step 10 item 2 but without disabling Front Door. Compare with `--to-hub` → `No differences besides the move into the hub.`
-10. **Downgrade (optional):** stop HA, `git restore --source=0996066 -- custom_components/mobile_alerts`, start. → **Settings → Repairs** shows **Mobile Alerts was downgraded**; the Mobile Alerts entry shows **Migration error**; the YAML sensors work. Stop, `git restore -- custom_components/mobile_alerts`, start. → Everything works again: 2.3.3 didn't change the entry. (A real user restores the backup instead; the manual says so.)
+10. **Downgrade (optional):** stop HA, `git restore --source=0996066 -- custom_components/mobile_alerts`, start. → **Settings → Repairs** shows **Mobile Alerts was downgraded**; the MOBILE-ALERTS entry shows **Migration error**; the YAML sensors work. Stop, `git restore -- custom_components/mobile_alerts`, start. → Everything works again: 2.3.3 didn't change the entry. (A real user restores the backup instead; the manual says so.)
 11. **Read:** `docs/manual.md` (chapters *Adding devices*, *Changing and deleting devices*, *Upgrading to 3.0*, *Repair notices*), the v3.0.0 section of `CHANGELOG.md`, and the README. The release date in the changelog is today's; change it when you release.
 
 ### Step 11 review fixes — whole-integration review
@@ -588,7 +588,7 @@ A review of the whole integration found these; all fixed, each with an automated
 - **Change device, model:** the entities of the old model that the new one doesn't have are deleted (before: left as *no longer provided*). Only those: entities left over from older versions are not touched.
 - **Change device, devices without a model** (added before 2.0, only a value type stored): the model is offered but not preset, so changing only the name no longer sets one. Automated test only; such devices can't be created with the current dialog.
 - **Phone list in two dialogs:** a device added in the other dialog meanwhile can't be chosen (*This device is already configured*) and disappears from the list. If it is added while the model questions are open, only the others are added.
-- **Second "Add integration" dialog:** shows *Mobile Alerts is already being set up in another window …* instead of `already_in_progress`, in all languages.
+- **Second "Add integration" dialog:** shows *MOBILE-ALERTS is already being set up in another window …* instead of `already_in_progress`, in all languages.
 - **Dump action:** reads the devices again and waits for the answer. Before, a second call within 10 s returned the previous readings. Within 20 s of the last request it returns that request's readings (rate limit).
 - **Device added after a failed poll:** shows the values it was just read with; the other devices stay unavailable until the next good poll.
 - **Unexpected errors** in the phone step and in Change device show *An unexpected error occurred* (or the form with the device's own model) instead of closing the dialog.
@@ -598,10 +598,10 @@ A review of the whole integration found these; all fixed, each with an automated
 Setup: `bash scripts/reset-ha.sh` (option 2), `bash scripts/start-ha.sh` with Mock API and poll interval **30**.
 
 1. `python -m pytest tests` → all pass. New tests in `test_hub.py`, `test_config_flow.py`, `test_phone_flow.py`, `test_coordinator.py`, `test_service_dump_raw_response.py`.
-2. **Two "Add integration" dialogs:** before the hub exists, open Add integration → **Mobile Alerts** in two browser tabs. → The second shows *Mobile Alerts is already being set up in another window. Finish or close that one first.* (German: *… wird bereits in einem anderen Fenster eingerichtet …*). Close it; in the first tab, add `090005AC99E3`, name `Living Room`.
+2. **Two "Add integration" dialogs:** before the hub exists, open Add integration → **MOBILE-ALERTS** in two browser tabs. → The second shows *MOBILE-ALERTS is already being set up in another window. Finish or close that one first.* (German: *… wird bereits in einem anderen Fenster eingerichtet …*). Close it; in the first tab, add `090005AC99E3`, name `Living Room`.
 3. **Model change deletes the old entities:** **Add device** → **Enter a device ID** → `107EEEB46F00` → model **MA10300**. ⋮ next to it → **Change device** → **MA10350** → Submit. → It has **Moisture**; **Settings → Entities**, search `107EEEB46F00`: no Temperature T2 entity. The log has `Deleting sensor.…_temperature_t2: device 107EEEB46F00 has no such value with model MA10350`.
 4. **Phone list in two dialogs:** open **Add device** → **Choose from my phone ID** → `123456789012` in two tabs, up to the list. In tab 1 check only **Haustür** → Submit. In tab 2 check **Haustür** and **Garten Regen** → Submit. → *This device is already configured*, and Haustür is no longer in the list. Check only **Garten Regen** → Submit → it is added.
-5. **Dump action:** **Developer tools → Actions → Mobile Alerts: Dump Raw API Response → Perform action**; note a `measurement` `idx`. Perform again at once → the same `idx`, and the request log has no extra line. Wait 30 s and perform again → a higher `idx`.
+5. **Dump action:** **Developer tools → Actions → MOBILE-ALERTS: Dump Raw API Response → Perform action**; note a `measurement` `idx`. Perform again at once → the same `idx`, and the request log has no extra line. Wait 30 s and perform again → a higher `idx`.
 6. **Device added after a failed poll (optional, timing):** `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, wait until Living Room shows unavailable (up to 30 s), then `{"mode": "ok"}` and **at once** Add device → `0B0005AC99E6`. → Its values show while Living Room is still unavailable; at the next poll Living Room is back. If the poll came first, everything is simply available: try again.
 7. **Reset prompt:** `bash scripts/reset-ha.sh` asks `Choose option [1-3]`.
 
@@ -647,7 +647,7 @@ Setup: `bash scripts/reset-ha.sh` (option 2), `bash scripts/start-ha.sh` with Mo
 
 ### Step 13 — Find gateways and read their settings (3.1)
 
-New module `custom_components/mobile_alerts/local/gateway.py`. It finds Mobile Alerts gateways on the LAN over UDP (port 8003), reads their settings, and can change the proxy setting: write it, reboot the gateway, read it back. **Nothing in Home Assistant uses it yet** (the "Add gateway" dialog comes in Step 14): Home Assistant behaves exactly as before, and no restart is needed.
+New module `custom_components/mobile_alerts/local/gateway.py`. It finds MOBILE-ALERTS gateways on the LAN over UDP (port 8003), reads their settings, and can change the proxy setting: write it, reboot the gateway, read it back. **Nothing in Home Assistant uses it yet** (the "Add gateway" dialog comes in Step 14): Home Assistant behaves exactly as before, and no restart is needed.
 
 - **Writing:** only the proxy fields change. Everything else is copied byte for byte from what the gateway reported, as MMMMobileAlerts' gateway sketch does. Then the gateway reboots (about 10 s), and the module reads the settings back to check them. Setting the proxy and then the original again gives back the gateway's exact bytes.
 - **Saved original:** python-mobilealerts and ha_mobilealerts leave the original proxy setting in unused bytes of the gateway. It is shown, and kept when writing.
@@ -730,7 +730,7 @@ scripts/
 
 ### Test Data
 
-The mock server simulates real Mobile Alerts devices:
+The mock server simulates real MOBILE-ALERTS devices:
 
 ```python
 TEST_DEVICES = {
@@ -903,24 +903,24 @@ bash scripts/start-ha.sh
 
 ### Step 14a — "Add gateway": the gateway sends to Home Assistant (3.1)
 
-New: **Add gateway** on the Mobile Alerts hub. Home Assistant becomes the gateway's HTTP proxy. Every upload of the gateway reaches Home Assistant first (a real gateway passes each sensor message on within seconds), which updates the entities at once and passes the data on to the Mobile Alerts cloud. The cloud's answer goes back to the gateway.
+New: **Add gateway** on the MOBILE-ALERTS hub. Home Assistant becomes the gateway's HTTP proxy. Every upload of the gateway reaches Home Assistant first (a real gateway passes each sensor message on within seconds), which updates the entities at once and passes the data on to the MOBILE-ALERTS cloud. The cloud's answer goes back to the gateway.
 
 - **No answer from the cloud, no confirmation:** the gateway keeps the data and sends it again with its next upload. Home Assistant uses the values the first time; a message sent again has the same time and is skipped.
 - **Forwarding** goes only to the data server in the gateway's settings (`www.data199.com`), with the gateway's own headers, and through the gateway's original HTTP proxy if it had one. Uploads of gateways not added are refused (HTTP 403).
 - **The dialog checks the connection:** after its restart the gateway sends a short boot-up message through Home Assistant. Only then is it added. Without that message the original setting is written back.
 - **Original setting:** kept in Home Assistant and in the gateway (as python-mobilealerts does). Removing the gateway writes it back.
 - **Values:** the newest reading wins, from the gateway or from the cloud. Cloud polling goes on (the option to turn it off comes in 14b).
-- **Not yet:** removing a gateway while Mobile Alerts is disabled (Step 15).
+- **Not yet:** removing a gateway while MOBILE-ALERTS is disabled (Step 15).
 
 Setup: `bash scripts/start-ha.sh` with **Mock API**. It now also sets `MOBILE_ALERTS_GATEWAY_UDP_PORT=18003` and `MOBILE_ALERTS_GATEWAY_FORWARD_URL`, so Home Assistant talks to the mock gateways and forwards to the mock cloud. The hub must have device `090005AC99E2` (add it if not). Restart Home Assistant.
 
 1. `python -m pytest tests` → all pass. New: `test_gateway_proxy.py`, `test_gateway_hub.py`; more tests in `test_coordinator.py`, `test_gateway_config.py`, `test_mock_api_server.py`, `test_translations.py`.
 2. **Mock gateways.** In terminal 2: `python3 tests/mock_gateway.py --host 0.0.0.0 --upload-every 30`. (`0.0.0.0` so the search reaches it. A mock gateway uploads only after Home Assistant has set its proxy; the Garage's starting proxy 192.168.1.10 is a stand-in and gets nothing.)
-3. **Add the gateway.** Mobile Alerts → **Add gateway** → **Search the network**.
+3. **Add the gateway.** MOBILE-ALERTS → **Add gateway** → **Search the network**.
    → A list with `MOBILEALERTS-Gateway · 803D4E01 · <address>` and `Garage · 803D4E02 · <address>`. (If the search finds nothing, the dialog says so and asks for the address: enter `127.0.0.1`.)
    Choose `803D4E01`. → **Gateway settings**:
    - *Its proxy setting now: off, 192.168.1.1:8080*, *Given back when you remove the gateway: off, 192.168.1.1:8080*;
-   - address = this machine's LAN address, port **8099**, **Pass the data on to the Mobile Alerts cloud** on.
+   - address = this machine's LAN address, port **8099**, **Pass the data on to the MOBILE-ALERTS cloud** on.
 
    Submit. → *Setting up the gateway …* for about 10 s (the mock's restart), then the gateway is added as **Gateway 803D4E01**.
    - Terminal 2: `Command 2`, `Command 4`, `Command 5`, then `0A1B2C3D4E01: upload 00, 15 bytes to <address>:8099: HTTP 200`.
@@ -932,13 +932,13 @@ Setup: `bash scripts/start-ha.sh` with **Mock API**. It now also sets `MOBILE_AL
 7. **Port in use.** **Add gateway** → **Enter its IP address** → `127.0.0.1`. → *This gateway is already added.* (The first gateway answers first; expected with two mock gateways on one address.) Instead remove **Garage** (⋮ → Delete), **Add gateway** → `Garage`, port **8888** (the mock cloud's) → Submit. → *This port is in use …*; terminal 2 shows no `Command 4`. Close the dialog.
 8. **Remove the gateway.** Gateway 803D4E01 → ⋮ → **Delete**. → Terminal 2: `Command 2`, `4`, `5`, `2`. The log: *Gateway 0A1B2C3D4E01 has its original proxy setting back (off, 192.168.1.1:8080)*. The discover script shows `Proxy: off, 192.168.1.1:8080` and no saved original. Its next uploads: `proxy off, data would go to the cloud`.
 
-**With your gateway (optional).** Restart with `bash scripts/start-ha.sh` → **Real Mobile Alerts API** (no test variables: UDP port 8003, forwarding to the real cloud). Stop the mock gateways first.
+**With your gateway (optional).** Restart with `bash scripts/start-ha.sh` → **Real MOBILE-ALERTS API** (no test variables: UDP port 8003, forwarding to the real cloud). Stop the mock gateways first.
 
 9. **Add gateway** → **Search the network**. If it finds nothing (a gateway in another network than Home Assistant never answers the search: broadcasts don't pass routers), the dialog asks for the address: enter the gateway's IP. Or choose **Enter its IP address** right away. Check that **Home Assistant's address** is the Pi's LAN address; port 8099; forwarding on. Submit. → Up to a minute, then the gateway is added.
    - Error *The gateway took the setting but sent nothing to Home Assistant*: TCP port 8099 is blocked on the Pi (firewall). The gateway has its original setting again.
    - Error *No gateway answered at …, UDP port 8003*: Home Assistant's host can't reach the gateway there. Run `python3 scripts/discover_gateways.py --target <gateway IP>` **on the same host as Home Assistant**: if that finds nothing either, the router or a firewall between the two networks doesn't pass UDP port 8003. For the next steps the way back matters too: the gateway must reach Home Assistant's address on TCP port 8099 through the router (the dialog checks that and otherwise shows *sent nothing to Home Assistant*).
-   - Error *No gateway answered at …, UDP port 18003*: Home Assistant still runs with the mock settings. Home Assistant's own restart keeps them; stop it and start it with `bash scripts/start-ha.sh` → **Real Mobile Alerts API**. Check with `tr '\0' '\n' < /proc/$(cat /tmp/ha_server.pid)/environ | grep MOBILE_ALERTS`: nothing about `GATEWAY_UDP_PORT` may be listed. The text must say UDP port **8003**.
-10. Within a few minutes (at once if a sensor reports an event, e.g. a door contact opens), your sensors' **Last seen** jumps, and the Mobile Alerts app still shows new values. To capture the cloud's answer, see Step 14b, step 10.
+   - Error *No gateway answered at …, UDP port 18003*: Home Assistant still runs with the mock settings. Home Assistant's own restart keeps them; stop it and start it with `bash scripts/start-ha.sh` → **Real MOBILE-ALERTS API**. Check with `tr '\0' '\n' < /proc/$(cat /tmp/ha_server.pid)/environ | grep MOBILE_ALERTS`: nothing about `GATEWAY_UDP_PORT` may be listed. The text must say UDP port **8003**.
+10. Within a few minutes (at once if a sensor reports an event, e.g. a door contact opens), your sensors' **Last seen** jumps, and the MOBILE-ALERTS app still shows new values. To capture the cloud's answer, see Step 14b, step 10.
 11. **Resend with real hardware (optional, D1).** Stop Home Assistant, start it with `MOBILE_ALERTS_GATEWAY_FORWARD_URL=http://127.0.0.1:9/gateway/put` in front of `bash scripts/start-ha.sh` (port 9: nobody listens). → Uploads get no confirmation: the log warns once *Couldn't pass the data of gateway …*, the gateway's green LED blinks constantly, and the app gets no new values. After 15–20 minutes, restart normally. → The next upload in the log (*code C0, N bytes*) is bigger than usual (the kept messages), the LED stops blinking, and the app fills the gap. Tell me N and roughly how long the LED blinked.
 12. **Remove** the gateway (⋮ → Delete). → The discover script shows your original setting again (`Proxy: off, …`), and the app keeps updating.
 
@@ -946,12 +946,12 @@ Setup: `bash scripts/start-ha.sh` with **Mock API**. It now also sets `MOBILE_AL
 
 New:
 
-- **Option *Poll the Mobile Alerts cloud*** (Mobile Alerts → ⚙ **Configure**), on by default.
+- **Option *Poll the MOBILE-ALERTS cloud*** (MOBILE-ALERTS → ⚙ **Configure**), on by default.
   - **Off:** Home Assistant reads the cloud only when it starts and when you add a device. After that only the gateways update the values.
   - **Availability with polling off:** a device goes unavailable when its newest reading is older than 6 transmit periods of its sensor type. That's 42 min for most sensors, 21 min for MA10320/MA10250 (type 09/0E), 60 min for MA10230 (type 12). Contacts, buttons and the rain sensor never go unavailable: contacts and buttons send only on events, and your rain sensor's messages while dry came days apart. The periods come from python-mobilealerts; for the types your gateway sent (02, 03, 07, 09, 0B, 12, 18) they're measured from its uploads.
   - **Needs a gateway:** you can turn polling off only once a gateway is added. While no gateway runs (removed, or its port taken), the cloud is polled anyway.
   - **Applies at once:** no reload. Turning polling back on reads the cloud right away.
-- **Starting without the cloud:** with a gateway, a failed cloud read at start no longer stops Mobile Alerts. Before, it showed *Retrying setup*, and the gateway's data was refused meanwhile. Now the entities wait for the gateway's next upload or the next poll. Without gateways nothing changes.
+- **Starting without the cloud:** with a gateway, a failed cloud read at start no longer stops MOBILE-ALERTS. Before, it showed *Retrying setup*, and the gateway's data was refused meanwhile. Now the entities wait for the gateway's next upload or the next poll. Without gateways nothing changes.
 - **Capture:** with debug logging on, every gateway upload is one log line *Upload {…}* (logger `custom_components.mobile_alerts.capture`). The line holds the gateway's headers and data and the answer it got. It replaces the debug line *Data server answered gateway …*.
   - `scripts/anonymise_capture.py` turns a log into test data. It invents new IDs for the gateway and the sensors; the sensor type stays.
   - The cloud's readings in the same log follow, each once, with the same invented IDs: only sensors the gateway heard.
@@ -969,7 +969,7 @@ Setup:
    - New: `test_anonymise_capture.py`.
    - New: `test_gateway_capture.py`, with real uploads of your gateway (`tests/fixtures/gateway_capture.jsonl`, anonymised: invented IDs, real values). It checks the decoded values, the transmit periods and the cloud's answers, compares the decoded values with the cloud's readings of the same messages (7 sensor types) and the rain gauge's counter with the cloud's, and sends the uploads through the proxy into a hub.
    - More tests in `test_coordinator.py`, `test_gateway_hub.py`, `test_gateway_proxy.py`, `test_translations.py`.
-2. **Off needs a gateway.** Do this before adding a gateway: Mobile Alerts → ⚙ **Configure** → turn off **Poll the Mobile Alerts cloud** → Submit. → *Add a gateway first (Add gateway) …*. Close the dialog.
+2. **Off needs a gateway.** Do this before adding a gateway: MOBILE-ALERTS → ⚙ **Configure** → turn off **Poll the MOBILE-ALERTS cloud** → Submit. → *Add a gateway first (Add gateway) …*. Close the dialog.
 3. **Add gateway** `803D4E01`, as in Step 14a, step 3.
 4. **Polling off.** ⚙ **Configure** → off → Submit.
    - The log says *Not reading the cloud at every update any more: the gateways update the readings*.
@@ -986,7 +986,7 @@ Setup:
    Add the gateway again. → *Not reading the cloud …* again, and the requests stop.
 7. **Polling on.** ⚙ **Configure** → on → Submit. → The log says *Reading the cloud at every update again*, and there's a request right away.
 8. **Start without the cloud.** Run `curl -X POST localhost:8888/control -d '{"mode": "http500"}'`, then restart Home Assistant.
-   - Mobile Alerts is loaded, not *Retrying setup*. The log has *Error fetching MobileAlertsCoordinator data*.
+   - MOBILE-ALERTS is loaded, not *Retrying setup*. The log has *Error fetching MobileAlertsCoordinator data*.
    - `090005AC99E2`'s entities are unavailable until the mock gateway's next upload (at most 30 s), then show values.
    - `090005AC99E3` stays unavailable.
    - Run `curl -X POST localhost:8888/control -d '{"mode": "ok"}'`. → `090005AC99E3` is back with the next poll.
@@ -1003,7 +1003,7 @@ Setup:
 10. **Capture for me.**
     1. Get a log with captured uploads:
        - **Test Home Assistant:** `config/home-assistant.log` has them already; wait for 2–3 uploads (up to 20 minutes).
-       - **Another Home Assistant:** Mobile Alerts → ⋮ **Enable debug logging**, wait for 2–3 uploads, then ⋮ **Disable debug logging**. The browser downloads the log.
+       - **Another Home Assistant:** MOBILE-ALERTS → ⋮ **Enable debug logging**, wait for 2–3 uploads, then ⋮ **Disable debug logging**. The browser downloads the log.
     2. Run `python3 scripts/anonymise_capture.py <log> -o capture.jsonl` and look at the summary.
     3. Send me **capture.jsonl, never the log**. From it I add real packets and the cloud's readings as test data.
 11. **Polling off with your gateway (optional).** Values keep arriving every few minutes. Sensors the gateway doesn't hear go unavailable after 42 minutes (most types).
@@ -1012,7 +1012,7 @@ Setup:
 
 New:
 - **The gateway list:** Home Assistant keeps a list of the gateways it pointed at itself (`config/.storage/mobile_alerts.gateways`) until each has its original setting back. It also notes the address each gateway's data last came from. So a gateway is also restored when:
-  - it was deleted while Mobile Alerts was disabled: when Mobile Alerts is enabled again, or deleted;
+  - it was deleted while MOBILE-ALERTS was disabled: when MOBILE-ALERTS is enabled again, or deleted;
   - Home Assistant stopped before the restore was done: at the next start.
 - **The gateway doesn't answer:**
   - A repair notice appears: *Gateway 80… still sends its data to Home Assistant*.
@@ -1042,14 +1042,14 @@ Setup:
    - The repair notice is gone.
    - Terminal 2 shows `Command 4` and `Command 5` (set, restart), and no more uploads.
    - The list from step 2 no longer has the gateway.
-5. **Deleted while disabled.** Add the gateway again. Mobile Alerts → ⋮ → **Disable**. If the gateway is still listed under it, delete it; if Home Assistant doesn't let you, skip this step.
+5. **Deleted while disabled.** Add the gateway again. MOBILE-ALERTS → ⋮ → **Disable**. If the gateway is still listed under it, delete it; if Home Assistant doesn't let you, skip this step.
    - Terminal 2 shows no `Command 4`.
-   - Mobile Alerts → **Enable**. → The log says *has its original proxy setting back*.
+   - MOBILE-ALERTS → **Enable**. → The log says *has its original proxy setting back*.
 6. **Home Assistant stopped first.** Add the gateway again. Run `touch /tmp/gw-deaf`, delete the gateway, and stop Home Assistant right after the *Couldn't give gateway …* line. Run `rm /tmp/gw-deaf` and start Home Assistant. → Shortly after the start, the log says *has its original proxy setting back*.
 7. **Port taken.** Add the gateway again (port 8099). In terminal 3, run `python3 -m http.server 8099`, then restart Home Assistant.
    - **Settings → Repairs** shows *Gateway 803D4E01 can't send its data to Home Assistant*, with port 8099 and the error.
    - Terminal 2 shows its uploads failing.
-   - Stop the server in terminal 3 (Ctrl+C), then Mobile Alerts → ⋮ → **Reload**. → The notice is gone, and the uploads show `HTTP 200` again.
+   - Stop the server in terminal 3 (Ctrl+C), then MOBILE-ALERTS → ⋮ → **Reload**. → The notice is gone, and the uploads show `HTTP 200` again.
 8. **Added again.** Run `touch /tmp/gw-deaf`, delete the gateway, and wait for the repair notice. Run `rm /tmp/gw-deaf` and add the gateway again right away.
    - The notice is gone.
    - After 10 minutes, the gateway still uploads (terminal 2), and there's no `Command 4`.
@@ -1061,8 +1061,8 @@ Setup:
 ### Step 15b — Add device: choose from what the gateways hear (3.1)
 
 New:
-- **Add device** on a hub with a gateway has a third entry: *Choose from what my gateways hear*. It's offered only while Mobile Alerts runs with a gateway. The first dialog (adding the integration) never offers it: there's no gateway yet.
-- The list holds every sensor the gateways heard since Mobile Alerts was last started that isn't set up yet: ID · model · up to 4 values · time, newest first. **Nothing is preselected**: the gateways hear the neighbours' sensors too.
+- **Add device** on a hub with a gateway has a third entry: *Choose from what my gateways hear*. It's offered only while MOBILE-ALERTS runs with a gateway. The first dialog (adding the integration) never offers it: there's no gateway yet.
+- The list holds every sensor the gateways heard since MOBILE-ALERTS was last started that isn't set up yet: ID · model · up to 4 values · time, newest first. **Nothing is preselected**: the gateways hear the neighbours' sensors too.
 - The model comes from the sensor type (the ID's first two characters). A type 09 sensor is an MA10300, never an MA10350 or MA10700. For type 03 there are three possible models, so you're asked.
 - Sensors whose values the gateway can't read (type 17) are named below the list and not offered.
 - The sensor's message gives the first values: no cloud request. It stays available even if the cloud doesn't know it.
@@ -1076,7 +1076,7 @@ Setup:
 1. `python -m pytest tests` → all pass.
    - New in `test_gateway_hub.py`: *Add device: choose from what the gateways hear*, `test_heard_values`, `test_heard_sensors_*`, `test_route_reports_all_heard`, `test_mock_neighbours`.
    - New: `test_models_for_sensor_type` (`test_device_model_detection.py`) and `test_models_from_messages` (`test_gateway_capture.py`, your real data).
-2. **The menu.** Mobile Alerts → **Add device**. → Three entries, the last one *Choose from what my gateways hear*.
+2. **The menu.** MOBILE-ALERTS → **Add device**. → Three entries, the last one *Choose from what my gateways hear*.
 3. **The list.** Choose it.
    - Listed: `09CAFE00AA01 · MA10300 · 23.5 °C, 18 °C, 61 % · <time>` and `02CAFE00AA02 · MA10100 · 8.x °C · <time>`.
    - Not listed: `090005AC99E2` (already set up).
@@ -1096,13 +1096,13 @@ Setup:
 ### Step 15c — The gateway as a device, diagnostics, network warning (3.1)
 
 New:
-- **Each gateway is a device** (model MA10000) under Mobile Alerts, with three diagnostic sensors:
+- **Each gateway is a device** (model MA10000) under MOBILE-ALERTS, with three diagnostic sensors:
   - *Last upload*: when its last upload came.
   - *Data server*: *Takes the data*, *Not reached or error* (the gateway keeps its data and sends it again), or *Not passed on* (forwarding off). Unknown until the first upload.
   - *Sensors heard (last hour)*: all sensors it heard, also the neighbours'.
   - Its **Visit** link opens the gateway's own web page (status, firmware).
   - Deleting the gateway removes its device.
-- **Diagnostics download** (Mobile Alerts → ⋮ → **Download diagnostics**): options, devices with their models, gateways with their settings and status, the latest readings, the gateway list (counts). Left out: gateway IDs, IP addresses, device IDs (only the type stays: `09-1`) and names.
+- **Diagnostics download** (MOBILE-ALERTS → ⋮ → **Download diagnostics**): options, devices with their models, gateways with their settings and status, the latest readings, the gateway list (counts). Left out: gateway IDs, IP addresses, device IDs (only the type stays: `09-1`) and names.
 - **Network warning in "Add gateway":** if Home Assistant's address isn't in the gateway's network (its own address and netmask), the settings step warns once. Submitting again uses the address anyway (gateways behind a router, like yours).
 
 Setup:
@@ -1114,11 +1114,11 @@ Setup:
 1. `python -m pytest tests` → all pass.
    - New in `test_gateway_hub.py`: *The gateway's device, diagnostics*, `test_other_network_warned_once`, `test_outside_gateway_network`.
    - New: `test_gateway_entity_names` in `test_translations.py`.
-2. **The device.** Settings → Devices & services → Mobile Alerts → device **Gateway 803D4E01**.
+2. **The device.** Settings → Devices & services → MOBILE-ALERTS → device **Gateway 803D4E01**.
    - Model *MA10000*, serial number *803D4E01*.
    - Diagnostic: *Last upload* within the last 30 seconds, *Data server: Takes the data*, *Sensors heard (last hour): 4* (`090005AC99E2` and the three neighbours).
 3. **Cloud failing.** `curl -s -X POST localhost:8888/control -d '{"gateway": "http500"}'`, wait for an upload. → *Data server: Not reached or error*. `curl -s -X POST localhost:8888/control -d '{"gateway": "ok"}'` → back to *Takes the data* with the next upload.
-4. **Diagnostics.** Mobile Alerts → ⋮ → **Download diagnostics**. Open the file:
+4. **Diagnostics.** MOBILE-ALERTS → ⋮ → **Download diagnostics**. Open the file:
    - `gateways`: `"gateway": "gateway-1"`, `host` and `proxy_host` `**REDACTED**`, `data_server: "ok"`, `sensors_heard_last_hour`.
    - `devices` and `readings` use `09-1` etc.
    - Search the file for `0A1B2C3D4E01`, `803D4E01`, `090005AC99E2` and `192.168`. → None of them is in it.
@@ -1147,7 +1147,7 @@ New:
 Setup: restart Home Assistant (the version number changed).
 
 1. `python -m pytest tests` → all pass (no new tests).
-2. **Version.** Mobile Alerts → ⋮ → **Download diagnostics**. → `"version": "3.1.0"` under `integration_manifest`.
+2. **Version.** MOBILE-ALERTS → ⋮ → **Download diagnostics**. → `"version": "3.1.0"` under `integration_manifest`.
 3. **Read** `docs/manual.md` → **Local gateway mode**, best on GitHub after you push (the links work there).
    - Does it match what you saw with your gateway: the dialog, the ports, the removal?
    - **Gateways in another network** describes a second router in general terms, without your network.
@@ -1181,7 +1181,7 @@ Setup:
    - The log has one warning *Gateway 0A1B2C3D4E01 sends damaged data*, also after further uploads.
    - The values and *Last Seen* of `090005AC99E2` don't change.
 4. **Valid again.** `rm /tmp/damaged`. After three uploads (12 valid messages): the notice is gone, the log says *sends valid data again*, and the values update again.
-5. **Diagnostics.** Mobile Alerts → ⋮ → **Download diagnostics** → under `gateways`: `damaged_messages` (8 or more), `sends_damaged_data: false`.
+5. **Diagnostics.** MOBILE-ALERTS → ⋮ → **Download diagnostics** → under `gateways`: `damaged_messages` (8 or more), `sends_damaged_data: false`.
 6. **Gone with the gateway.** `touch /tmp/damaged`, wait for the notice, then delete the gateway. → The notice is gone. (`rm /tmp/damaged` afterwards.)
 
 **With your gateway (optional):**
@@ -1238,7 +1238,7 @@ Why: adding the integration needed a device ID or a phone ID. With a gateway, it
 
 New:
 - Adding the integration offers **Add a gateway (it sends its data to Home Assistant directly)** and **Nothing yet: add devices and gateways later**, next to the device ID and the phone ID.
-- **Add a gateway**: the same steps as **Add gateway** on the hub (shared code, `gateway_flow.GatewaySteps`). The Mobile Alerts entry is created with the gateway and no devices; its sensors are added with **Add device** → *Choose from what my gateways hear*.
+- **Add a gateway**: the same steps as **Add gateway** on the hub (shared code, `gateway_flow.GatewaySteps`). The MOBILE-ALERTS entry is created with the gateway and no devices; its sensors are added with **Add device** → *Choose from what my gateways hear*.
 - **Nothing yet**: an empty entry; nothing is asked from the cloud.
 - Manual: *Adding devices*, *Adding a gateway*. CHANGELOG.
 
@@ -1246,13 +1246,13 @@ New:
 
 **With your gateway (optional; it replaces your test setup):**
 
-2. Delete the Mobile Alerts entry. → Your gateway gets its original setting back; the test devices and their history go too.
-3. **Add integration** → **Mobile Alerts** → **Add a gateway** → *Search the network* or *Enter its IP address* → your gateway → **Submit**. → After its restart, the entry **Mobile Alerts** with the gateway's device and no others.
+2. Delete the MOBILE-ALERTS entry. → Your gateway gets its original setting back; the test devices and their history go too.
+3. **Add integration** → **MOBILE-ALERTS** → **Add a gateway** → *Search the network* or *Enter its IP address* → your gateway → **Submit**. → After its restart, the entry **MOBILE-ALERTS** with the gateway's device and no others.
 4. Wait a few minutes, then **Add device** → *Choose from what my gateways hear* → your sensors (and neighbours'), with models and values. Add some; their values come from the gateway.
 
 ### Fix after 15h — "Add gateway" froze Home Assistant (3.1)
 
-Why: found by the 15h mutation check, in the dialog since 14a. If setting the gateway up failed before it had to wait for anything (the Mobile Alerts entry stopped while the dialog was open, or an unexpected error at once), the dialog said "done" without having shown its progress. Home Assistant then submitted the settings step again and again without letting anything else run: Home Assistant froze and had to be killed.
+Why: found by the 15h mutation check, in the dialog since 14a. If setting the gateway up failed before it had to wait for anything (the MOBILE-ALERTS entry stopped while the dialog was open, or an unexpected error at once), the dialog said "done" without having shown its progress. Home Assistant then submitted the settings step again and again without letting anything else run: Home Assistant froze and had to be killed.
 
 New: in that case the dialog goes straight to the next step: the settings form again, with the reason.
 
@@ -1260,20 +1260,20 @@ New: in that case the dialog goes straight to the next step: the settings form a
 
 **In Home Assistant (optional, mock or real gateway):**
 
-2. Mobile Alerts entry → **Add gateway** → find a gateway → stop at the settings form (don't submit yet).
-3. In a second browser tab: the Mobile Alerts entry → ⋮ → **Disable**.
-4. Back in the first tab: **Submit**. → The form again, with "Mobile Alerts isn't running" (or the dialog closes). Home Assistant keeps responding. Before the fix it froze here.
+2. MOBILE-ALERTS entry → **Add gateway** → find a gateway → stop at the settings form (don't submit yet).
+3. In a second browser tab: the MOBILE-ALERTS entry → ⋮ → **Disable**.
+4. Back in the first tab: **Submit**. → The form again, with "MOBILE-ALERTS isn't running" (or the dialog closes). Home Assistant keeps responding. Before the fix it froze here.
 5. Enable the entry again.
 
 ### Step 15i — MOBILE-ALERTS, no "Add entry" (3.1)
 
-Why: you asked for "MOBILE-ALERTS" instead of "Mobile Alerts" everywhere in the user interface, and **Add entry** only said that Mobile Alerts was already set up.
+Why: you asked for "MOBILE-ALERTS" instead of "MOBILE-ALERTS" everywhere in the user interface, and **Add entry** only said that MOBILE-ALERTS was already set up.
 
 New:
 - `manifest.json`: name **MOBILE-ALERTS** and `"single_config_entry": true`. With that, Home Assistant hides **Add entry** once the entry exists, and **Add integration** shows its own "already set up" message without starting the dialog. `hacs.json`: name MOBILE-ALERTS.
-- The entry is called MOBILE-ALERTS. An entry still called exactly "Mobile Alerts" is renamed at the start; a name you gave it stays.
+- The entry is called MOBILE-ALERTS. An entry still called exactly "MOBILE-ALERTS" is renamed at the start; a name you gave it stays.
 - Manufacturer **MOBILE-ALERTS** on the devices (sensors and gateways). The TFA models keep "TFA Dostmann". Existing devices get it when the entry loads.
-- All texts in all languages (en, de, es, fr, pt, zh-Hans, the action). URLs and log messages are unchanged. The manual and README use MOBILE-ALERTS where they quote the UI; the product (cloud, app, gateway) stays "Mobile Alerts" in the prose.
+- All texts in all languages (en, de, es, fr, pt, zh-Hans, the action). URLs and log messages are unchanged. The manual and README use MOBILE-ALERTS where they quote the UI; the product (cloud, app, gateway) stays "MOBILE-ALERTS" in the prose.
 - The notice for a leftover entry of another integration (ha_mobilealerts) now says it has to be deleted before MOBILE-ALERTS can be added. That's the cost of `single_config_entry`: Home Assistant refuses a new entry while any entry of the domain exists.
 - CHANGELOG.
 
@@ -1328,6 +1328,20 @@ New:
 2. Restart Home Assistant. → The log has no cloud request (with debug logging: no `Fetching … device(s)` line). The devices show *unavailable* until their next message, then update within seconds.
 3. The gateway device: *Data server: Not passed on*; *Last upload* moves only with new messages (no resends).
 
+### One name in the docs: MOBILE-ALERTS (3.1)
+
+Why: you saw the docs still mixing "mobilealerts" and "Mobile Alerts" with MOBILE-ALERTS.
+
+New:
+- README, CHANGELOG, `docs/` and this guide say MOBILE-ALERTS everywhere, also for the cloud, the app, the gateway and the API.
+- Kept: URLs, the repository name, code names (`mobile_alerts`, `MobileAlerts…` classes, `MOBILE_ALERTS_…` variables), the other projects (python-mobilealerts, ha_mobilealerts, MMMMobileAlerts), the mock gateway's name `MOBILEALERTS-Gateway`, and the notice that version 2.3.3 itself shows (*Mobile Alerts was downgraded*).
+- So the docs quote the log correctly, the log messages say MOBILE-ALERTS too, and so does the dump action's error. The entities' attribution (shown under *Attributes*) now says *Data from MOBILE-ALERTS*; 15i had missed it.
+- All anchor links in the docs and in the repair notices checked: none broken.
+
+1. `python -m pytest tests` → all pass (`test_service_dump_raw_response.py` adjusted).
+2. **Read** README and `docs/manual.md` on GitHub. → One name.
+3. After a restart: an entity → ⋮ → **Attributes** → *Data from MOBILE-ALERTS*.
+
 ---
 
 ## Environment Variables
@@ -1336,7 +1350,7 @@ New:
 
 This environment variable controls which API Home Assistant uses:
 
-- **Not set** (default): Uses production Mobile Alerts API
+- **Not set** (default): Uses production MOBILE-ALERTS API
 - **Set to mock URL**: Uses local test server
 
 The `start-ha.sh` script automatically manages this:
@@ -1391,7 +1405,7 @@ bash scripts/stop-services.sh
 1. Run: bash tests/start-test-server.sh
 2. Open: http://localhost:8123
 3. Settings → Devices & Services → Create Integration
-4. Search: Mobile Alerts
+4. Search: MOBILE-ALERTS
 5. Device ID: 107EEEB46F02
 6. Name: My Water Sensor (optional)
 7. Submit
@@ -1445,7 +1459,7 @@ Then restart the server for changes to take effect.
 
 ## Troubleshooting
 
-### "Mobile Alerts integration not found in Home Assistant"
+### "MOBILE-ALERTS integration not found in Home Assistant"
 
 **Problem:** The integration doesn't appear in the "Create Integration" list.
 
@@ -1545,7 +1559,7 @@ bash scripts/start-ha.sh
 
 ## References
 
-- [Mobile Alerts API Documentation](https://docs.mobilealerts.eu)
+- [MOBILE-ALERTS API Documentation](https://docs.mobilealerts.eu)
 - [Home Assistant Developer Docs](https://developers.home-assistant.io)
 - [Integration Testing Guide](../../docs/)
 

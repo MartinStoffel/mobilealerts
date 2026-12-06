@@ -4,12 +4,12 @@
 
 ## v3.1.0 (Dec 06 2026)
 
-New, optional: **local gateway mode**. Your Mobile Alerts gateway (MA10000) sends its data to Home Assistant first, which updates the entities within seconds and passes the data on to the Mobile Alerts cloud, so the app keeps working. With forwarding and cloud polling off, it works without internet. Nothing changes until you add a gateway. Updating from 3.0 keeps everything as it is. See [Local gateway mode](docs/manual.md#local-gateway-mode).
+New, optional: **local gateway mode**. Your MOBILE-ALERTS gateway (MA10000) sends its data to Home Assistant first, which updates the entities within seconds and passes the data on to the MOBILE-ALERTS cloud, so the app keeps working. With forwarding and cloud polling off, it works without internet. Nothing changes until you add a gateway. Updating from 3.0 keeps everything as it is. See [Local gateway mode](docs/manual.md#local-gateway-mode).
 
-- **feat**: **Add gateway** on the Mobile Alerts entry: finds the gateway on your network (or takes its IP address), makes Home Assistant its proxy, and adds it only once its first message arrives; otherwise the original setting is written back. Values from the gateway and the cloud go to the same entities; the newer one wins.
-- **feat**: **Pass the data on to the Mobile Alerts cloud** (on by default). If the cloud doesn't confirm an upload, the gateway isn't told it was received, so it sends the data again, as it does without Home Assistant.
-- **feat**: Option **Poll the Mobile Alerts cloud** (Configure on the entry): turn it off to get the values from your gateways only. A device no gateway hears becomes unavailable after 6 of its transmit periods. If no gateway passes its data on, the cloud isn't read at the start either.
-- **feat**: **Removing a gateway gives it its original proxy setting back**, also when it was removed while Mobile Alerts was disabled, when Home Assistant stopped first, or when the gateway couldn't be reached: then Home Assistant passes its data on to the cloud, shows a repair notice and tries again every 10 minutes. Deleting the Mobile Alerts entry does the same for all its gateways.
+- **feat**: **Add gateway** on the MOBILE-ALERTS entry: finds the gateway on your network (or takes its IP address), makes Home Assistant its proxy, and adds it only once its first message arrives; otherwise the original setting is written back. Values from the gateway and the cloud go to the same entities; the newer one wins.
+- **feat**: **Pass the data on to the MOBILE-ALERTS cloud** (on by default). If the cloud doesn't confirm an upload, the gateway isn't told it was received, so it sends the data again, as it does without Home Assistant.
+- **feat**: Option **Poll the MOBILE-ALERTS cloud** (Configure on the entry): turn it off to get the values from your gateways only. A device no gateway hears becomes unavailable after 6 of its transmit periods. If no gateway passes its data on, the cloud isn't read at the start either.
+- **feat**: **Removing a gateway gives it its original proxy setting back**, also when it was removed while MOBILE-ALERTS was disabled, when Home Assistant stopped first, or when the gateway couldn't be reached: then Home Assistant passes its data on to the cloud, shows a repair notice and tries again every 10 minutes. Deleting the MOBILE-ALERTS entry does the same for all its gateways.
 - **feat**: **Add device → Choose from what my gateways hear**: the sensors your gateways hear that aren't set up yet, with their values, none preselected (they hear your neighbours' sensors too).
 - **feat**: Adding the integration also offers **Add a gateway** (the entry is created with it; then add the sensors it hears) and **Nothing yet** (an empty entry), so you no longer need a device ID or phone ID to start.
 - **feat**: The model comes from the sensor type (the first two characters of the device ID) as well as from the values, whichever way you add a device, so fewer devices need the model question: an 09… sensor with temperature, cable temperature and humidity is an MA10300, no longer also offered as MA10350 or MA10700.
@@ -17,7 +17,7 @@ New, optional: **local gateway mode**. Your Mobile Alerts gateway (MA10000) send
 - **feat**: **Download diagnostics** on the entry, without gateway IDs, IP addresses or device IDs.
 - **feat**: Repair notices when a gateway's proxy port can't be used, when a removed gateway couldn't get its setting back, and when a gateway sends damaged data (seen once after a long outage). Damaged messages are ignored, also those whose checksum fits by chance: their time is more than a day back or in the future.
 - **feat**: "Add gateway" warns once when Home Assistant's address isn't in the gateway's network ([Gateways in another network](docs/manual.md#gateways-in-another-network)).
-- **change**: In Home Assistant the integration is called **MOBILE-ALERTS**: the integration, the entry, the manufacturer of the devices and all texts. An entry still called "Mobile Alerts" is renamed at the start; a name you gave it stays.
+- **change**: In Home Assistant the integration is called **MOBILE-ALERTS**: the integration, the entry, the manufacturer of the devices, the entities' attribution, all texts, the log messages and the documentation. An entry still called "MOBILE-ALERTS" is renamed at the start; a name you gave it stays.
 - **change**: The entry's page no longer shows **Add entry**: there is only one MOBILE-ALERTS entry, and the button only said that it was already set up. A leftover entry of another integration with the same name (ha_mobilealerts) now has to be deleted before MOBILE-ALERTS can be added; its repair notice says so.
 
 For developers:
@@ -28,22 +28,22 @@ For developers:
 
 ## v3.0.0 (Dec 05 2026)
 
-All sensors are now in one entry, **Mobile Alerts**, each as a device under it. Updating converts your device entries automatically and keeps your devices, entities, entity IDs, names, areas, disabled settings and history. **Make a backup before updating**: going back to 2.x means restoring it. See [Upgrading to 3.0](docs/manual.md#upgrading-to-30). Needs Home Assistant 2025.3 or newer.
+All sensors are now in one entry, **MOBILE-ALERTS**, each as a device under it. Updating converts your device entries automatically and keeps your devices, entities, entity IDs, names, areas, disabled settings and history. **Make a backup before updating**: going back to 2.x means restoring it. See [Upgrading to 3.0](docs/manual.md#upgrading-to-30). Needs Home Assistant 2025.3 or newer.
 
-- **feat**: One entry, **Mobile Alerts**, holds all sensors. Add more with **Add device** on it, change a device's name or model with **Change device** (entities the new model doesn't have are deleted), delete a device on its own.
-- **feat**: **Choose from my phone ID**: Home Assistant reads the list of your sensors from the Mobile Alerts website, with the names from the app, and you check the ones to add. The phone ID is used once and not stored. The website may stop answering at any time; entering the device ID always works. See [Choose from your phone ID](docs/manual.md#choose-from-your-phone-id).
+- **feat**: One entry, **MOBILE-ALERTS**, holds all sensors. Add more with **Add device** on it, change a device's name or model with **Change device** (entities the new model doesn't have are deleted), delete a device on its own.
+- **feat**: **Choose from my phone ID**: Home Assistant reads the list of your sensors from the MOBILE-ALERTS website, with the names from the app, and you check the ones to add. The phone ID is used once and not stored. The website may stop answering at any time; entering the device ID always works. See [Choose from your phone ID](docs/manual.md#choose-from-your-phone-id).
 - **feat**: Adding, renaming or deleting a device doesn't interrupt the other devices, and a new device shows values right away without an extra request to the cloud.
 - **feat**: Your 2.x device entries are converted at the first start, before they load. If converting an entry fails, a repair notice says so, the entry stays as it was, and Home Assistant tries again at the next start.
 - **change**: A sensor that is in `configuration.yaml` can't be added in the UI until it's removed there; the dialog says so. Its entity IDs are kept ([Moving a sensor from YAML to the UI](docs/manual.md#moving-a-sensor-from-yaml-to-the-ui)).
 - **fix**: MA10450 (indoor and outdoor temperature) and MA10700 (pool sensor with thermo-hygro sensor) had a *Humidity 1* entity that never got a value. MA10450 now has its two temperatures, MA10700 its humidity. The old *Humidity 1* entity shows as no longer provided; delete it in its settings. Both models are now offered when the cloud's values fit them.
 - **fix**: The model question was missing its label in Spanish, French, Portuguese and Chinese.
-- **fix**: A second **Add integration** dialog for Mobile Alerts showed `already_in_progress` instead of a message.
+- **fix**: A second **Add integration** dialog for MOBILE-ALERTS showed `already_in_progress` instead of a message.
 - **fix**: The action `mobile_alerts.dump_raw_response` returned the previous readings when called again within 10 seconds. It now waits for new ones; within 20 seconds of the last request it returns that request's readings (rate limit).
 
 For developers:
 
 - **feat**: `scripts/registry_snapshot.py --compare BEFORE AFTER --to-hub` checks the conversion into the hub. `scripts/fake_config_entry.py` adds unusable entries (another integration's, a newer version's) for manual tests.
-- **feat**: The mock API server also plays the Mobile Alerts website for **Choose from my phone ID**, with faults (`{"web": "blocked" | "down" | "changed"}`) and stale devices (`{"stale": id}`).
+- **feat**: The mock API server also plays the MOBILE-ALERTS website for **Choose from my phone ID**, with faults (`{"web": "blocked" | "down" | "changed"}`) and stale devices (`{"stale": id}`).
 
 ## v2.3.3 (Dec 05 2026)
 
@@ -53,7 +53,7 @@ Bug fixes. Updating keeps your devices, entities, entity IDs and history. New: a
 - **fix**: Deleted or disabled devices were still requested on every poll.
 - **fix**: Devices set up at the same time could start several polls in parallel.
 - **fix**: An API error while a device was being set up left it without entities and without retrying. The entry now shows "Retrying setup" and recovers by itself.
-- **fix**: Errors the Mobile Alerts API reports in its answer (`success: false`) were ignored, so the entities kept showing old values. Now they are unavailable until the next successful poll.
+- **fix**: Errors the MOBILE-ALERTS API reports in its answer (`success: false`) were ignored, so the entities kept showing old values. Now they are unavailable until the next successful poll.
 - **fix**: A device missing from the API response showed its entities as "unknown" or with old values. Now they are unavailable.
 - **fix**: The Battery entity always showed "OK": it read a field the API doesn't send. It now reads the low-battery flag the API reports.
 - **fix**: Adding a device could remove the stored readings of all other devices until the next poll.
@@ -71,7 +71,7 @@ For developers:
 
 - **chore**: CI runs ruff and pytest on Home Assistant 2025.3, 2026.7.4 and the latest release.
 - **feat**: The mock API server can simulate API errors, timeouts, missing devices and low battery, and logs the requests (see [Manual Testing Scripts](scripts/Manual%20Testing%20Scripts.md)). `MOBILE_ALERTS_SCAN_INTERVAL_SECONDS` polls faster for manual tests.
-- **feat**: `scripts/registry_snapshot.py` compares what Home Assistant stores about Mobile Alerts before and after an update; an upgrade-contract test keeps unique IDs and entity IDs stable.
+- **feat**: `scripts/registry_snapshot.py` compares what Home Assistant stores about MOBILE-ALERTS before and after an update; an upgrade-contract test keeps unique IDs and entity IDs stable.
 
 ## v2.3.2 (Aug 02 2026)
 
@@ -80,7 +80,7 @@ For developers:
 
 ## v2.3.1 (June 30 2026)
 
-- **fix**: `lastmeasurement` requests no longer include `phoneid`. Some accounts received `HTTP 400` from the Mobile Alerts API when both `phoneid` and `deviceids` were sent (issue [#54](https://github.com/CestLaGalere/mobilealerts/issues/54)). Discovery still uses `phoneid`.
+- **fix**: `lastmeasurement` requests no longer include `phoneid`. Some accounts received `HTTP 400` from the MOBILE-ALERTS API when both `phoneid` and `deviceids` were sent (issue [#54](https://github.com/CestLaGalere/mobilealerts/issues/54)). Discovery still uses `phoneid`.
 
 ## v2.3.0 (Mar 06 2026)
 
@@ -89,10 +89,10 @@ For developers:
 
 ## v.2.2.0 (Dec 26 2025)
 
-- **feat**: Add device TFA Dostmann KLIMA@HOME 30.3060 (based on Mobile Alerts), issue [44](https://github.com/CestLaGalere/mobilealerts/issues/44)
-- **feat**: Add device TFA Dostmann Temperature/Humidity Transmitter for WEATHERHUB 30.3303 (based on Mobile Alerts), issue [47](https://github.com/CestLaGalere/mobilealerts/issues/47)
+- **feat**: Add device TFA Dostmann KLIMA@HOME 30.3060 (based on MOBILE-ALERTS), issue [44](https://github.com/CestLaGalere/mobilealerts/issues/44)
+- **feat**: Add device TFA Dostmann Temperature/Humidity Transmitter for WEATHERHUB 30.3303 (based on MOBILE-ALERTS), issue [47](https://github.com/CestLaGalere/mobilealerts/issues/47)
 - **chore**: Add button installation description in readme
-- **chore**: Show correct manufacturer on device info page, either "Mobile Alerts" or "TFA Dostmann"
+- **chore**: Show correct manufacturer on device info page, either "MOBILE-ALERTS" or "TFA Dostmann"
 - **fix**: Option Symbol (option flow) removed, threw an error 500 (internal server error), issue [47](https://github.com/CestLaGalere/mobilealerts/issues/47)
 
 ## v2.1.0 (Dec 15 2025)
@@ -107,7 +107,7 @@ For developers:
 
 ## v2.0.0 (Dec 3 2025)
 
-- **feat**: Add a device via UI on page Settings -> Device & services -> Integrations -> mobile Alerts, Current YAML configuration still works in parallel, information for migration in readme
+- **feat**: Add a device via UI on page Settings -> Device & services -> Integrations -> MOBILE-ALERTS, Current YAML configuration still works in parallel, information for migration in readme
 - **feat**: The entity types and device models are regognized during setup automatically or when similar sensor types user is asked which device he adds (list of potential devices).
 - **feat**: Bundle all Entities of a physical device into a device on HA (issue [#35](https://github.com/CestLaGalere/mobilealerts/issues/35))
 - **feat**: Added entities battery status and last seen timestamp for each device (issue [#19](https://github.com/CestLaGalere/mobilealerts/issues/19))
@@ -178,6 +178,6 @@ For developers:
 
 ## v1.x (18 Jan 23)
 
-- now calls the mobile alerts api rather than scraping the web page
-- Breaking The type is now the key defined in the mobile alerts api
+- now calls the MOBILE-ALERTS api rather than scraping the web page
+- Breaking The type is now the key defined in the MOBILE-ALERTS api
 - phoneid is optional

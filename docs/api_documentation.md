@@ -1,4 +1,4 @@
-Mobile Alerts REST API
+MOBILE-ALERTS REST API
 The REST API provides read access to the most recent received measurement for ID01,
 ID02, ID03, ID04, ID05, ID06, ID07, ID08, ID09, ID0A, ID0B, ID0E, ID0F, ID10, ID11, ID12,
 ID15, ID17, ID18 and ID20 sensors.

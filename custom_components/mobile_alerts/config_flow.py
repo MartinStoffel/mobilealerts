@@ -1,6 +1,6 @@
 """Config flow for Mobile Alerts: the hub and its devices.
 
-Adding the integration creates the hub entry ("Mobile Alerts") with the first
+Adding the integration creates the hub entry ("MOBILE-ALERTS") with the first
 devices as subentries. More devices: "Add device" on the hub (subentry flow).
 Both offer the same two ways (menu):
 
@@ -354,7 +354,7 @@ class _DeviceSteps:
             sensors = []
         except WebViewerError as err:
             _LOGGER.warning(
-                "Could not read the device list from the Mobile Alerts website: %s",
+                "Could not read the device list from the MOBILE-ALERTS website: %s",
                 err,
             )
             errors["base"] = "web_viewer_error"

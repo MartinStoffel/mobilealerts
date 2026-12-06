@@ -1,4 +1,4 @@
-# Mobile Alerts for Home Assistant — User manual
+# MOBILE-ALERTS for Home Assistant — User manual
 
 This manual describes version 3.1.0. [Back to the README](../README.md)
 
@@ -21,13 +21,13 @@ This manual describes version 3.1.0. [Back to the README](../README.md)
 
 ## What the integration does
 
-The integration reads your Mobile Alerts sensors from the Mobile Alerts cloud, the same data the Mobile Alerts app shows. Sensors sold as TFA Dostmann WEATHERHUB and KLIMA@HOME work too. See the [list of supported devices](supported_devices.md).
+The integration reads your MOBILE-ALERTS sensors from the MOBILE-ALERTS cloud, the same data the MOBILE-ALERTS app shows. Sensors sold as TFA Dostmann WEATHERHUB and KLIMA@HOME work too. See the [list of supported devices](supported_devices.md).
 
 - All sensors are in one entry, **MOBILE-ALERTS**. Each sensor is a device under it, with its own entities.
 - You add a sensor by its **device ID**, or choose your sensors from a list with your **phone ID**. No account is needed.
 - Without a gateway in local gateway mode, Home Assistant needs internet access, and your gateway keeps sending to the cloud as before: nothing changes on the gateway or in the app.
 - All devices are read together in one request every **10 minutes**. A value in Home Assistant can therefore be up to 10 minutes older than in the app.
-- Optional, since 3.1: **local gateway mode**. Your Mobile Alerts gateway sends its data to Home Assistant first, which gets new values within seconds and passes the data on to the cloud. See [Local gateway mode](#local-gateway-mode). With a gateway, it also works [without internet](#without-internet).
+- Optional, since 3.1: **local gateway mode**. Your MOBILE-ALERTS gateway sends its data to Home Assistant first, which gets new values within seconds and passes the data on to the cloud. See [Local gateway mode](#local-gateway-mode). With a gateway, it also works [without internet](#without-internet).
 
 ## Installation
 
@@ -58,7 +58,7 @@ Adding a device doesn't interrupt the others: their values stay, and the new dev
 
 ### Enter a device ID
 
-The device ID has 12 characters, for example `090005AC99E2`; the Mobile Alerts app shows it for every sensor.
+The device ID has 12 characters, for example `090005AC99E2`; the MOBILE-ALERTS app shows it for every sensor.
 
 1. Choose **Enter a device ID**.
 2. Enter the **device ID** and, optionally, a **name**. Without a name the device is named after its model.
@@ -76,11 +76,11 @@ If adding fails:
 | This device is configured in configuration.yaml … | See [Moving a sensor from YAML to the UI](#moving-a-sensor-from-yaml-to-the-ui). |
 | Device not found / Device is offline or has not sent any data yet | The cloud has no recent data for this sensor. Check in the app that it is updating, then try again. |
 | Device not yet supported | Your model isn't known yet. See [A device is not supported](#a-device-is-not-supported-or-shows-wrong-values). |
-| API error during validation | The Mobile Alerts cloud didn't answer. Try again later. |
+| API error during validation | The MOBILE-ALERTS cloud didn't answer. Try again later. |
 
 ### Choose from your phone ID
 
-The app's dashboard lists your sensors under the app's **phone ID**: 12 digits, shown in the Mobile Alerts app under **Settings**. With it, Home Assistant can show you all your sensors at once, with the names you gave them in the app.
+The app's dashboard lists your sensors under the app's **phone ID**: 12 digits, shown in the MOBILE-ALERTS app under **Settings**. With it, Home Assistant can show you all your sensors at once, with the names you gave them in the app.
 
 1. Choose **Choose from my phone ID** and enter the phone ID.
 2. A list of your sensors appears: name from the app · device ID · model · last report.
@@ -94,7 +94,7 @@ The devices get their names from the app.
 
 **What you should know about the phone ID:**
 
-- The list comes from the Mobile Alerts website (`measurements.mobile-alerts.eu`), not from the documented Mobile Alerts API, which has no such list. The website answers only web browsers, so for this request Home Assistant identifies itself as a browser.
+- The list comes from the MOBILE-ALERTS website (`measurements.mobile-alerts.eu`), not from the documented MOBILE-ALERTS API, which has no such list. The website answers only web browsers, so for this request Home Assistant identifies itself as a browser.
 - The phone ID is used for this one request. It is not stored and not written to the log.
 - Anyone who knows your phone ID can read your sensors on that website. Don't post it.
 - The app's action log shows each request as a dashboard query ("Abfragen des Dashboards").
@@ -114,7 +114,7 @@ If it fails:
 
 Offered by **Add device** while MOBILE-ALERTS runs with a gateway in [local gateway mode](#local-gateway-mode). The list shows every sensor your gateways heard since MOBILE-ALERTS was last started that isn't set up yet: device ID · model · up to 4 values · when it sent them, newest first.
 
-- **Nothing is preselected.** A gateway hears every Mobile Alerts sensor in range, also your neighbours'. Compare the values with the displays of your sensors before you check one.
+- **Nothing is preselected.** A gateway hears every MOBILE-ALERTS sensor in range, also your neighbours'. Compare the values with the displays of your sensors before you check one.
 - **The model** comes from the values and the sensor type: the first two characters of the device ID. For some types several models fit (type 03: MA10200 and two models whose type isn't known); then you are asked.
 - **Named below the list, can't be chosen:** sensors whose values the gateway's messages don't contain in a known form (for example type 17, the MA10870), and sensors whose model isn't supported. Add them with **Enter a device ID**.
 - The device gets its first values from the gateway's message, without asking the cloud, and is named after its model.
@@ -170,7 +170,7 @@ Each gateway in [local gateway mode](#local-gateway-mode) is a device too, with 
 
 | What you see | Meaning |
 | --- | --- |
-| All MOBILE-ALERTS entities unavailable | The last request to the Mobile Alerts cloud failed. They come back with the next successful request, at most 10 minutes later. The log shows `Error communicating with API`. |
+| All MOBILE-ALERTS entities unavailable | The last request to the MOBILE-ALERTS cloud failed. They come back with the next successful request, at most 10 minutes later. The log shows `Error communicating with API`. |
 | All entities of one device unavailable | The cloud has no current data for this sensor: battery, range or gateway. Check the sensor in the app. |
 | All entities of a device you just added unavailable | The cloud didn't answer when the device was added (log: `Could not read the new devices`). They get values with the next update. |
 | One entity unavailable | The sensor doesn't report this value, for example a YAML `type: t2` on a sensor without an external probe. |
@@ -179,7 +179,7 @@ Each gateway in [local gateway mode](#local-gateway-mode) is a device too, with 
 
 ## Local gateway mode
 
-Normally your Mobile Alerts gateway (MA10000) sends its sensors' data to the Mobile Alerts cloud, and Home Assistant reads it from there every 10 minutes. In local gateway mode, the gateway sends its data to Home Assistant first: Home Assistant becomes the gateway's HTTP proxy, updates the entities within seconds and passes the data on to the cloud, so the app keeps working.
+Normally your MOBILE-ALERTS gateway (MA10000) sends its sensors' data to the MOBILE-ALERTS cloud, and Home Assistant reads it from there every 10 minutes. In local gateway mode, the gateway sends its data to Home Assistant first: Home Assistant becomes the gateway's HTTP proxy, updates the entities within seconds and passes the data on to the cloud, so the app keeps working.
 
 - The gateway passes each sensor message on as it comes, usually within seconds.
 - Values from the gateway and from the cloud go to the same entities. The newer one wins.
@@ -318,7 +318,7 @@ sensor:
         type: h
 ```
 
-`type` is the key of the value in the [Mobile Alerts API](https://mobile-alerts.eu/info/public_server_api_documentation.pdf): `t1`–`t4` (temperature), `h`, `h1`–`h4` (humidity), `r` (rain total), `rf` (rain flips), `ws` (wind speed), `wg` (gust), `wd` (wind direction, also creates the degrees entity), `w` (window contact), `ap` (air pressure), `ppm` (CO2), `kp1t`–`kp4c` (key presses), `water` (water detector of the MA10350), `ac_power` (AC power of the MA10870). Every device also gets Battery and Last Seen.
+`type` is the key of the value in the [MOBILE-ALERTS API](https://mobile-alerts.eu/info/public_server_api_documentation.pdf): `t1`–`t4` (temperature), `h`, `h1`–`h4` (humidity), `r` (rain total), `rf` (rain flips), `ws` (wind speed), `wg` (gust), `wd` (wind direction, also creates the degrees entity), `w` (window contact), `ap` (air pressure), `ppm` (CO2), `kp1t`–`kp4c` (key presses), `water` (water detector of the MA10350), `ac_power` (AC power of the MA10870). Every device also gets Battery and Last Seen.
 
 A sensor that is in `configuration.yaml` and in the MOBILE-ALERTS entry is read only for the entry; the log warns that it is configured in both.
 
@@ -345,7 +345,7 @@ Version 3.0 keeps all sensors in one entry, **MOBILE-ALERTS**. Before, each sens
 
 **What changes:**
 
-- The integration page shows one entry, **MOBILE-ALERTS**, with your sensors as devices under it. The other entries are gone. The log has `Converting … Mobile Alerts device entries into devices of the hub`.
+- The integration page shows one entry, **MOBILE-ALERTS**, with your sensors as devices under it. The other entries are gone. The log has `Converting … MOBILE-ALERTS device entries into devices of the hub`.
 - Each device is listed under the entry with the name it was added with. Its device page keeps the name it shows now.
 - More sensors: **Add device** on the entry (before: **Add entry**). New: [Choose from your phone ID](#choose-from-your-phone-id), and [Change device](#changing-and-deleting-devices).
 - A sensor in `configuration.yaml` can no longer be added in the UI at the same time; see [Moving a sensor from YAML to the UI](#moving-a-sensor-from-yaml-to-the-ui).
@@ -364,17 +364,17 @@ Version 3.0 keeps all sensors in one entry, **MOBILE-ALERTS**. Before, each sens
 
 The integration reports problems it can't solve itself under **Settings → Repairs**.
 
-**MOBILE-ALERTS couldn't convert a device.** The update to 3.0 couldn't move a sensor's entry into the **MOBILE-ALERTS** entry; the notice names the entry and the error. The entry stays as it was and its device is unavailable. Home Assistant tries again at every start; if the notice is still there after a restart, [open an issue](https://github.com/cestlagalere/mobilealerts/issues) with the Mobile Alerts lines of the log. Don't delete the entry: that also deletes the settings of its device and entities. The notice disappears once the entry is converted.
+**MOBILE-ALERTS couldn't convert a device.** The update to 3.0 couldn't move a sensor's entry into the **MOBILE-ALERTS** entry; the notice names the entry and the error. The entry stays as it was and its device is unavailable. Home Assistant tries again at every start; if the notice is still there after a restart, [open an issue](https://github.com/cestlagalere/mobilealerts/issues) with the MOBILE-ALERTS lines of the log. Don't delete the entry: that also deletes the settings of its device and entities. The notice disappears once the entry is converted.
 
 **MOBILE-ALERTS entry from another integration.** An entry of the MOBILE-ALERTS integration has no device ID. It was created by a different integration with the same name, usually [ha_mobilealerts](https://github.com/PlusPlus-ua/ha_mobilealerts), which reads the gateway on your network. This integration can't use the entry; it shows **Migration error**, the log has an error `has no device id: not created by this integration` at every start, and the entry stays untouched. If you don't need it any more, delete it (**Settings → Devices & services → MOBILE-ALERTS**, entry ⋮ → **Delete**). The notice disappears with it. Until it's deleted, MOBILE-ALERTS can't be added: Home Assistant allows only one MOBILE-ALERTS entry.
 
 **Gateway … still sends its data to Home Assistant.** You deleted a gateway (or the MOBILE-ALERTS entry), and Home Assistant couldn't give it its original proxy setting back: the gateway didn't answer. Until then, Home Assistant passes its data on to the cloud, but only while Home Assistant runs. Check that the gateway is powered and connected, and that Home Assistant reaches it on UDP port 8003. Home Assistant tries again every 10 minutes and right away when the gateway's data comes from a new address; the notice disappears once the gateway has its setting back. See [Removing a gateway](#removing-a-gateway).
 
-**Gateway … sends damaged data.** Most of the gateway's recent messages fail their checksum or have an impossible time (more than a day old, or in the future). Home Assistant ignores them, and the Mobile Alerts cloud can't use them either: their values are lost. This was seen once, after a gateway couldn't reach Home Assistant for half an hour; it ended by itself after about 15 minutes. If it lasts longer, unplugging the gateway's power for 10 seconds may help. The notice disappears once 10 valid messages in a row arrive. See [When Home Assistant isn't running](#when-home-assistant-isnt-running).
+**Gateway … sends damaged data.** Most of the gateway's recent messages fail their checksum or have an impossible time (more than a day old, or in the future). Home Assistant ignores them, and the MOBILE-ALERTS cloud can't use them either: their values are lost. This was seen once, after a gateway couldn't reach Home Assistant for half an hour; it ended by itself after about 15 minutes. If it lasts longer, unplugging the gateway's power for 10 seconds may help. The notice disappears once 10 valid messages in a row arrive. See [When Home Assistant isn't running](#when-home-assistant-isnt-running).
 
 **Gateway … can't send its data to Home Assistant.** Home Assistant can't use the gateway's proxy port, usually because another program uses it. Until that's fixed, the gateway's data reaches neither Home Assistant nor the cloud. Stop the other program and reload MOBILE-ALERTS (⋮ → **Reload**), or delete the gateway and add it again with another port.
 
-**MOBILE-ALERTS was downgraded.** A newer version of MOBILE-ALERTS converted your entries, and the installed older version can't read them: they show **Migration error** and their devices are unavailable. Either update Mobile Alerts again in HACS and restart, or restore the backup made before the update. Don't delete the entries: that also deletes the settings of their devices and entities.
+**MOBILE-ALERTS was downgraded.** A newer version of MOBILE-ALERTS converted your entries, and the installed older version can't read them: they show **Migration error** and their devices are unavailable. Either update MOBILE-ALERTS again in HACS and restart, or restore the backup made before the update. Don't delete the entries: that also deletes the settings of their devices and entities.
 
 ### Debug logging
 

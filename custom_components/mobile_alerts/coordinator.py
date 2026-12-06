@@ -266,7 +266,7 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             readings = await self._api.async_fetch(requested)
         except RateLimitError as err:
             raise UpdateFailed(
-                "Mobile Alerts API rate limit reached (HTTP 429); "
+                "MOBILE-ALERTS API rate limit reached (HTTP 429); "
                 "it blocks requests for 7 minutes"
             ) from err
         except ApiError as err:

@@ -174,7 +174,7 @@ async def async_setup_platform(
     discovery_info: DiscoveryInfoType | None = None,
 ) -> None:
     """Platform setup from YAML configuration."""
-    _LOGGER.debug("async_setup_platform called for Mobile Alerts YAML setup")
+    _LOGGER.debug("async_setup_platform called for MOBILE-ALERTS YAML setup")
 
     phone_id = config.get(CONF_PHONE_ID, "")
 
@@ -196,7 +196,7 @@ async def async_setup_platform(
         if device_id in configured_in_ui:
             if device_id not in warned:
                 _LOGGER.warning(
-                    "Mobile Alerts device '%s' (%s) is configured in both YAML "
+                    "MOBILE-ALERTS device '%s' (%s) is configured in both YAML "
                     "(configuration.yaml) and as a config entry (via the UI). "
                     "To avoid this warning, please remove the device from "
                     "configuration.yaml. The UI configuration will take precedence. "
@@ -211,7 +211,7 @@ async def async_setup_platform(
         types_by_device.setdefault(device_id, []).append(device[CONF_TYPE])
 
     _LOGGER.info(
-        "Setting up Mobile Alerts sensors from YAML: phone_id=%s, %d device(s)",
+        "Setting up MOBILE-ALERTS sensors from YAML: phone_id=%s, %d device(s)",
         phone_id,
         len(types_by_device),
     )

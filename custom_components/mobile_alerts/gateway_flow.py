@@ -437,7 +437,7 @@ class GatewaySteps:
             # The dialog was closed: don't leave the gateway pointing here
             self.hass.async_create_background_task(
                 self._async_put_back(settings, wrote_saved=wrote_saved),
-                f"Put back Mobile Alerts gateway {settings.gateway_id}",
+                f"Put back MOBILE-ALERTS gateway {settings.gateway_id}",
             )
             raise
         except TimeoutError:

@@ -326,7 +326,7 @@ def find_all_matching_models(
     # Unknown device
     if log_unknown:
         _LOGGER.warning(
-            "Could not detect Mobile Alerts device model. Measurement keys: %s. "
+            "Could not detect MOBILE-ALERTS device model. Measurement keys: %s. "
             "Please report this with the full log output.",
             keys,
         )

@@ -193,7 +193,7 @@ class GatewayRestorer:
         if gateway_id not in self._tries:
             self._tries[gateway_id] = self.hass.async_create_background_task(
                 self._async_try(gateway_id),
-                f"Restore Mobile Alerts gateway {gateway_id}",
+                f"Restore MOBILE-ALERTS gateway {gateway_id}",
             )
 
     async def _async_try(self, gateway_id: str) -> None:

@@ -18,7 +18,7 @@ CONF_POLL_CLOUD = "poll_cloud"
 # shared by YAML devices without a phone id
 UI_DEVICES_PHONE_ID = "ui_devices"
 
-ATTRIBUTION = "Data from MobileAlerts"
+ATTRIBUTION = "Data from MOBILE-ALERTS"
 
 # Version of the config entries this integration creates and reads. Entries
 # with a higher version come from a newer release (a downgrade).

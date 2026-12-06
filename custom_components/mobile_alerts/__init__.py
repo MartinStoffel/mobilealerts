@@ -76,7 +76,7 @@ __all__ = [
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the Mobile Alerts component from YAML configuration."""
-    _LOGGER.debug("Mobile Alerts: async_setup called")
+    _LOGGER.debug("MOBILE-ALERTS: async_setup called")
 
     # Initialize domain data
     hass.data.setdefault(DOMAIN, {})
@@ -96,11 +96,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         yaml_config = config[DOMAIN]
         hass.data[DOMAIN]["yaml_config"] = yaml_config
         _LOGGER.info(
-            "Mobile Alerts: YAML configuration found. "
+            "MOBILE-ALERTS: YAML configuration found. "
             "Please use the UI to configure devices manually or wait for migration feature."
         )
     else:
-        _LOGGER.debug("Mobile Alerts: No YAML configuration found")
+        _LOGGER.debug("MOBILE-ALERTS: No YAML configuration found")
 
     return True
 
@@ -112,7 +112,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     inside a platform are only logged by Home Assistant, so the entry would
     end up loaded without entities and never be retried.
     """
-    _LOGGER.debug("Mobile Alerts: async_setup_entry called for %s", entry.entry_id)
+    _LOGGER.debug("MOBILE-ALERTS: async_setup_entry called for %s", entry.entry_id)
     if not is_hub(entry):
         # Version 1 entries never get here: async_migrate_entry refuses them
         raise ConfigEntryError(f"Unexpected config entry version {entry.version}")
@@ -234,7 +234,7 @@ async def _async_start_gateway(
         _LOGGER.error(
             "Can't take the data of gateway %s: port %d can't be used (%s). Its "
             "data reaches neither Home Assistant nor the cloud until the port is "
-            "free and Mobile Alerts is reloaded (see Settings > Repairs)",
+            "free and MOBILE-ALERTS is reloaded (see Settings > Repairs)",
             settings.gateway_id,
             settings.proxy_port,
             err,
@@ -378,7 +378,7 @@ async def _async_apply_polling(
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    _LOGGER.debug("Mobile Alerts: async_unload_entry called for %s", entry.entry_id)
+    _LOGGER.debug("MOBILE-ALERTS: async_unload_entry called for %s", entry.entry_id)
 
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
@@ -586,7 +586,7 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
     entry, repair notice).
     """
     _LOGGER.debug(
-        "Mobile Alerts: async_migrate_entry called, version %s", config_entry.version
+        "MOBILE-ALERTS: async_migrate_entry called, version %s", config_entry.version
     )
     if config_entry.version > CONFIG_ENTRY_VERSION:
         # A downgrade. Home Assistant refuses such entries itself only since
@@ -609,7 +609,7 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
         return False
     if config_entry.version == LEGACY_ENTRY_VERSION:
         _LOGGER.error(
-            "Config entry '%s' (Mobile Alerts 2.x) was not converted into a "
+            "Config entry '%s' (MOBILE-ALERTS 2.x) was not converted into a "
             "device of the hub (see Settings > Repairs)",
             config_entry.title,
         )
@@ -641,7 +641,7 @@ async def _register_services(hass: HomeAssistant) -> None:
         if not coordinators_by_entry:
             return {
                 "success": False,
-                "error": "No Mobile Alerts entries found",
+                "error": "No MOBILE-ALERTS entries found",
             }
 
         # Read again, unless the last request was just now (rate limit)
@@ -674,4 +674,4 @@ async def _register_services(hass: HomeAssistant) -> None:
         schema=DUMP_RAW_RESPONSE_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
-    _LOGGER.debug("Mobile Alerts: Services registered")
+    _LOGGER.debug("MOBILE-ALERTS: Services registered")

@@ -66,7 +66,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 ## The report
 
 - **Devices:** per sensor, its name from the app, the number of messages and months read, and which column went to which entity. *Cells that can't be read* are values the website shows as text, e.g. a sensor error. They are left out; the report shows the 5 most frequent texts with their count.
-- **Hours** per entity:
+- **Hours** per entity, compared from … to … (in Home Assistant's time zone, as the header says):
   - **missing**: the cloud has the hour, Home Assistant doesn't;
   - **same**: mean, min and max within the tolerance;
   - **differs**: both have the hour, with different values;

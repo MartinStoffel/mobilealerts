@@ -858,6 +858,7 @@ class Report:
     requests: int = 0
     offset: timedelta | None = None
     time_field: str = "ts"
+    compared: tuple[datetime, datetime] | None = None  # first hour, end (UTC)
 
 
 async def async_report(
@@ -1127,6 +1128,11 @@ async def _async_compare(
         end = min(
             page_clock(next_month(device.months[0])) - report.offset, report.until
         )
+        report.compared = (
+            (min(start, report.compared[0]), max(end, report.compared[1]))
+            if report.compared
+            else (start, end)
+        )
         times = sorted(device.rows)
         hold = hold_time(times)
         samples: dict[str, list[tuple[datetime, float]]] = {}
@@ -1269,11 +1275,15 @@ def format_report(report: Report) -> str:
                 f" ({', '.join(texts)})"
             )
     if report.entities:
-        until = report.until.astimezone(report.time_zone)
+        assert report.compared is not None
+        first, end = (moment.astimezone(report.time_zone) for moment in report.compared)
         width = max(len(entity.entity_id) for entity in report.entities)
         lines += [
             "",
-            f"Hours, up to {until:%Y-%m-%d %H:%M} ({report.time_zone}):",
+            (
+                f"Hours from {first:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M}"
+                f" ({report.time_zone}):"
+            ),
             f"  {'entity':<{width}}  unit  missing   same  differs  HA only",
         ]
         lines += [

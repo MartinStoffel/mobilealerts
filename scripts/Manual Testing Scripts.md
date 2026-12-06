@@ -559,7 +559,7 @@ Check:
    - *Website: N requests.* N = 2, plus 3 per device that has entities in Home Assistant (its page and two month pages).
    - *Page times are UTC+01:00, the time measured.*
    - Each device with its name from the mock's phone list, e.g. *Küche*, and its columns, e.g. `Temperatur -> sensor.…_temperature`.
-   - *Hours* per entity, from the start of last month until 2 hours ago: mostly *missing*; the hours Home Assistant ran *same* or *differs* (the mock's history is invented apart from its live values).
+   - *Hours from … to …* (Home Assistant's time zone) per entity, from the start of last month until 2 hours ago: mostly *missing*; the hours Home Assistant ran *same* or *differs* (the mock's history is invented apart from its live values).
    - *Left out*: e.g. rain entities (*rain totals are sums: a later version*), disabled entities.
    - The last line: *Nothing was written to Home Assistant (this version only reports).* Exit code 0 (`echo $?`).
    - The phone ID isn't in the output: add `2>&1 | grep -c 123456789012` → `0`.

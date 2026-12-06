@@ -9,6 +9,7 @@ import re
 import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from aiohttp import web
@@ -569,6 +570,7 @@ async def test_compare_within_what_the_cloud_keeps():
     ]
     report.devices = [device]
     text = backfill.format_report(report)
+    assert "Hours from 2026-09-07 16:00 to 2026-09-30 23:00 (UTC):" in text
     assert "  Attic: 7 messages, 2026-09 to 2026-09" in text
     assert "    Temperatur -> sensor.attic" in text
     assert '    cells that can\'t be read: 1 ("50,0%" 1)' in text
@@ -583,6 +585,39 @@ async def test_compare_within_what_the_cloud_keeps():
         '("---" 5, "Sensorfehler (Kabel " 4, "OFL" 3, "" 2, "50,0%" 1, …)'
     ) in backfill.format_report(report)
     assert "sensor.attic_humidity: no column on the page has its values" in text
+
+
+async def test_hours_compared():
+    """The header names the hours compared, from all devices' ranges."""
+    now = datetime(2026, 12, 6, 15, 20, tzinfo=UTC)
+    report = backfill.Report(UTC, now.replace(minute=0) - timedelta(hours=2), {})
+    report.tolerances = {"°C": 0.2}
+    report.offset = timedelta(hours=1)
+    devices = {}
+    for device_id, month in (("0300CAFE0002", 11), ("0300CAFE0001", 9)):
+        entity = backfill.Entity(f"sensor.{device_id}", device_id, "t1", "°C")
+        report.entities.append(entity)
+        devices[device_id] = backfill.Device(
+            device_id,
+            device_id,
+            [entity],
+            months=[date(2026, month, 1)],
+            rows={datetime(2026, month, 10, 12, tzinfo=UTC): ["20,0 C"]},
+            columns=["Temperatur"],
+            check=backfill.ColumnCheck({0: "t1"}, timedelta(hours=1), "ts"),
+        )
+
+    await backfill._async_compare(_HomeAssistant([]), report, devices, now)
+
+    # September from when the cloud keeps it (90 days), to the end of November
+    assert report.compared == (
+        datetime(2026, 9, 7, 16, tzinfo=UTC),
+        datetime(2026, 11, 30, 23, tzinfo=UTC),
+    )
+    report.time_zone = ZoneInfo("Europe/Berlin")
+    assert "Hours from 2026-09-07 18:00 to 2026-12-01 00:00 (Europe/Berlin):" in (
+        backfill.format_report(report)
+    )
 
 
 def test_statistics_times():
@@ -1178,6 +1213,11 @@ async def test_report(
     text = backfill.format_report(report)
     assert "Page times are UTC+01:00, the time measured." in text
     assert "Temperatur Kabel -> t2 (no entity)" in text
+    first, last = (moment.astimezone(report.time_zone) for moment in (start, end))
+    assert (
+        f"Hours from {first:%Y-%m-%d %H:%M} to {last:%Y-%m-%d %H:%M}"
+        f" ({report.time_zone}):" in text
+    )
     assert (
         "Same: mean, min and max within °C 0.2, % 1, hPa 0.3, ppm 10, m/s 0.3." in text
     )

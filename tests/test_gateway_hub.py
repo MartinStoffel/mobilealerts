@@ -2487,9 +2487,15 @@ def test_gateway_status_damaged() -> None:
 
 
 def test_mock_damaged_block() -> None:
-    """The mock's damaged messages: bits only cleared, never valid."""
-    block = type09_block(SENSOR, int(time.time()), 7, 21.0, 16.0, 48)
-    damaged = damaged_block(block, OLD_BLOCK)
+    """The mock's damaged messages: bits only cleared, the checksum wrong.
+
+    Fixed times, written over as OLD_BLOCK is: about 1 in 70 damaged
+    messages has a checksum that fits by chance, depending on the second.
+    """
+    moment = 1_790_000_000
+    block = type09_block(SENSOR, moment, 7, 21.0, 16.0, 48)
+    old = type09_block("03CAFE00BB01", moment - 15 * 86400, 0x3FFF, 12.0, 0.0, 42)
+    damaged = damaged_block(block, old)
     checked: list = []
     route = gateways.gateway_route(
         _settings(), lambda readings: None, on_checked=checked.append
@@ -2551,7 +2557,7 @@ _DAMAGED_TX = itertools.count(1)
 async def _send_damaged(lan: MockGateways, count: int) -> None:
     """Damaged messages that fail their checksum, as nearly all do.
 
-    1 in 128 fits by chance; its time, days back, keeps it from being used,
+    About 1 in 70 fits by chance; its time, days back, keeps it from being used,
     but it doesn't count as damaged (an old message may be real).
     """
     later = int(time.time()) + 10

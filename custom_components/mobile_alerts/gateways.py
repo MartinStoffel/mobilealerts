@@ -13,13 +13,15 @@ import logging
 import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from ipaddress import IPv4Address, ip_interface
 from typing import Any, Final
 
 from homeassistant.components import network
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant
+from homeassistant.util import dt as dt_util
 
-from .local.decoder import GatewayPacket, decode_upload
+from .local.decoder import GatewayPacket, decode_blocks
 from .local.gateway import (
     BROADCAST,
     PORT,
@@ -37,6 +39,12 @@ _LOGGER: Final = logging.getLogger(__name__)
 DEFAULT_PROXY_PORT: Final = 8099
 # Seconds a gateway gets to answer (requests are repeated every second)
 ANSWER_SECONDS = 5.0
+# A message whose time is this far from its upload is damaged: a damaged
+# block passes the checksum by chance (1 in 128), and damage clears bits,
+# which usually moves its time days back. Old messages are normal: the
+# gateway keeps unconfirmed ones and sends them again.
+MAX_MESSAGE_AGE: Final = timedelta(days=1)
+MAX_MESSAGE_AHEAD: Final = timedelta(minutes=5)
 
 # Testing aids only (like MOBILE_ALERTS_API_URL), e.g. for tests/mock_gateway.py
 # and tests/mock_api_server.py: the gateways' UDP port, and where forwarded
@@ -162,6 +170,7 @@ def gateway_route(
     on_contact: Callable[[str], None] | None = None,
     on_heard: Callable[[list[GatewayPacket]], None] | None = None,
     on_answer: Callable[[str, int], None] | None = None,
+    on_checked: Callable[[list[bool]], None] | None = None,
 ) -> GatewayRoute:
     """What the proxy does with this gateway's uploads.
 
@@ -169,7 +178,9 @@ def gateway_route(
     layout left out); on_upload is told about every upload (its code);
     on_contact gets the address each upload came from; on_heard gets every
     decoded sensor message, also of types without a known layout; on_answer
-    gets who answered each upload and the HTTP status.
+    gets who answered each upload and the HTTP status; on_checked gets,
+    for each message of an upload in order, whether it was valid (False:
+    damaged, see _valid). Damaged messages go nowhere else.
     """
 
     def handle(code: str, body: bytes) -> None:
@@ -180,7 +191,14 @@ def gateway_route(
                 "Gateway %s: message %s (%s)", settings.gateway_id, code, body.hex()
             )
             return
-        packets = decode_upload(body)
+        now = dt_util.utcnow()
+        checked = [
+            packet if packet is not None and _valid(packet, now) else None
+            for packet in decode_blocks(body)
+        ]
+        if on_checked is not None and checked:
+            on_checked([packet is not None for packet in checked])
+        packets = [packet for packet in checked if packet is not None]
         if on_heard is not None and packets:
             on_heard(packets)
         readings = [packet.to_reading() for packet in packets if packet.supported]
@@ -195,6 +213,18 @@ def gateway_route(
         on_contact=on_contact,
         on_answer=on_answer,
     )
+
+
+def _valid(packet: GatewayPacket, now: datetime) -> bool:
+    """Whether a message's time fits its upload (see MAX_MESSAGE_AGE)."""
+    if now - MAX_MESSAGE_AGE <= packet.received_at <= now + MAX_MESSAGE_AHEAD:
+        return True
+    _LOGGER.debug(
+        "Skipping message of %s: its time %s is too far from now (damaged)",
+        packet.device_id,
+        packet.received_at.isoformat(),
+    )
+    return False
 
 
 def forwarding_route(
@@ -222,6 +252,7 @@ async def async_start_gateway(
     on_heard: Callable[[list[GatewayPacket]], None] | None = None,
     on_upload: Callable[[str], None] | None = None,
     on_answer: Callable[[str, int], None] | None = None,
+    on_checked: Callable[[list[bool]], None] | None = None,
 ) -> CALLBACK_TYPE:
     """Take this gateway's uploads; returns the function to stop that.
 
@@ -247,6 +278,7 @@ async def async_start_gateway(
             on_contact=on_contact,
             on_heard=on_heard,
             on_answer=on_answer,
+            on_checked=on_checked,
         )
     )
 

@@ -325,6 +325,9 @@
       },
       "gateway_sensors_heard": {
         "name": "Empfangene Sensoren (letzte Stunde)"
+      },
+      "gateway_sensors_not_set_up": {
+        "name": "Nicht eingerichtete Sensoren (letzte Stunde)"
       }
     },
     "binary_sensor": {
@@ -371,6 +374,10 @@
     "proxy_port_in_use": {
       "title": "Gateway {gateway} kann seine Daten nicht an Home Assistant senden",
       "description": "Gateway {gateway} sendet seine Daten an den Port {port} von Home Assistant, aber Home Assistant kann diesen Port nicht verwenden: {error}. Wahrscheinlich verwendet ihn ein anderes Programm. Bis das behoben ist, erreichen die Daten des Gateways weder Home Assistant noch die Mobile-Alerts-Cloud.\n\nBeenden Sie entweder das andere Programm und laden Sie Mobile Alerts neu (**Einstellungen → Geräte & Dienste → Mobile Alerts**, ⋮ → **Neu laden**), oder löschen Sie das Gateway und fügen Sie es mit einem anderen Port wieder hinzu."
+    },
+    "gateway_damaged_data": {
+      "title": "Gateway {gateway} sendet beschädigte Daten",
+      "description": "Die meisten der letzten Nachrichten von Gateway {gateway} sind beschädigt: Ihre Prüfsumme stimmt nicht, oder ihre Zeit ist unmöglich. Home Assistant ignoriert sie, und auch die Mobile-Alerts-Cloud kann sie nicht verwenden; ihre Werte gehen verloren.\n\nBeobachtet wurde das einmal, nachdem ein Gateway Home Assistant eine halbe Stunde lang nicht erreichen konnte; es endete nach etwa 15 Minuten von selbst. Dauert es länger, kann es helfen, das Gateway für 10 Sekunden vom Strom zu trennen.\n\nDieser Hinweis verschwindet, sobald das Gateway wieder gültige Daten sendet."
     },
     "gateway_not_restored": {
       "title": "Gateway {gateway} sendet seine Daten weiter an Home Assistant",

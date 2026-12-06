@@ -78,6 +78,8 @@ async def async_get_config_entry_diagnostics(
                 "running": subentry.subentry_id in runtime.gateway_stops,
                 "last_upload": _time(status.last_upload),
                 "data_server": status.data_server,
+                "damaged_messages": status.damaged_messages,
+                "sends_damaged_data": status.sends_damaged,
                 "sensors_heard_last_hour": runtime.heard.count(
                     settings.gateway_id, dt_util.utcnow() - HEARD_WINDOW
                 ),

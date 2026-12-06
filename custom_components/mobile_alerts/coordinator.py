@@ -2,6 +2,7 @@
 
 import dataclasses
 import logging
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -356,11 +357,15 @@ class HeardSensors:
 
     def count(self, gateway_id: str, since: datetime) -> int:
         """How many sensors this gateway heard since then."""
-        return sum(
-            1
-            for (heard_by, _), sensor in self._heard.items()
+        return len(self.heard_by(gateway_id, since))
+
+    def heard_by(self, gateway_id: str, since: datetime) -> set[str]:
+        """The sensors this gateway heard since then."""
+        return {
+            device_id
+            for (heard_by, device_id), sensor in self._heard.items()
             if heard_by == gateway_id and sensor.heard_at >= since
-        )
+        }
 
     def newest_first(self) -> list[HeardSensor]:
         """Each sensor once, with its newest message; newest first."""
@@ -380,6 +385,12 @@ DATA_SERVER_FAILING: Final = "failing"  # not reached, or an HTTP error
 DATA_SERVER_OFF: Final = "off"  # forwarding off: Home Assistant answers
 DATA_SERVER_STATES: Final = (DATA_SERVER_OK, DATA_SERVER_FAILING, DATA_SERVER_OFF)
 
+# A gateway sends damaged data from when at least DAMAGED_MIN of its last
+# DAMAGED_WINDOW messages were damaged until DAMAGED_WINDOW valid ones in a
+# row. Seen after a long outage: one gateway damaged 64 messages in a row.
+DAMAGED_WINDOW: Final = 10
+DAMAGED_MIN: Final = 5
+
 
 class GatewayStatus:
     """What a gateway's diagnostic entities show; updated with each upload."""
@@ -387,6 +398,9 @@ class GatewayStatus:
     def __init__(self) -> None:
         self.last_upload: datetime | None = None
         self.data_server: str | None = None  # DATA_SERVER_*, None: no upload yet
+        self.damaged_messages = 0  # since the hub was loaded
+        self.sends_damaged = False  # see DAMAGED_WINDOW
+        self._recent: deque[bool] = deque(maxlen=DAMAGED_WINDOW)  # True: valid
         self._listeners: list[CALLBACK_TYPE] = []
 
     @callback
@@ -399,6 +413,24 @@ class GatewayStatus:
     def uploaded(self, code: str) -> None:
         """An upload came (its answer follows)."""
         self.last_upload = dt_util.utcnow()
+
+    @callback
+    def checked(self, valid: Iterable[bool]) -> bool:
+        """The messages of an upload, in order: whether each was valid.
+
+        Returns whether sends_damaged changed.
+        """
+        before = self.sends_damaged
+        for message_valid in valid:
+            self._recent.append(message_valid)
+            if not message_valid:
+                self.damaged_messages += 1
+            damaged = self._recent.count(False)
+            if damaged >= DAMAGED_MIN:
+                self.sends_damaged = True
+            elif not damaged:  # a damaged one leaves only after 10 more
+                self.sends_damaged = False
+        return self.sends_damaged != before
 
     @callback
     def answered(self, answered_by: str, status: int) -> None:

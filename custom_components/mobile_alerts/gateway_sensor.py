@@ -1,13 +1,15 @@
 """The hub's gateways as devices, with diagnostic sensors (3.1).
 
-Each gateway subentry has a device (model MA10000) with three diagnostic
+Each gateway subentry has a device (model MA10000) with four diagnostic
 sensors, updated with each upload: when the last upload came, whether the
-data server took it, and how many sensors the gateway heard in the last
-hour (also neighbours' sensors).
+data server took it, how many sensors the gateway heard in the last hour
+(also neighbours' sensors), and how many of those aren't set up (offered by
+"Add device" > what the gateways hear).
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Final
 
@@ -47,13 +49,21 @@ def gateway_device_info(settings: GatewaySettings, name: str) -> DeviceInfo:
 
 
 def gateway_entities(
-    settings: GatewaySettings, name: str, status: GatewayStatus, heard: HeardSensors
+    settings: GatewaySettings,
+    name: str,
+    status: GatewayStatus,
+    heard: HeardSensors,
+    configured: Callable[[], set[str]],
 ) -> list[SensorEntity]:
-    """The diagnostic sensors of a gateway."""
+    """The diagnostic sensors of a gateway.
+
+    configured: the device IDs set up (hub and YAML).
+    """
     return [
         LastUploadSensor(settings, name, status),
         DataServerSensor(settings, name, status),
         SensorsHeardSensor(settings, name, status, heard),
+        SensorsNotSetUpSensor(settings, name, status, heard, configured),
     ]
 
 
@@ -126,3 +136,25 @@ class SensorsHeardSensor(GatewaySensor):
     @property
     def native_value(self) -> int:
         return self._heard.count(self._gateway_id, dt_util.utcnow() - HEARD_WINDOW)
+
+
+class SensorsNotSetUpSensor(SensorsHeardSensor):
+    """How many sensors the gateway heard in the last hour aren't set up."""
+
+    key = "sensors_not_set_up"
+
+    def __init__(
+        self,
+        settings: GatewaySettings,
+        name: str,
+        status: GatewayStatus,
+        heard: HeardSensors,
+        configured: Callable[[], set[str]],
+    ) -> None:
+        super().__init__(settings, name, status, heard)
+        self._configured = configured
+
+    @property
+    def native_value(self) -> int:
+        since = dt_util.utcnow() - HEARD_WINDOW
+        return len(self._heard.heard_by(self._gateway_id, since) - self._configured())

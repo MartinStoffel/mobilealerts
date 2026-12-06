@@ -76,8 +76,10 @@ from custom_components.mobile_alerts.restore import (
     STORAGE_VERSION,
 )
 from tests.mock_gateway import (
+    OLD_BLOCK,
     MockGateways,
     build_config,
+    damaged_block,
     neighbour_blocks,
     saved_proxy,
     sensor_block,
@@ -1849,16 +1851,14 @@ async def test_gateway_device(hass: HomeAssistant, lan: MockGateways, mock_api) 
     subentry_id = gateway_subentry(entry).subentry_id
     assert device_subentries(device, entry.entry_id) == {subentry_id}
     registry = er.async_get(hass)
-    for key in ("last_upload", "data_server", "sensors_heard"):
+    for key in ("last_upload", "data_server", "sensors_heard", "sensors_not_set_up"):
         entity = registry.async_get(gateway_entity(hass, key))
         assert entity.entity_category is EntityCategory.DIAGNOSTIC
         assert entity.device_id == device.id
         assert entity.config_subentry_id == subentry_id
-        assert (
-            hass.states.get(entity.entity_id).state == "unknown"
-            or key == "sensors_heard"
+        assert hass.states.get(entity.entity_id).state == (
+            "0" if key.startswith("sensors") else "unknown"
         )
-    assert hass.states.get(gateway_entity(hass, "sensors_heard")).state == "0"
 
     before = dt_util.utcnow().replace(microsecond=0)
     now = int(time.time())
@@ -2000,6 +2000,164 @@ def test_gateway_status(answered_by: str, status: int, state: str) -> None:
     assert len(calls) == 1
 
 
+def _bad_checksum(block: bytes) -> bytes:
+    return block[:63] + bytes([(block[63] + 1) & 0x7F])
+
+
+def test_route_checks_messages() -> None:
+    """Damaged messages are reported in order and go nowhere else.
+
+    Damaged: a wrong checksum, or a time more than a day back or more than
+    5 minutes ahead.
+    """
+    readings: list = []
+    heard: list = []
+    checked: list = []
+    route = gateways.gateway_route(
+        _settings(), readings.extend, on_heard=heard.extend, on_checked=checked.append
+    )
+    now = int(time.time())
+
+    route.on_upload(
+        "C0",
+        type09_block(SENSOR, now, 1, 20.0, 15.0, 50)
+        + _bad_checksum(type09_block(NEIGHBOUR, now, 2, 20.0, 15.0, 50))
+        + type09_block(NEIGHBOUR, now - 86400 - 60, 3, 20.0, 15.0, 50)
+        + type09_block(NEIGHBOUR, now + 360, 4, 20.0, 15.0, 50)
+        + type09_block(NEIGHBOUR, now - 86400 + 60, 5, 20.0, 15.0, 50)
+        + type09_block(NEIGHBOUR, now + 240, 6, 20.0, 15.0, 50),
+    )
+    route.on_upload("00", bytes(15))
+
+    assert checked == [[True, False, False, False, True, True]]
+    assert [packet.tx_counter for packet in heard] == [1, 5, 6]
+    assert [reading.device_id for reading in readings] == [SENSOR] + [NEIGHBOUR] * 2
+
+
+def test_gateway_status_damaged() -> None:
+    """Damaged data from 5 of the last 10 messages until 10 valid in a row."""
+    status = coordinator.GatewayStatus()
+
+    assert not status.checked([True] * 10)
+    assert not status.checked([False] * 4)
+    assert not status.sends_damaged
+    assert status.checked([False])  # 5 of the last 10
+    assert status.sends_damaged
+    assert not status.checked([True] * 9)  # still one damaged in the last 10
+    assert status.sends_damaged
+    assert status.checked([True])
+    assert not status.sends_damaged
+    assert not status.checked([False] * 5 + [True] * 10)  # on and off again
+    assert status.damaged_messages == 10
+
+
+def test_mock_damaged_block() -> None:
+    """The mock's damaged messages: bits only cleared, never valid."""
+    block = type09_block(SENSOR, int(time.time()), 7, 21.0, 16.0, 48)
+    damaged = damaged_block(block, OLD_BLOCK)
+    checked: list = []
+    route = gateways.gateway_route(
+        _settings(), lambda readings: None, on_checked=checked.append
+    )
+
+    route.on_upload("C0", damaged)
+
+    assert all(new & ~kept == 0 for new, kept in zip(damaged, block, strict=True))
+    assert checked == [[False]]
+
+
+async def _send_damaged(lan: MockGateways, count: int) -> None:
+    later = int(time.time()) + 10
+    await hear(
+        lan,
+        *(
+            damaged_block(type09_block(SENSOR, later, n, 22.0, 18.0, 45), OLD_BLOCK)
+            for n in range(count)
+        ),
+    )
+
+
+async def test_damaged_data_notice(
+    hass: HomeAssistant,
+    lan: MockGateways,
+    mock_api,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A notice while the gateway sends damaged data; its values are ignored."""
+    entry = await _setup_hub_with_gateway(hass, lan, free_port())
+    issue_id = f"{mobile_alerts.ISSUE_DAMAGED_DATA}_{GW1}"
+    reading = entry.runtime_data.coordinator.data[SENSOR]
+
+    await _send_damaged(lan, 4)
+    await hass.async_block_till_done()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    await _send_damaged(lan, 1)
+    await hass.async_block_till_done()
+
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    assert issue.translation_key == mobile_alerts.ISSUE_DAMAGED_DATA
+    assert issue.translation_placeholders == {"gateway": "803D4E01"}
+    assert issue.severity is ir.IssueSeverity.WARNING
+    await _send_damaged(lan, 1)  # still damaged: no second warning
+    await hass.async_block_till_done()
+    assert caplog.text.count("sends damaged data") == 1
+    assert entry.runtime_data.coordinator.data[SENSOR] is reading
+    assert entry.runtime_data.heard.count(GW1, dt_util.utcnow() - timedelta(1)) == 0
+
+    later = int(time.time()) + 20
+    await hear(
+        lan, *(type09_block(SENSOR, later, n, 22.0, 18.0, 45) for n in range(10))
+    )
+    await hass.async_block_till_done()
+
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    assert entry.runtime_data.coordinator.data[SENSOR] is not reading
+    assert caplog.text.count("sends damaged data") == 1
+
+
+@pytest.mark.parametrize("stop", ["remove gateway", "unload hub"])
+async def test_damaged_data_notice_gone_with_gateway(
+    hass: HomeAssistant, lan: MockGateways, mock_api, stop: str
+) -> None:
+    """The notice goes when the gateway stops."""
+    entry = await _setup_hub_with_gateway(hass, lan, free_port())
+    issue_id = f"{mobile_alerts.ISSUE_DAMAGED_DATA}_{GW1}"
+    await _send_damaged(lan, 5)
+    await hass.async_block_till_done()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+
+    if stop == "remove gateway":
+        hass.config_entries.async_remove_subentry(
+            entry, gateway_subentry(entry).subentry_id
+        )
+    else:
+        await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+
+async def test_sensors_not_set_up(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Heard in the last hour, neither in the hub nor in YAML."""
+    await _setup_hub_with_gateway(hass, lan, free_port())
+    hass.data[DOMAIN].setdefault("yaml_device_ids", {})["phone"] = {THERMOMETER}
+    now = int(time.time())
+
+    await hear(
+        lan,
+        type09_block(SENSOR, now, 1, 22.0, 18.0, 45),
+        type09_block(NEIGHBOUR, now, 1, 23.0, 18.0, 61),
+        type02_block(THERMOMETER, now, 15.5),
+    )
+    await hass.async_block_till_done()
+
+    assert hass.states.get(gateway_entity(hass, "sensors_heard")).state == "3"
+    assert hass.states.get(gateway_entity(hass, "sensors_not_set_up")).state == "1"
+
+
 async def test_diagnostics(
     hass: HomeAssistant, lan: MockGateways, mock_api, hass_client
 ) -> None:
@@ -2008,6 +2166,7 @@ async def test_diagnostics(
     entry = await _setup_hub_with_gateway(hass, lan, port)
     later = int(time.time()) + 10  # newer than the cloud's reading
     await hear(lan, type09_block(SENSOR, later, 1, 22.0, 18.0, 45))
+    await _send_damaged(lan, 5)
     await hass.async_block_till_done()
 
     result = await get_diagnostics_for_config_entry(hass, hass_client, entry)
@@ -2028,6 +2187,8 @@ async def test_diagnostics(
         "running": True,
         "last_upload": gateway_info["last_upload"],
         "data_server": "ok",
+        "damaged_messages": 5,
+        "sends_damaged_data": True,
         "sensors_heard_last_hour": 1,
     }
     assert gateway_info["last_upload"]

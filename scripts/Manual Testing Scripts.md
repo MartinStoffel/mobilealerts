@@ -1154,6 +1154,40 @@ Setup: restart Home Assistant (the version number changed).
    - The links in the table of contents, in the README and in the CHANGELOG lead to the right sections.
 4. **Read** the CHANGELOG entry 3.1.0 and the README. Anything missing or wrong?
 
+### Step 15e — Damaged gateway data, sensors not set up (3.1)
+
+Why: after your gateway couldn't reach Home Assistant for 33 minutes, it sent 64 damaged messages (bits cleared: wrong checksums, times 15 days back). Home Assistant skipped them silently, so you only saw values stop. And sensors the gateway heard but that weren't set up showed nowhere except in **Add device**.
+
+New:
+- **Damaged data:** Home Assistant counts each gateway's damaged messages: a wrong checksum, or a time more than a day back or more than 5 minutes ahead (that also catches damaged messages whose checksum fits by chance).
+  - From 5 damaged among the last 10: a warning in the log and the repair notice *Gateway … sends damaged data*. A further damaged upload doesn't warn again.
+  - After 10 valid messages in a row: the notice goes away; the log says *sends valid data again* (info).
+  - Diagnostics per gateway: `damaged_messages`, `sends_damaged_data`.
+- **Sensors not set up (last hour)**, a fourth diagnostic sensor on the gateway's device: heard in the last hour, neither in the hub nor in YAML.
+- Mock gateway **`--damaged-file PATH`**: while the file exists, its messages are damaged the way yours were.
+- Manual: the new sensor, the notice, and *When Home Assistant isn't running* with what your outage tests showed.
+
+Setup:
+- Start with `bash scripts/start-ha.sh` → **Mock API**, poll interval 30 s.
+- Terminal 2: `python3 tests/mock_gateway.py --host 0.0.0.0 --upload-every 10 --neighbours --damaged-file /tmp/damaged`. Each upload has 4 messages: `090005AC99E2` and three neighbours.
+- The hub needs device `090005AC99E2` and gateway **803D4E01** (Step 14a, step 3).
+- Restart Home Assistant.
+
+1. `python -m pytest tests` → all pass.
+   - New in `test_gateway_hub.py`: `test_route_checks_messages`, `test_gateway_status_damaged`, `test_mock_damaged_block`, `test_damaged_data_notice`, `test_damaged_data_notice_gone_with_gateway`, `test_sensors_not_set_up`.
+2. **Sensors not set up.** Device **Gateway 803D4E01** → *Sensors heard (last hour)*: 4, *Sensors not set up (last hour)*: 3 (the neighbours).
+3. **Damaged.** `touch /tmp/damaged`. The mock logs *Damaged messages*. After two uploads (8 damaged messages):
+   - **Settings → Repairs**: *Gateway 803D4E01 sends damaged data*.
+   - The log has one warning *Gateway 0A1B2C3D4E01 sends damaged data*, also after further uploads.
+   - The values and *Last Seen* of `090005AC99E2` don't change.
+4. **Valid again.** `rm /tmp/damaged`. After three uploads (12 valid messages): the notice is gone, the log says *sends valid data again*, and the values update again.
+5. **Diagnostics.** Mobile Alerts → ⋮ → **Download diagnostics** → under `gateways`: `damaged_messages` (8 or more), `sends_damaged_data: false`.
+6. **Gone with the gateway.** `touch /tmp/damaged`, wait for the notice, then delete the gateway. → The notice is gone. (`rm /tmp/damaged` afterwards.)
+
+**With your gateway (optional):**
+
+7. Its device shows *Sensors not set up (last hour)*: 5 or 6, your sensors you didn't check in the phone list (the rain gauge only when it sent within the hour).
+
 ---
 
 ## Environment Variables

@@ -120,6 +120,15 @@ def decode_upload(body: bytes) -> list[GatewayPacket]:
     Blocks that can't be decoded are skipped (logged at debug level), like
     the cloud does: one bad block doesn't lose the others.
     """
+    return [packet for packet in decode_blocks(body) if packet is not None]
+
+
+def decode_blocks(body: bytes) -> list[GatewayPacket | None]:
+    """Decode each block of one upload, in order; None: it can't be decoded.
+
+    A gateway's memory can damage its data, so that most blocks fail the
+    checksum for a while: the caller can count them. Logged at debug level.
+    """
     if len(body) % BLOCK_SIZE:
         _LOGGER.debug(
             "Upload of %d bytes is not a multiple of %d; ignoring the last %d",
@@ -127,13 +136,14 @@ def decode_upload(body: bytes) -> list[GatewayPacket]:
             BLOCK_SIZE,
             len(body) % BLOCK_SIZE,
         )
-    packets = []
+    packets: list[GatewayPacket | None] = []
     for start in range(0, len(body) - BLOCK_SIZE + 1, BLOCK_SIZE):
         block = body[start : start + BLOCK_SIZE]
         try:
             packets.append(decode_block(block))
         except PacketError as err:
             _LOGGER.debug("Skipping block %s: %s", block.hex().upper(), err)
+            packets.append(None)
     return packets
 
 

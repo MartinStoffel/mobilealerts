@@ -325,6 +325,9 @@
       },
       "gateway_sensors_heard": {
         "name": "Sensors heard (last hour)"
+      },
+      "gateway_sensors_not_set_up": {
+        "name": "Sensors not set up (last hour)"
       }
     },
     "binary_sensor": {
@@ -371,6 +374,10 @@
     "proxy_port_in_use": {
       "title": "Gateway {gateway} can't send its data to Home Assistant",
       "description": "Gateway {gateway} sends its data to Home Assistant's port {port}, but Home Assistant can't use that port: {error}. Another program probably uses it. Until that's fixed, the gateway's data reaches neither Home Assistant nor the Mobile Alerts cloud.\n\nEither stop the other program and reload Mobile Alerts (**Settings → Devices & services → Mobile Alerts**, ⋮ → **Reload**), or delete the gateway and add it again with another port."
+    },
+    "gateway_damaged_data": {
+      "title": "Gateway {gateway} sends damaged data",
+      "description": "Most of the recent messages of gateway {gateway} are damaged: they fail their checksum or have an impossible time. Home Assistant ignores them, and the Mobile Alerts cloud can't use them either, so their values are lost.\n\nThis was seen once, after a gateway couldn't reach Home Assistant for half an hour, and it ended by itself after about 15 minutes. If it lasts longer, unplugging the gateway's power for 10 seconds may help.\n\nThis notice disappears once the gateway sends valid data again."
     },
     "gateway_not_restored": {
       "title": "Gateway {gateway} still sends its data to Home Assistant",

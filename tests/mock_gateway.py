@@ -9,7 +9,7 @@ themselves.
 Usage (for "scripts/Manual Testing Scripts.md"):
     python3 tests/mock_gateway.py [--port 18003] [--host 127.0.0.1]
                                   [--upload-every 30] [--deaf-file PATH]
-                                  [--neighbours]
+                                  [--neighbours] [--damaged-file PATH]
 
     Then: python3 scripts/discover_gateways.py --target 127.0.0.1 --port 18003
 
@@ -34,6 +34,8 @@ whose settings were set in this run (.set_in_run): the proxy a gateway
 starts with is a stand-in (e.g. the Garage's 192.168.1.10), nothing is sent
 there. With --neighbours, each upload also has messages of three sensors not
 in the mock API (neighbour_blocks), for "Add device" > what the gateways hear.
+While the --damaged-file exists, the messages are damaged the way a real
+gateway damaged them after a long outage (damaged_block).
 """
 
 from __future__ import annotations
@@ -390,12 +392,32 @@ def neighbour_blocks(now: int, tx_counter: int) -> list[bytes]:
     ]
 
 
+def damaged_block(block: bytes, old: bytes) -> bytes:
+    """A message written over an old one without clearing it first.
+
+    Bits are only cleared, never set: so a real gateway's messages looked
+    for 15 minutes after it couldn't reach Home Assistant for half an hour
+    (wrong checksums, times days back, sensor types 00 and 01).
+    """
+    return bytes(new & kept for new, kept in zip(block, old, strict=True))
+
+
+# What damaged_block writes over: a message of 15 days ago
+OLD_BLOCK = type09_block(
+    "03CAFE00BB01", int(time.time()) - 15 * 86400, 2049, 12.0, 0.0, 42
+)
+
+
 async def _upload_forever(
-    mock: MockGateways, every: float, neighbours: bool = False
+    mock: MockGateways,
+    every: float,
+    neighbours: bool = False,
+    damaged_file: Path | None = None,
 ) -> None:
     """Gateways set in this run upload a message of 090005AC99E2 now and then.
 
     neighbours: also messages of sensors not in the hub (neighbour_blocks).
+    damaged_file: while it exists, the messages are damaged (damaged_block).
     """
     tx_counter = 0
     while True:
@@ -410,6 +432,9 @@ async def _upload_forever(
         ]
         if neighbours:
             blocks += neighbour_blocks(now, tx_counter)
+        if damaged_file is not None and damaged_file.exists():
+            _LOGGER.info("Damaged messages: %s exists", damaged_file)
+            blocks = [damaged_block(block, OLD_BLOCK) for block in blocks]
         for gateway in mock.uploading():
             await mock.upload(gateway.gateway_id, *blocks)
 
@@ -420,6 +445,7 @@ async def _serve(
     upload_every: float,
     deaf_file: Path | None = None,
     neighbours: bool = False,
+    damaged_file: Path | None = None,
 ) -> None:
     mock = MockGateways.with_gateways(
         build_config("0A1B2C3D4E01", ip="192.168.1.50"),
@@ -437,7 +463,9 @@ async def _serve(
     )
     port = await mock.start(host, port)
     print(f"Mock gateways 0A1B2C3D4E01 and 0A1B2C3D4E02 on {host}:{port} (UDP)")
-    uploading = asyncio.ensure_future(_upload_forever(mock, upload_every, neighbours))
+    uploading = asyncio.ensure_future(
+        _upload_forever(mock, upload_every, neighbours, damaged_file)
+    )
     try:
         await asyncio.Event().wait()
     finally:
@@ -468,12 +496,23 @@ def main() -> None:
         f"{NEIGHBOUR_HYGROMETER} (type 09), {NEIGHBOUR_THERMOMETER} (type 02) "
         f"and {NEIGHBOUR_UNREADABLE} (type 17, values not readable)",
     )
+    parser.add_argument(
+        "--damaged-file",
+        type=Path,
+        help="send damaged messages while this file exists (bits cleared, as a "
+        "real gateway did after a long outage)",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     try:
         asyncio.run(
             _serve(
-                args.host, args.port, args.upload_every, args.deaf_file, args.neighbours
+                args.host,
+                args.port,
+                args.upload_every,
+                args.deaf_file,
+                args.neighbours,
+                args.damaged_file,
             )
         )
     except KeyboardInterrupt:

@@ -11,14 +11,14 @@ New, optional: **local gateway mode**. Your Mobile Alerts gateway (MA10000) send
 - **feat**: Option **Poll the Mobile Alerts cloud** (Configure on the entry): turn it off to get the values from your gateways only. A device no gateway hears becomes unavailable after 6 of its transmit periods.
 - **feat**: **Removing a gateway gives it its original proxy setting back**, also when it was removed while Mobile Alerts was disabled, when Home Assistant stopped first, or when the gateway couldn't be reached: then Home Assistant passes its data on to the cloud, shows a repair notice and tries again every 10 minutes. Deleting the Mobile Alerts entry does the same for all its gateways.
 - **feat**: **Add device → Choose from what my gateways hear**: the sensors your gateways hear that aren't set up yet, with their values, none preselected (they hear your neighbours' sensors too). In this list the model comes from the sensor type as well as the values, so fewer devices need the model question.
-- **feat**: Each gateway is a device with diagnostic entities: *Last upload*, *Data server*, *Sensors heard (last hour)*.
+- **feat**: Each gateway is a device with diagnostic entities: *Last upload*, *Data server*, *Sensors heard (last hour)*, *Sensors not set up (last hour)*.
 - **feat**: **Download diagnostics** on the entry, without gateway IDs, IP addresses or device IDs.
-- **feat**: Repair notices when a gateway's proxy port can't be used, and when a removed gateway couldn't get its setting back.
+- **feat**: Repair notices when a gateway's proxy port can't be used, when a removed gateway couldn't get its setting back, and when a gateway sends damaged data (seen once after a long outage). Damaged messages are ignored, also those whose checksum fits by chance: their time is more than a day back or in the future.
 - **feat**: "Add gateway" warns once when Home Assistant's address isn't in the gateway's network ([Gateways in another network](docs/manual.md#gateways-in-another-network)).
 
 For developers:
 
-- **feat**: `tests/mock_gateway.py` plays gateways (UDP settings, uploads through their proxy, data kept until confirmed), with `--upload-every`, `--deaf-file` and `--neighbours`. `scripts/discover_gateways.py` lists the gateways on the network and their settings, read-only.
+- **feat**: `tests/mock_gateway.py` plays gateways (UDP settings, uploads through their proxy, data kept until confirmed), with `--upload-every`, `--deaf-file`, `--neighbours` and `--damaged-file`. `scripts/discover_gateways.py` lists the gateways on the network and their settings, read-only.
 - **feat**: With debug logging, each upload is logged as one line (`custom_components.mobile_alerts.capture`); `scripts/anonymise_capture.py` turns a log into test data with invented IDs. `tests/fixtures/gateway_capture.jsonl` holds such data from a real gateway, checked against the cloud's readings.
 - **feat**: The packet decoder (`local/decoder.py`), the gateway's UDP settings (`local/gateway.py`) and the proxy (`local/proxy.py`) don't need Home Assistant.
 

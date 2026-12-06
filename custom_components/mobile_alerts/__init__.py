@@ -27,6 +27,8 @@ from .const import (
     MANUAL_URL,
 )
 from .coordinator import (
+    DAMAGED_WINDOW,
+    GatewayStatus,
     MobileAlertsConfigEntry,
     MobileAlertsCoordinator,
     RuntimeData,
@@ -60,7 +62,9 @@ DUMP_MIN_REQUEST_INTERVAL = timedelta(seconds=20)
 # restore.py
 ISSUE_NEWER_ENTRIES = "newer_config_entries"
 ISSUE_PORT_IN_USE = "proxy_port_in_use"  # one per gateway
+ISSUE_DAMAGED_DATA = "gateway_damaged_data"  # one per gateway
 __all__ = [
+    "ISSUE_DAMAGED_DATA",
     "ISSUE_FOREIGN_ENTRY",
     "ISSUE_MIGRATION_FAILED",
     "ISSUE_NEWER_ENTRIES",
@@ -212,6 +216,7 @@ async def _async_start_gateway(
                 settings.gateway_id, address
             ),
             on_heard=lambda packets: runtime.heard.add(settings.gateway_id, packets),
+            on_checked=lambda valid: _messages_checked(hass, settings, status, valid),
         )
     except OSError as err:
         if runtime.gateways.get(subentry_id) != settings:
@@ -239,8 +244,8 @@ async def _async_start_gateway(
             learn_more_url=f"{MANUAL_URL}#repair-notices",
         )
         return
-    # A port notice of this gateway is gone: removed with the gateway's last
-    # stop (unload, change, removal)
+    # Notices of this gateway are gone: removed with the gateway's last stop
+    # (unload, change, removal)
     if runtime.gateways.get(subentry_id) != settings:
         stop()  # removed, changed or unloaded meanwhile
         return
@@ -248,12 +253,51 @@ async def _async_start_gateway(
 
 
 @callback
+def _messages_checked(
+    hass: HomeAssistant,
+    settings: GatewaySettings,
+    status: GatewayStatus,
+    valid: list[bool],
+) -> None:
+    """A repair notice while the gateway sends damaged data."""
+    if not status.checked(valid):
+        return
+    issue_id = f"{ISSUE_DAMAGED_DATA}_{settings.gateway_id}"
+    if not status.sends_damaged:
+        _LOGGER.info("Gateway %s sends valid data again", settings.gateway_id)
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+    _LOGGER.warning(
+        "Gateway %s sends damaged data: most of its last %d messages fail the "
+        "checksum or have an impossible time. Neither Home Assistant nor the "
+        "cloud can use them (see Settings > Repairs)",
+        settings.gateway_id,
+        DAMAGED_WINDOW,
+    )
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=ISSUE_DAMAGED_DATA,
+        translation_placeholders={"gateway": settings.serial},
+        learn_more_url=f"{MANUAL_URL}#repair-notices",
+    )
+
+
+@callback
+def _delete_gateway_issues(hass: HomeAssistant, gateway_id: str) -> None:
+    """The notices of a gateway that stops (unload, change, removal)."""
+    for issue in (ISSUE_PORT_IN_USE, ISSUE_DAMAGED_DATA):
+        ir.async_delete_issue(hass, DOMAIN, f"{issue}_{gateway_id}")
+
+
+@callback
 def _stop_gateways(hass: HomeAssistant, runtime: RuntimeData) -> None:
     """Stop taking the gateways' uploads (the hub unloads)."""
     for settings in runtime.gateways.values():
-        ir.async_delete_issue(
-            hass, DOMAIN, f"{ISSUE_PORT_IN_USE}_{settings.gateway_id}"
-        )
+        _delete_gateway_issues(hass, settings.gateway_id)
     runtime.gateways = {}
     for stop in runtime.gateway_stops.values():
         stop()
@@ -278,9 +322,7 @@ async def _async_gateways_changed(
         if after.get(subentry_id) == settings:
             continue
         stop = runtime.gateway_stops.pop(subentry_id, None)
-        ir.async_delete_issue(
-            hass, DOMAIN, f"{ISSUE_PORT_IN_USE}_{settings.gateway_id}"
-        )
+        _delete_gateway_issues(hass, settings.gateway_id)
         if subentry_id not in after:
             _LOGGER.debug("Gateway %s removed from the hub", settings.gateway_id)
             # Its uploads are forwarded from now on, without a gap
@@ -340,9 +382,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     if is_hub(entry):
         restorer = await async_get_restorer(hass)
         for settings in _configured_gateways(entry).values():
-            ir.async_delete_issue(
-                hass, DOMAIN, f"{ISSUE_PORT_IN_USE}_{settings.gateway_id}"
-            )
+            _delete_gateway_issues(hass, settings.gateway_id)
             await restorer.async_restore(settings)
         await restorer.async_restore_removed(_all_gateway_ids(hass))
     for issue in (ISSUE_FOREIGN_ENTRY, ISSUE_MIGRATION_FAILED):

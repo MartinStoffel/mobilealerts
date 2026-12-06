@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from custom_components.mobile_alerts import (
+    ISSUE_DAMAGED_DATA,
     ISSUE_FOREIGN_ENTRY,
     ISSUE_NEWER_ENTRIES,
     ISSUE_NOT_RESTORED,
@@ -167,6 +168,7 @@ def test_gateway_repair_notices(path: Path):
     placeholders = {
         ISSUE_NOT_RESTORED: {"gateway", "host", "original", "proxy"},
         ISSUE_PORT_IN_USE: {"gateway", "port", "error"},
+        ISSUE_DAMAGED_DATA: {"gateway"},
     }
     for key, expected in placeholders.items():
         text = issues[key]["title"] + issues[key]["description"]
@@ -249,6 +251,6 @@ def test_add_gateway_messages(path: Path):
 def test_gateway_entity_names(path: Path):
     """The gateway's diagnostic sensors (3.1; other languages fall back to English)."""
     sensors = _load(path)["entity"]["sensor"]
-    for key in ("last_upload", "data_server", "sensors_heard"):
+    for key in ("last_upload", "data_server", "sensors_heard", "sensors_not_set_up"):
         assert sensors[f"gateway_{key}"]["name"], key
     assert set(sensors["gateway_data_server"]["state"]) == set(DATA_SERVER_STATES)

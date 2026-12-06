@@ -156,6 +156,7 @@ Each gateway in [local gateway mode](#local-gateway-mode) is a device too, with 
 | Last upload | When the gateway's last upload came. |
 | Data server | *Takes the data*: the cloud confirmed the last upload. *Not reached or error*: it didn't; the gateway keeps the data and sends it again. *Not passed on*: forwarding is off. Unknown until the first upload. |
 | Sensors heard (last hour) | All sensors the gateway heard in the last hour, also your neighbours'. |
+| Sensors not set up (last hour) | Those of them that are neither devices of the Mobile Alerts entry nor in YAML: your sensors you haven't added, and your neighbours'. **Add device** → *Choose from what my gateways hear* lists them. |
 
 ### When entities are unavailable
 
@@ -231,7 +232,13 @@ The search and the gateway's own messages don't cross routers. If the gateway is
 
 ### When Home Assistant isn't running
 
-The gateway sends its data only to Home Assistant now. While Home Assistant is stopped, restarting or updating, also the cloud gets nothing new from this gateway, and the app shows no new values. The gateway keeps data that wasn't confirmed and sends it again once Home Assistant answers; how much it keeps isn't known. Remove the gateway in Home Assistant before you stop Home Assistant for longer.
+The gateway sends its data only to Home Assistant now. While Home Assistant is stopped, restarting, updating or can't be reached, also the cloud gets nothing new from this gateway, and the app shows no new values for that time.
+
+The gateway keeps the messages that weren't confirmed and sends them all at once when Home Assistant answers again:
+
+- In tests with one gateway and 15 sensors, outages of 6 to 35 minutes came through complete in four of five tests, among them a restart of Home Assistant (apart from the odd message lost over the radio, as always). How long the gateway keeps data isn't known: remove the gateway in Home Assistant before you stop Home Assistant for longer, so it sends to the cloud directly.
+- Home Assistant shows only the newest message of each sensor from such a backlog, at the time it arrives: it can't add values to its history afterwards. The cloud gets all messages with their own times, so the app shows them all.
+- Once, after a 33-minute outage, the gateway sent damaged data for 15 minutes instead, and those values were lost for Home Assistant and the cloud. Home Assistant then shows the repair notice *Gateway … sends damaged data* ([Repair notices](#repair-notices)).
 
 A disabled Mobile Alerts entry doesn't take the gateway's data either: enable it again, or remove the gateway first.
 
@@ -342,6 +349,8 @@ The integration reports problems it can't solve itself under **Settings → Repa
 **Mobile Alerts entry from another integration.** An entry of the Mobile Alerts integration has no device ID. It was created by a different integration with the same name, usually [ha_mobilealerts](https://github.com/PlusPlus-ua/ha_mobilealerts), which reads the gateway on your network. This integration can't use the entry; it shows **Migration error**, the log has an error `has no device id: not created by this integration` at every start, and the entry stays untouched. If you don't need it any more, delete it (**Settings → Devices & services → Mobile Alerts**, entry ⋮ → **Delete**). The notice disappears with it.
 
 **Gateway … still sends its data to Home Assistant.** You deleted a gateway (or the Mobile Alerts entry), and Home Assistant couldn't give it its original proxy setting back: the gateway didn't answer. Until then, Home Assistant passes its data on to the cloud, but only while Home Assistant runs. Check that the gateway is powered and connected, and that Home Assistant reaches it on UDP port 8003. Home Assistant tries again every 10 minutes and right away when the gateway's data comes from a new address; the notice disappears once the gateway has its setting back. See [Removing a gateway](#removing-a-gateway).
+
+**Gateway … sends damaged data.** Most of the gateway's recent messages fail their checksum or have an impossible time (more than a day old, or in the future). Home Assistant ignores them, and the Mobile Alerts cloud can't use them either: their values are lost. This was seen once, after a gateway couldn't reach Home Assistant for half an hour; it ended by itself after about 15 minutes. If it lasts longer, unplugging the gateway's power for 10 seconds may help. The notice disappears once 10 valid messages in a row arrive. See [When Home Assistant isn't running](#when-home-assistant-isnt-running).
 
 **Gateway … can't send its data to Home Assistant.** Home Assistant can't use the gateway's proxy port, usually because another program uses it. Until that's fixed, the gateway's data reaches neither Home Assistant nor the cloud. Stop the other program and reload Mobile Alerts (⋮ → **Reload**), or delete the gateway and add it again with another port.
 

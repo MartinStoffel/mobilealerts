@@ -2,7 +2,9 @@
 
 Reads your Mobile Alerts sensors (also TFA Dostmann WEATHERHUB and KLIMA@HOME) from the Mobile Alerts cloud into Home Assistant: temperature, humidity, rain, wind, air pressure, CO2, contacts, water detectors and more, each sensor as a device with battery status and last-seen time.
 
-Optionally, your Mobile Alerts gateway sends its data to Home Assistant directly ([local gateway mode](docs/manual.md#local-gateway-mode)): new values within seconds, and the app keeps working.
+Optionally, your Mobile Alerts gateway sends its data to Home Assistant directly ([local gateway mode](docs/manual.md#local-gateway-mode)): new values within seconds, and the app keeps working. With a gateway it also works [without internet](docs/manual.md#without-internet).
+
+Everything is described in the **[user manual](docs/manual.md)**.
 
 ## Documentation
 
@@ -23,7 +25,7 @@ Or in HACS add `https://github.com/cestlagalere/mobilealerts` as a custom reposi
 ## Quick start
 
 1. **Settings → Devices & services → Add integration → MOBILE-ALERTS**.
-2. Choose **Enter a device ID** (12 characters, shown in the Mobile Alerts app, e.g. `090005AC99E2`), or **Choose from my phone ID** to pick your sensors from a list with their names from the app.
+2. Choose **Enter a device ID** (12 characters, shown in the Mobile Alerts app, e.g. `090005AC99E2`), or **Choose from my phone ID** to pick your sensors from a list with their names from the app. With a gateway you can also start with **Add a gateway** and then add the sensors it hears; **Nothing yet** creates the entry empty.
 3. More sensors later: **Add device** on the MOBILE-ALERTS integration page.
 4. Optional: **Add gateway** on the same page for [local gateway mode](docs/manual.md#local-gateway-mode).
 

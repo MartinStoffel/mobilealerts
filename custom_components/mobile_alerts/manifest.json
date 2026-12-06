@@ -9,7 +9,7 @@
     "http",
     "network"
   ],
-  "documentation": "https://github.com/cestlagalere/mobilealerts",
+  "documentation": "https://github.com/CestLaGalere/mobilealerts/blob/main/docs/manual.md",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/cestlagalere/mobilealerts/issues",
   "requirements": [],

@@ -11,6 +11,7 @@ This manual describes version 3.1.0. [Back to the README](../README.md)
 - [Changing and deleting devices](#changing-and-deleting-devices)
 - [Entities](#entities)
 - [Local gateway mode](#local-gateway-mode)
+  - [Without internet](#without-internet)
 - [Rain per hour, day, month or year](#rain-per-hour-day-month-or-year)
 - [YAML configuration (deprecated)](#yaml-configuration-deprecated)
 - [Updating](#updating)
@@ -24,9 +25,9 @@ The integration reads your Mobile Alerts sensors from the Mobile Alerts cloud, t
 
 - All sensors are in one entry, **MOBILE-ALERTS**. Each sensor is a device under it, with its own entities.
 - You add a sensor by its **device ID**, or choose your sensors from a list with your **phone ID**. No account is needed.
-- Home Assistant needs internet access. Your gateway keeps sending to the cloud as before; nothing changes on the gateway or in the app.
+- Without a gateway in local gateway mode, Home Assistant needs internet access, and your gateway keeps sending to the cloud as before: nothing changes on the gateway or in the app.
 - All devices are read together in one request every **10 minutes**. A value in Home Assistant can therefore be up to 10 minutes older than in the app.
-- Optional, since 3.1: **local gateway mode**. Your Mobile Alerts gateway sends its data to Home Assistant first, which gets new values within seconds and passes the data on to the cloud. See [Local gateway mode](#local-gateway-mode).
+- Optional, since 3.1: **local gateway mode**. Your Mobile Alerts gateway sends its data to Home Assistant first, which gets new values within seconds and passes the data on to the cloud. See [Local gateway mode](#local-gateway-mode). With a gateway, it also works [without internet](#without-internet).
 
 ## Installation
 
@@ -225,9 +226,19 @@ If adding fails:
 
 With a gateway you can stop reading the cloud every 10 minutes: MOBILE-ALERTS entry → **Configure** → **Poll the MOBILE-ALERTS cloud** off.
 
-- Home Assistant then reads the cloud only when it starts and when you add a device. After that only the gateways update the values.
+- Home Assistant then reads the cloud only when it starts and when you add a device by its device ID or phone ID. After that only the gateways update the values.
 - A device stays available while its last value is at most 6 of its transmit periods old: 42 minutes for most sensors, 21 minutes for the MA10300, 36 for the MA10238, 60 for the MA10230. Rain gauges, contacts, switches and unknown types never expire: they send only when something happens, or days apart.
 - While no gateway is running (removed, or its port is in use), the cloud is read anyway; the log says so.
+
+### Without internet
+
+With a gateway, MOBILE-ALERTS also works without the cloud:
+
+1. Add the integration with **Add a gateway** (or **Add gateway** on its page), and turn **Pass the data on to the MOBILE-ALERTS cloud** off. With it on and no internet, nobody confirms the gateway's uploads, so it sends its data again every second or two. Forwarding is chosen when you add the gateway: to change it, delete the gateway and add it again.
+2. Add your sensors with **Add device** → **Choose from what my gateways hear**. **Enter a device ID** and **Choose from my phone ID** need the internet.
+3. **Configure** → **Poll the MOBILE-ALERTS cloud** off.
+
+Then Home Assistant answers the gateway's uploads itself, with the current time, and sends nothing to the internet, except one attempt to read the cloud at each start (without internet, one error in the log). The app and its alarms get no new data from this gateway. This setup hasn't been tested on a network without internet yet.
 
 ### Gateways in another network
 

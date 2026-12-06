@@ -1287,6 +1287,30 @@ New:
 5. Open a sensor's device page and the gateway's device page. → Manufacturer **MOBILE-ALERTS**.
 6. Optional: profile language Deutsch → the dialogs and notices say MOBILE-ALERTS.
 
+### Docs after 15i — without internet, links to the manual (3.1)
+
+Why: you noted that "needs internet" isn't true any more, and that the README could link to the documentation.
+
+New:
+- Manual: a section **Without internet** under *Local gateway mode*:
+  - add the gateway with forwarding off;
+  - add the sensors from what it hears;
+  - turn cloud polling off.
+
+  Then only one attempt to read the cloud at each start remains. The overview no longer says that Home Assistant needs internet in every case.
+- README: a link to the manual in the intro, *without internet*, and the first-setup choices from 15h in the quick start. The manifest's `documentation` now points at the manual, so Home Assistant's **Documentation** link opens it. It points at upstream `main`, like the repair notices' links: live once merged there.
+- CHANGELOG 3.1.0 intro. No code change.
+
+1. `python -m pytest tests` → all pass (no new tests).
+2. **Read** `docs/manual.md#without-internet` and the README intro on GitHub.
+
+**With your gateway (optional, not tested yet):**
+
+3. Delete the gateway and add it again with **Pass the data on** off (confirm). **Configure** → **Poll the MOBILE-ALERTS cloud** off.
+4. In your router, block internet access for the gateway and for Home Assistant's machine for 15 minutes. → The values keep updating within seconds. The gateway device shows *Data server: Not passed on*, and the gateway doesn't send the same data again (*Last upload* moves only with new messages).
+5. Restart Home Assistant during the block. → One error about the cloud in the log, then the entities come back with each sensor's next message.
+6. Unblock. Add the gateway again with forwarding on if you want the app back.
+
 ---
 
 ## Environment Variables

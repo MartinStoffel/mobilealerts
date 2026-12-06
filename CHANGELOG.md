@@ -4,7 +4,7 @@
 
 ## v3.1.0 (Dec 06 2026)
 
-New, optional: **local gateway mode**. Your Mobile Alerts gateway (MA10000) sends its data to Home Assistant first, which updates the entities within seconds and passes the data on to the Mobile Alerts cloud, so the app keeps working. Nothing changes until you add a gateway. Updating from 3.0 keeps everything as it is. See [Local gateway mode](docs/manual.md#local-gateway-mode).
+New, optional: **local gateway mode**. Your Mobile Alerts gateway (MA10000) sends its data to Home Assistant first, which updates the entities within seconds and passes the data on to the Mobile Alerts cloud, so the app keeps working. With forwarding and cloud polling off, it works without internet. Nothing changes until you add a gateway. Updating from 3.0 keeps everything as it is. See [Local gateway mode](docs/manual.md#local-gateway-mode).
 
 - **feat**: **Add gateway** on the Mobile Alerts entry: finds the gateway on your network (or takes its IP address), makes Home Assistant its proxy, and adds it only once its first message arrives; otherwise the original setting is written back. Values from the gateway and the cloud go to the same entities; the newer one wins.
 - **feat**: **Pass the data on to the Mobile Alerts cloud** (on by default). If the cloud doesn't confirm an upload, the gateway isn't told it was received, so it sends the data again, as it does without Home Assistant.

@@ -2,6 +2,26 @@
 
 [Back](./README.md)
 
+## v3.1.0 (Dec 06 2026)
+
+New, optional: **local gateway mode**. Your Mobile Alerts gateway (MA10000) sends its data to Home Assistant first, which updates the entities within seconds and passes the data on to the Mobile Alerts cloud, so the app keeps working. Nothing changes until you add a gateway. Updating from 3.0 keeps everything as it is. See [Local gateway mode](docs/manual.md#local-gateway-mode).
+
+- **feat**: **Add gateway** on the Mobile Alerts entry: finds the gateway on your network (or takes its IP address), makes Home Assistant its proxy, and adds it only once its first message arrives; otherwise the original setting is written back. Values from the gateway and the cloud go to the same entities; the newer one wins.
+- **feat**: **Pass the data on to the Mobile Alerts cloud** (on by default). If the cloud doesn't confirm an upload, the gateway isn't told it was received, so it sends the data again, as it does without Home Assistant.
+- **feat**: Option **Poll the Mobile Alerts cloud** (Configure on the entry): turn it off to get the values from your gateways only. A device no gateway hears becomes unavailable after 6 of its transmit periods.
+- **feat**: **Removing a gateway gives it its original proxy setting back**, also when it was removed while Mobile Alerts was disabled, when Home Assistant stopped first, or when the gateway couldn't be reached: then Home Assistant passes its data on to the cloud, shows a repair notice and tries again every 10 minutes. Deleting the Mobile Alerts entry does the same for all its gateways.
+- **feat**: **Add device → Choose from what my gateways hear**: the sensors your gateways hear that aren't set up yet, with their values, none preselected (they hear your neighbours' sensors too). In this list the model comes from the sensor type as well as the values, so fewer devices need the model question.
+- **feat**: Each gateway is a device with diagnostic entities: *Last upload*, *Data server*, *Sensors heard (last hour)*.
+- **feat**: **Download diagnostics** on the entry, without gateway IDs, IP addresses or device IDs.
+- **feat**: Repair notices when a gateway's proxy port can't be used, and when a removed gateway couldn't get its setting back.
+- **feat**: "Add gateway" warns once when Home Assistant's address isn't in the gateway's network ([Gateways in another network](docs/manual.md#gateways-in-another-network)).
+
+For developers:
+
+- **feat**: `tests/mock_gateway.py` plays gateways (UDP settings, uploads through their proxy, data kept until confirmed), with `--upload-every`, `--deaf-file` and `--neighbours`. `scripts/discover_gateways.py` lists the gateways on the network and their settings, read-only.
+- **feat**: With debug logging, each upload is logged as one line (`custom_components.mobile_alerts.capture`); `scripts/anonymise_capture.py` turns a log into test data with invented IDs. `tests/fixtures/gateway_capture.jsonl` holds such data from a real gateway, checked against the cloud's readings.
+- **feat**: The packet decoder (`local/decoder.py`), the gateway's UDP settings (`local/gateway.py`) and the proxy (`local/proxy.py`) don't need Home Assistant.
+
 ## v3.0.0 (Dec 05 2026)
 
 All sensors are now in one entry, **Mobile Alerts**, each as a device under it. Updating converts your device entries automatically and keeps your devices, entities, entity IDs, names, areas, disabled settings and history. **Make a backup before updating**: going back to 2.x means restoring it. See [Upgrading to 3.0](docs/manual.md#upgrading-to-30). Needs Home Assistant 2025.3 or newer.

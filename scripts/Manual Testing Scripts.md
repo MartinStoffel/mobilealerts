@@ -1132,6 +1132,28 @@ Setup:
 7. **Your device.** Its *Data server* shows *Takes the data*, *Sensors heard* your sensors plus the neighbours'. **Visit** opens its web page.
 8. **The warning.** Your gateway is in another network than Home Assistant, so adding it again would show the warning once. You don't need to re-add it for this.
 
+### Step 15d — Manual v3, CHANGELOG, version 3.1.0 (3.1)
+
+New:
+- **User manual v3** (`docs/manual.md`):
+  - a chapter **Local gateway mode**: requirements (ports, Docker), adding a gateway and its errors, what changes on the gateway, polling the cloud, gateways in another network, when Home Assistant isn't running, removing a gateway (with the one known limit), capturing uploads;
+  - **Choose from what your gateways hear** under *Adding devices*;
+  - the gateway's entities, two new repair notices, **Diagnostics**, and a note on gateways under *Removing the integration*.
+- **CHANGELOG** v3.1.0 (dated 2026-12-06: change it at release).
+- **Version 3.1.0** in `manifest.json`.
+- **README**: local gateway mode in the intro, the quick start and the manual's contents.
+- No other code change. The manifest's `iot_class` stays `cloud_polling`: the cloud is still the default and the only source without a gateway.
+
+Setup: restart Home Assistant (the version number changed).
+
+1. `python -m pytest tests` → all pass (no new tests).
+2. **Version.** Mobile Alerts → ⋮ → **Download diagnostics**. → `"version": "3.1.0"` under `integration_manifest`.
+3. **Read** `docs/manual.md` → **Local gateway mode**, best on GitHub after you push (the links work there).
+   - Does it match what you saw with your gateway: the dialog, the ports, the removal?
+   - **Gateways in another network** describes a second router in general terms, without your network.
+   - The links in the table of contents, in the README and in the CHANGELOG lead to the right sections.
+4. **Read** the CHANGELOG entry 3.1.0 and the README. Anything missing or wrong?
+
 ---
 
 ## Environment Variables

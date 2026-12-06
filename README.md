@@ -2,9 +2,11 @@
 
 Reads your Mobile Alerts sensors (also TFA Dostmann WEATHERHUB and KLIMA@HOME) from the Mobile Alerts cloud into Home Assistant: temperature, humidity, rain, wind, air pressure, CO2, contacts, water detectors and more, each sensor as a device with battery status and last-seen time.
 
+Optionally, your Mobile Alerts gateway sends its data to Home Assistant directly ([local gateway mode](docs/manual.md#local-gateway-mode)): new values within seconds, and the app keeps working.
+
 ## Documentation
 
-- **[User manual](docs/manual.md)**: installation, adding devices, entities, rain per period, YAML, updating (also [upgrading to 3.0](docs/manual.md#upgrading-to-30)), troubleshooting, removal
+- **[User manual](docs/manual.md)**: installation, adding devices, entities, [local gateway mode](docs/manual.md#local-gateway-mode), rain per period, YAML, updating (also [upgrading to 3.0](docs/manual.md#upgrading-to-30)), troubleshooting, removal
 - **[Supported devices](docs/supported_devices.md)**: all supported models and their values
 - **[Version history](CHANGELOG.md)**
 
@@ -23,8 +25,9 @@ Or in HACS add `https://github.com/cestlagalere/mobilealerts` as a custom reposi
 1. **Settings → Devices & services → Add integration → Mobile Alerts**.
 2. Choose **Enter a device ID** (12 characters, shown in the Mobile Alerts app, e.g. `090005AC99E2`), or **Choose from my phone ID** to pick your sensors from a list with their names from the app.
 3. More sensors later: **Add device** on the Mobile Alerts integration page.
+4. Optional: **Add gateway** on the same page for [local gateway mode](docs/manual.md#local-gateway-mode).
 
-Values are updated every 10 minutes. Sensors configured in YAML still work; see [YAML configuration](docs/manual.md#yaml-configuration-deprecated) for moving them to the UI.
+Values are updated every 10 minutes, within seconds in local gateway mode. Sensors configured in YAML still work; see [YAML configuration](docs/manual.md#yaml-configuration-deprecated) for moving them to the UI.
 
 ## Problems and new devices
 
@@ -32,7 +35,7 @@ See [Troubleshooting](docs/manual.md#troubleshooting). If your device isn't supp
 
 ## Development
 
-One config entry, the hub, holds the devices as config subentries. Its [DataUpdateCoordinator](https://developers.home-assistant.io/docs/integration_fetching_data/) polls all devices in one request; devices added or removed are applied without a reload.
+One config entry, the hub, holds the devices and gateways as config subentries. Its [DataUpdateCoordinator](https://developers.home-assistant.io/docs/integration_fetching_data/) polls all devices in one request; devices added or removed are applied without a reload. Gateways upload through an HTTP proxy in Home Assistant (`local/proxy.py`); their sensor messages are decoded by `local/decoder.py`.
 
 - Dev container: see [.devcontainer](.devcontainer/readme.md).
 - Tests: `python -m pytest tests`; CI also runs `ruff check`.

@@ -82,6 +82,7 @@ def _page(rows, columns=("Temperatur", "Luftfeuchte")) -> str:
         ("45%", (45.0, "%")),
         ("1013,2 hPa", (1013.2, "hPa")),
         ("3.2 m/s", (3.2, "m/s")),
+        ("4,3 km/h", (pytest.approx(4.3 / 3.6), "m/s")),  # wind on the page
         ("−0,5 C", (-0.5, "°C")),
         ("850 ppm", (850.0, "ppm")),
         (" 0,3\xa0mm ", (0.3, "mm")),
@@ -223,12 +224,17 @@ def test_check_columns_cases():
     assert (
         backfill.check_columns(_table([("03.11.2026 14:04:20", row)]), contact) is None
     )
-    # The cloud sends wind speeds as text; other values are no numbers
+    # The API sends wind speeds in m/s as text, the page shows km/h (as seen)
     wind = backfill.Table(
         ["Windgeschwindigkeit", "Böe", "Windrichtung"],
-        [(backfill.page_time("03.11.2026 14:04:20"), ["0,6 m/s", "1,9 m/s", "NO"])],
+        [
+            (
+                backfill.page_time("03.11.2026 14:04:20"),
+                ["4,3 km/h", "10,8 km/h", "Nordost"],
+            )
+        ],
     )
-    sent = {"ts": TS, "ws": "0.6", "wg": "1.9", "wd": 2, "ap": "n/a"}
+    sent = {"ts": TS, "ws": "1.2", "wg": "3", "wd": 2, "ap": "n/a"}
     assert backfill.check_columns(wind, sent).columns == {0: "ws", 1: "wg"}
     numbers = [backfill._number(value) for value in (3, 1.5, "0.6", "n/a", None, True)]
     assert numbers == [3.0, 1.5, 0.6, None, None, None]

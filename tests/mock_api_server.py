@@ -314,8 +314,8 @@ VIEWER_COLUMNS: dict[str, tuple[str, str, float]] = {  # label, unit, wave
     "h7davg": ("Avg Hum 7D", "%", 0.0),
     "h30davg": ("Avg Hum 30D", "%", 0.0),
     "ap": ("Luftdruck", " hPa", 4.0),
-    "ws": ("Windgeschwindigkeit", " m/s", 1.0),
-    "wg": ("Böe", " m/s", 1.5),
+    "ws": ("Windgeschwindigkeit", " km/h", 1.0),  # the API's m/s, in km/h
+    "wg": ("Böe", " km/h", 1.5),
     "wd": ("Windrichtung", "", 0.0),
     "r": ("Regen", " mm", 0.0),
     "rf": ("Wippenschläge", "", 0.0),
@@ -439,10 +439,12 @@ def _viewer_cell(model: str | None, key: str, value: Any) -> str:
     if key == "w":
         return "offen" if value else "geschlossen"
     if key == "wd":
-        return "SO"
+        return "Südost"
     unit = VIEWER_COLUMNS[key][1]
     if key == "rf":
         return f"{int(value)}{unit}"
+    if unit == " km/h":  # wind speeds: the API sends m/s
+        value *= 3.6
     return f"{value:.1f}".replace(".", ",") + unit
 
 

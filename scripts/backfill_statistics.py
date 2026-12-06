@@ -119,15 +119,17 @@ CONVERTIBLE: dict[str, tuple[str, frozenset[str]]] = {
     ),
     "m/s": ("speed", frozenset({"m/s", "km/h", "mph", "kn", "ft/s"})),
 }
-# Units as the page shows them
-PAGE_UNITS: dict[str, str] = {
-    "C": "°C",
-    "°C": "°C",
-    "%": "%",
-    "hPa": "hPa",
-    "ppm": "ppm",
-    "m/s": "m/s",
-    "mm": "mm",
+# Units as the page shows them: the API's unit and the factor to it (the
+# website shows wind speeds in km/h, the API sends m/s)
+PAGE_UNITS: dict[str, tuple[str, float]] = {
+    "C": ("°C", 1.0),
+    "°C": ("°C", 1.0),
+    "%": ("%", 1.0),
+    "hPa": ("hPa", 1.0),
+    "ppm": ("ppm", 1.0),
+    "m/s": ("m/s", 1.0),
+    "km/h": ("m/s", 1 / 3.6),
+    "mm": ("mm", 1.0),
 }
 # API keys in the order columns of the same unit are matched when values tie
 KEY_ORDER = (
@@ -190,12 +192,16 @@ def api_unit(key: str) -> str | None:
 
 
 def parse_value(cell: str) -> tuple[float, str] | None:
-    """A page cell as (value, unit): "-9,9 C" -> (-9.9, "°C"). None: unreadable."""
+    """A page cell as (value, unit) in the API's unit: "-9,9 C" -> (-9.9, "°C").
+
+    None: unreadable.
+    """
     text = cell.replace("−", "-").replace("\xa0", " ").strip()
     match = _VALUE.fullmatch(text)
-    if match is None or (unit := PAGE_UNITS.get(match.group(2))) is None:
+    if match is None or (page_unit := PAGE_UNITS.get(match.group(2))) is None:
         return None
-    return float(match.group(1).replace(",", ".")), unit
+    unit, factor = page_unit
+    return float(match.group(1).replace(",", ".")) * factor, unit
 
 
 def page_time(text: str) -> datetime:
@@ -1390,7 +1396,7 @@ def _month(text: str) -> date:
 
 def _tolerance(text: str) -> tuple[str, float]:
     unit, _, value = text.partition("=")
-    unit = PAGE_UNITS.get(unit.strip(), unit.strip())
+    unit = {"C": "°C"}.get(unit.strip(), unit.strip())  # no ° to type
     try:
         number = float(value)
     except ValueError:

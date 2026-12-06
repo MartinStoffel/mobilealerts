@@ -3,6 +3,7 @@
 Requests go over real HTTP to tests/mock_api_server.py (fixture ``mock_api``).
 """
 
+import dataclasses
 import logging
 from collections.abc import AsyncGenerator
 from datetime import timedelta
@@ -22,11 +23,12 @@ from custom_components.mobile_alerts.coordinator import (
     async_keep_pending_readings,
     async_take_pending_readings,
 )
-from custom_components.mobile_alerts.models import SOURCE_GATEWAY, Reading
+from custom_components.mobile_alerts.models import SOURCE_CLOUD, SOURCE_GATEWAY, Reading
 
 THERMO_HYGRO = "090005AC99E2"
 THERMOMETER = "090005AC99E1"
 CONTACT = "1200099803A1"
+RAIN = "08CAFE000001"  # no transmit period
 UNKNOWN = "FFFFFFFFFFFF"
 
 
@@ -536,20 +538,85 @@ async def test_poll_with_same_reading_takes_the_cloud(hass: HomeAssistant):
 
 
 async def test_poll_drops_old_gateway_reading(hass: HomeAssistant, freezer):
-    """A gateway reading not renewed for GATEWAY_FRESH doesn't outlive polls."""
+    """A gateway reading the cloud doesn't have stays while it's recent."""
     api = MagicMock()
     coordinator = MobileAlertsCoordinator(hass, api)
     coordinator.add_device(THERMO_HYGRO)
-    coordinator.add_gateway_readings([_local(THERMO_HYGRO, 60, t1=21.0)])
-    freezer.tick(GATEWAY_FRESH)
+    coordinator.add_gateway_readings([_seen_ago(THERMO_HYGRO, timedelta(0))])
 
     async def fetch(device_ids):
         return {}
 
     api.async_fetch = fetch
+    # Type 09: sends every 3.5 minutes, so recent for 21 minutes
+    freezer.tick(timedelta(minutes=21) - timedelta(seconds=1))
+    await coordinator.async_refresh()
+    assert THERMO_HYGRO in coordinator.data
+    freezer.tick(timedelta(seconds=1))
+    await coordinator.async_refresh()
+    assert THERMO_HYGRO not in coordinator.data
+
+
+async def test_poll_never_takes_an_older_reading(hass: HomeAssistant, freezer):
+    """However long ago a gateway sent its reading, an older one doesn't win.
+
+    With forwarding off, the cloud keeps what it had before.
+    """
+    api = MagicMock()
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(THERMO_HYGRO)
+    newer = _seen_ago(THERMO_HYGRO, timedelta(0))
+    older = dataclasses.replace(
+        newer, last_seen=newer.last_seen - timedelta(hours=1), source=SOURCE_CLOUD
+    )
+    coordinator.add_gateway_readings([newer])
+    freezer.tick(GATEWAY_FRESH * 2)
+
+    async def fetch(device_ids):
+        return {THERMO_HYGRO: older}
+
+    api.async_fetch = fetch
     await coordinator.async_refresh()
 
-    assert THERMO_HYGRO not in coordinator.data
+    assert coordinator.data[THERMO_HYGRO] is newer
+
+
+async def test_poll_keeps_event_sensor_reading(hass: HomeAssistant, freezer):
+    """A sensor without a transmit period keeps the gateway's last reading.
+
+    A rain gauge sends rarely while it's dry: its total mustn't fall back to
+    an older value (that would count the rain twice in the statistics), nor
+    disappear because the cloud has nothing recent.
+    """
+    api = MagicMock()
+    coordinator = MobileAlertsCoordinator(hass, api)
+    coordinator.add_device(RAIN)
+    heard = dataclasses.replace(
+        _seen_ago(RAIN, timedelta(0)), measurement={"r": 38.7, "rf": 150}
+    )
+    coordinator.add_gateway_readings([heard])
+    answers = [
+        {
+            RAIN: dataclasses.replace(
+                heard,
+                last_seen=heard.last_seen - timedelta(days=1),
+                measurement={"r": 36.1, "rf": 140},
+                source=SOURCE_CLOUD,
+            )
+        },
+        {},
+    ]
+
+    async def fetch(device_ids):
+        return answers.pop(0)
+
+    api.async_fetch = fetch
+    freezer.tick(timedelta(days=2))
+    await coordinator.async_refresh()
+    assert coordinator.data[RAIN] is heard
+    await coordinator.async_refresh()
+    assert coordinator.data[RAIN] is heard
+    assert coordinator.is_current(RAIN)
 
 
 async def test_heard_device_current_after_failed_poll(hass: HomeAssistant, freezer):

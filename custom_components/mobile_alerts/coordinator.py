@@ -282,13 +282,18 @@ class MobileAlertsCoordinator(DataUpdateCoordinator[dict[str, Reading]]):
             for device_id, reading in current.items()
             if device_id in self._device_ids and device_id not in requested
         }
-        # A gateway's reading newer than the cloud's stays, while it's fresh
+        # The newest reading wins: a gateway's reading newer than the cloud's
+        # stays (with forwarding off the cloud keeps older values), and so
+        # does one the cloud doesn't have, while it's recent
         heard = {
             device_id: reading
             for device_id, reading in current.items()
             if reading.source == SOURCE_GATEWAY
-            and self._heard_lately(device_id)
-            and (device_id not in readings or _is_newer(reading, readings[device_id]))
+            and (
+                _is_newer(reading, readings[device_id])
+                if device_id in readings
+                else self._is_recent(device_id)
+            )
         }
         return {
             device_id: reading

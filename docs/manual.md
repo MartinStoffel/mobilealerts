@@ -227,6 +227,7 @@ If adding fails:
 With a gateway you can stop reading the cloud every 10 minutes: MOBILE-ALERTS entry → **Configure** → **Poll the MOBILE-ALERTS cloud** off.
 
 - Home Assistant then reads the cloud only when it starts and when you add a device by its device ID or phone ID. After that only the gateways update the values.
+- If none of your gateways passes its data on, the cloud isn't read at the start either: it has nothing new from them. After a restart, a device is then unavailable until its next message: within minutes for most sensors, but rain gauges and contacts only when they send.
 - A device stays available while its last value is at most 6 of its transmit periods old: 42 minutes for most sensors, 21 minutes for the MA10300, 36 for the MA10238, 60 for the MA10230. Rain gauges, contacts, switches and unknown types never expire: they send only when something happens, or days apart.
 - While no gateway is running (removed, or its port is in use), the cloud is read anyway; the log says so.
 
@@ -238,7 +239,7 @@ With a gateway, MOBILE-ALERTS also works without the cloud:
 2. Add your sensors with **Add device** → **Choose from what my gateways hear**. **Enter a device ID** and **Choose from my phone ID** need the internet.
 3. **Configure** → **Poll the MOBILE-ALERTS cloud** off.
 
-Then Home Assistant answers the gateway's uploads itself, with the current time, and sends nothing to the internet, except one attempt to read the cloud at each start (without internet, one error in the log). The app and its alarms get no new data from this gateway. This setup hasn't been tested on a network without internet yet.
+Then Home Assistant confirms the gateway's uploads itself, with the current time, so the gateway doesn't send them again, and Home Assistant sends nothing to the internet, also not at the start. After a restart, each device is unavailable until its next message. The app and its alarms get no new data from this gateway. This setup hasn't been tested on a network without internet yet.
 
 ### Gateways in another network
 

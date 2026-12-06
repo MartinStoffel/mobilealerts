@@ -134,9 +134,17 @@ async def _async_setup_hub(hass: HomeAssistant, entry: MobileAlertsConfigEntry) 
         # A new hub: the add dialog has just read all its devices
         coordinator.async_set_updated_data(pending)
     elif gateways:
-        # The gateways' data doesn't need the cloud: if it fails, the hub
-        # starts anyway and reads it again at the next update
-        await coordinator.async_refresh()
+        if not entry.options.get(CONF_POLL_CLOUD, True) and not any(
+            settings.forward for settings in gateways.values()
+        ):
+            # Only the gateways count, and the cloud gets nothing from them:
+            # it has nothing new (and may not be reachable at all). The
+            # devices wait for their next message.
+            coordinator.async_set_updated_data({})
+        else:
+            # The gateways' data doesn't need the cloud: if it fails, the
+            # hub starts anyway and reads it again at the next update
+            await coordinator.async_refresh()
     else:
         # Raises ConfigEntryNotReady if the API fails: HA retries the setup
         await coordinator.async_config_entry_first_refresh()

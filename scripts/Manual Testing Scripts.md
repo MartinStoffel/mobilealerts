@@ -1297,7 +1297,7 @@ New:
   - add the sensors from what it hears;
   - turn cloud polling off.
 
-  Then only one attempt to read the cloud at each start remains. The overview no longer says that Home Assistant needs internet in every case.
+  The overview no longer says that Home Assistant needs internet in every case.
 - README: a link to the manual in the intro, *without internet*, and the first-setup choices from 15h in the quick start. The manifest's `documentation` now points at the manual, so Home Assistant's **Documentation** link opens it. It points at upstream `main`, like the repair notices' links: live once merged there.
 - CHANGELOG 3.1.0 intro. No code change.
 
@@ -1308,8 +1308,25 @@ New:
 
 3. Delete the gateway and add it again with **Pass the data on** off (confirm). **Configure** → **Poll the MOBILE-ALERTS cloud** off.
 4. In your router, block internet access for the gateway and for Home Assistant's machine for 15 minutes. → The values keep updating within seconds. The gateway device shows *Data server: Not passed on*, and the gateway doesn't send the same data again (*Last upload* moves only with new messages).
-5. Restart Home Assistant during the block. → One error about the cloud in the log, then the entities come back with each sensor's next message.
+5. Restart Home Assistant during the block. → No error about the cloud in the log (it isn't read: see the next card); the entities come back with each sensor's next message.
 6. Unblock. Add the gateway again with forwarding on if you want the app back.
+
+### No cloud read at the start when nothing is forwarded (3.1)
+
+Why: you noted that with **Poll the cloud** off and a gateway that doesn't pass its data on, the cloud doesn't need to be read at the start either. It has nothing new from the gateway, and without internet the read only fails.
+
+New:
+- The hub's start skips the cloud read when **Poll the cloud** is off and none of its gateways forwards. The devices are unavailable until their next message.
+- In all other cases nothing changes. With polling on, or one gateway that forwards, the cloud is still read at the start. A hub with polling off but no gateway left is read at the start and polled as before.
+- With forwarding off, Home Assistant confirms each upload itself (unchanged since 14a), with the same reply the cloud sent your gateway, so the gateway doesn't send it again.
+- Manual (*Polling the cloud*, *Without internet*), CHANGELOG.
+
+1. `python -m pytest tests` → all pass. New in `test_gateway_hub.py`: `test_poll_off_nothing_forwarded`, `test_poll_on_not_forwarded_reads_at_start`, `test_poll_off_one_of_two_gateways_forwards`, `test_poll_off_without_gateways_reads_at_start`.
+
+**With your gateway (optional):** a gateway added with forwarding off, **Poll the cloud** off.
+
+2. Restart Home Assistant. → The log has no cloud request (with debug logging: no `Fetching … device(s)` line). The devices show *unavailable* until their next message, then update within seconds.
+3. The gateway device: *Data server: Not passed on*; *Last upload* moves only with new messages (no resends).
 
 ---
 

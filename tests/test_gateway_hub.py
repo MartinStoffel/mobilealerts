@@ -7,6 +7,7 @@ tests/mock_api_server.py (polling and forwarded uploads).
 
 import asyncio
 import contextlib
+import dataclasses
 import itertools
 import json
 import logging
@@ -1495,6 +1496,76 @@ async def test_poll_off_from_the_start(
     assert not entry.runtime_data.coordinator.polling
     assert hass.states.get(entity_id_for(hass, f"{SENSOR}t1")).state != "unavailable"
     assert await poll(hass, mock_api) is None
+
+
+async def test_poll_off_nothing_forwarded(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Polling off and the gateway doesn't pass its data on: no cloud read.
+
+    The cloud has nothing new from the gateway (and may not be reachable at
+    all): the devices wait for their next message.
+    """
+    entry = await _setup_hub_with_gateway(
+        hass, lan, free_port(), options={"poll_cloud": False}, forward=False
+    )
+
+    assert not mock_api.state.requests
+    assert not entry.runtime_data.coordinator.polling
+    t1 = entity_id_for(hass, f"{SENSOR}t1")
+    assert hass.states.get(t1).state == "unavailable"
+    assert await upload(lan, 3.5)
+    await hass.async_block_till_done()
+    assert hass.states.get(t1).state == "3.5"
+    assert await poll(hass, mock_api) is None
+
+
+async def test_poll_on_not_forwarded_reads_at_start(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Not forwarded but polling on (the default): read at the start."""
+    entry = await _setup_hub_with_gateway(hass, lan, free_port(), forward=False)
+
+    assert len(mock_api.state.requests) == 1
+    assert entry.runtime_data.coordinator.polling
+
+
+async def test_poll_off_one_of_two_gateways_forwards(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Polling off, but one gateway passes its data on: read at the start."""
+    entry = hub_entry((SENSOR, "MA10300"))
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, options={"poll_cloud": False})
+    port = free_port()
+    for settings in (
+        stored_settings(port, forward=False),
+        dataclasses.replace(stored_settings(port), gateway_id=GW2),
+    ):
+        hass.config_entries.async_add_subentry(entry, _gateway_subentry(settings))
+    point_at(lan, port)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert len(mock_api.state.requests) == 1
+    assert not entry.runtime_data.coordinator.polling
+
+
+async def test_poll_off_without_gateways_reads_at_start(
+    hass: HomeAssistant, mock_api
+) -> None:
+    """Polling off but no gateway left (removed later): read at the start."""
+    entry = hub_entry((SENSOR, "MA10300"))
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, options={"poll_cloud": False})
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert len(mock_api.state.requests) == 1
+    assert entry.runtime_data.coordinator.polling
+    assert hass.states.get(entity_id_for(hass, f"{SENSOR}t1")).state != "unavailable"
 
 
 async def test_poll_off_no_gateway_running(

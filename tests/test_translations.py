@@ -134,8 +134,14 @@ def test_hub_steps(path: Path):
     steps = _load(path)["config"]["step"]
     assert set(steps["device"]["data"]) == {"device_id", "name"}
     if path.name in FULLY_TRANSLATED:
-        assert set(steps["user"]["menu_options"]) == {"device", "phone"}
+        assert set(steps["user"]["menu_options"]) == {
+            "device",
+            "phone",
+            "add_gateway",
+            "later",
+        }
         assert {"phone", "select"} <= set(steps)
+        assert set(steps["add_gateway"]["menu_options"]) == {"discover", "manual"}
     else:
         assert "user" not in steps  # not the old device form under the menu
 
@@ -237,6 +243,31 @@ def test_add_gateway_messages(path: Path):
     assert "{port}" in texts["error"]["no_answer"]
     # The settings step offers the gateway's network to the warning
     assert re.findall(r"{(\w+)}", texts["error"]["other_network"]) == ["network"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        PACKAGE / "strings.json",
+        PACKAGE / "translations" / "en.json",
+        PACKAGE / "translations" / "de.json",
+    ],
+    ids=lambda path: path.name,
+)
+def test_first_setup_gateway_messages(path: Path):
+    """Setting up Mobile Alerts with a gateway: the same steps as Add gateway."""
+    texts = _load(path)
+    config, gateway = texts["config"], texts["config_subentries"]["gateway"]
+    assert config["step"]["add_gateway"]["title"]
+    assert config["step"]["add_gateway"]["description"]
+    for step in ("discover", "manual", "settings", "confirm_no_forward"):
+        assert config["step"][step] == gateway["step"][step], step
+    assert config["progress"] == gateway["progress"]
+    # The hub is created with the gateway: it can't be "not loaded"
+    for key in GATEWAY_ERRORS - {"hub_not_loaded"}:
+        assert config["error"][key], key
+        if key != "unknown_error":
+            assert config["error"][key] == gateway["error"][key], key
 
 
 @pytest.mark.parametrize(

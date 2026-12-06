@@ -37,6 +37,7 @@ from custom_components.mobile_alerts.models import Reading
 from tests.setup_helpers import (
     entity_id_for,
     hub_entry,
+    poll,
     setup_hub,
     setup_yaml,
     start_add_device,
@@ -74,18 +75,48 @@ async def _start_hub_flow(hass: HomeAssistant):
 
 
 async def test_flows_start_with_menu(hass: HomeAssistant, mock_api):
-    """Both flows offer the device ID and the phone ID."""
+    """Both flows offer the device ID and the phone ID.
+
+    Setting up Mobile Alerts also offers a gateway first, or nothing yet.
+    """
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
     assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "user"
-    assert result["menu_options"] == ["device", "phone"]
+    assert result["menu_options"] == ["device", "phone", "add_gateway", "later"]
 
     entry = await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
     result = await start_add_device(hass, entry, way=None)
     assert result["type"] is FlowResultType.MENU
     assert result["menu_options"] == ["device", "phone"]
+
+
+async def test_set_up_later(hass: HomeAssistant, mock_api):
+    """Nothing yet: the hub without devices; the cloud isn't asked."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "later"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entry = result["result"]
+    assert entry.unique_id == HUB_UNIQUE_ID
+    assert entry.title == HUB_TITLE
+    assert dict(entry.subentries) == {}
+    assert entry.state is ConfigEntryState.LOADED
+    await poll(hass, mock_api)
+    assert not mock_api.state.requests
+
+    result = await start_add_device(hass, entry, way="device")
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: ROOM_CLIMATE}
+    )
+    await hass.async_block_till_done()
+    assert subentry_for(entry, ROOM_CLIMATE).data[CONF_MODEL_ID] == "MA10230"
 
 
 # ---------------------------------------------------------------------------

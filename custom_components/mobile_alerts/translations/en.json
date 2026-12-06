@@ -3,10 +3,12 @@
     "step": {
       "user": {
         "title": "Set up Mobile Alerts",
-        "description": "How do you want to add your first devices? You can add more devices later with **Add device** on the Mobile Alerts integration page.",
+        "description": "How do you want to start? You can add more devices and gateways later on the Mobile Alerts integration page.",
         "menu_options": {
           "device": "Enter a device ID",
-          "phone": "Choose from my phone ID"
+          "phone": "Choose from my phone ID",
+          "add_gateway": "Add a gateway (it sends its data to Home Assistant directly)",
+          "later": "Nothing yet: add devices and gateways later"
         }
       },
       "device": {
@@ -37,6 +39,44 @@
         "data": {
           "model_id": "Which device do you have?"
         }
+      },
+      "add_gateway": {
+        "title": "Add a Mobile Alerts gateway",
+        "description": "The gateway then sends its sensor data to Home Assistant directly, within seconds of a change. Home Assistant becomes its HTTP proxy and can pass the data on to the Mobile Alerts cloud. Removing the gateway later gives it back its original setting.\n\nAfterwards, add your sensors with **Add device** → *Choose from what my gateways hear*.\n\nHow do you want to find the gateway?",
+        "menu_options": {
+          "discover": "Search the network",
+          "manual": "Enter its IP address"
+        }
+      },
+      "discover": {
+        "title": "Choose the gateway",
+        "description": "Gateways already added are not listed.",
+        "data": {
+          "gateway": "Gateway"
+        }
+      },
+      "manual": {
+        "title": "Gateway address",
+        "description": "Enter the gateway's IP address. Your router's list of devices shows it. Home Assistant asks it at UDP port {port}; the gateway may be in another network if the router between them passes that on.",
+        "data": {
+          "host": "IP address"
+        }
+      },
+      "settings": {
+        "title": "Gateway settings",
+        "description": "Gateway: {gateway}\nIts proxy setting now: {proxy}\nGiven back when you remove the gateway: {original}\n\nThe gateway sends its data to Home Assistant at this address and port. If Home Assistant runs in Docker without host networking, enter the host's address and forward the port to the container with the same number.\n\nThe gateway restarts once.",
+        "data": {
+          "proxy_host": "Home Assistant's address",
+          "proxy_port": "Port",
+          "forward": "Pass the data on to the Mobile Alerts cloud"
+        },
+        "data_description": {
+          "forward": "Keeps the Mobile Alerts app and its alarms working. If turned off, only Home Assistant gets the data."
+        }
+      },
+      "confirm_no_forward": {
+        "title": "Stop passing the data on to the cloud?",
+        "description": "Without forwarding, the Mobile Alerts cloud gets no more data from this gateway: the app shows no new values and sends no alarms, and reading the cloud gets no new values either.\n\nSubmit to continue, or close this dialog."
       }
     },
     "error": {
@@ -55,12 +95,23 @@
       "web_viewer_error": "Couldn't read the device list from the Mobile Alerts website: it can't be reached, refused the request or has changed. Add your devices with **Enter a device ID** instead.",
       "no_new_devices": "All devices of this phone ID are already set up.",
       "no_addable_devices": "The devices of this phone ID that aren't set up yet can't be added: the cloud has no data for them, or their model is not supported (details in the log).",
-      "select_at_least_one": "Choose at least one device."
+      "select_at_least_one": "Choose at least one device.",
+      "none_found": "No gateway answered the search (UDP port {port}). The search reaches only Home Assistant's own networks: for a gateway in another network, enter its IP address.",
+      "no_answer": "No gateway answered at {host}, UDP port {port}. Check the address, and that the network between Home Assistant and the gateway lets UDP port {port} through.",
+      "invalid_proxy_host": "Enter an IP address or a host name (up to 64 characters).",
+      "port_in_use": "This port is in use on Home Assistant's host. Choose another one.",
+      "not_taken": "The gateway didn't take the setting. Its original setting was written back. Try again.",
+      "no_upload": "The gateway took the setting but sent nothing to Home Assistant. Check the address and the port, and that the gateway can reach Home Assistant there: firewall, the router between two networks, Docker (host networking or port forwarding). Its original setting was written back.",
+      "put_back_failed": "Setting up the gateway failed, and writing its original setting back failed too (details in the log). Until it has a working setting again, its data reaches neither Home Assistant nor the cloud. Try again.",
+      "other_network": "Home Assistant's address isn't in the gateway's network ({network}). The gateway reaches it only if a router passes its data on (see the manual: gateways in another network). Select Submit again to use this address anyway."
     },
     "abort": {
       "device_not_supported": "Device not yet supported. Please open an issue on GitHub and include the full log output.",
       "already_configured": "Mobile Alerts is already set up. To add a device, open the Mobile Alerts integration and choose **Add device**.",
       "already_in_progress": "Mobile Alerts is already being set up in another window. Finish or close that one first."
+    },
+    "progress": {
+      "configure": "Setting up the gateway: it restarts and then sends its first message to Home Assistant. This takes up to 2 minutes."
     }
   },
   "config_subentries": {

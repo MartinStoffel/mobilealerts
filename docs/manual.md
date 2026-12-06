@@ -46,6 +46,11 @@ You need the [Home Assistant Community Store (HACS)](https://www.hacs.xyz/docs/u
 
 Both ask how you want to add devices: **Enter a device ID** or **Choose from my phone ID**. With a gateway in [local gateway mode](#local-gateway-mode), **Add device** also offers **Choose from what my gateways hear**.
 
+When you add the integration, two more choices skip the devices for now:
+
+- **Add a gateway**: the **Mobile Alerts** entry is created with your gateway ([Adding a gateway](#adding-a-gateway)), without devices. Then add your sensors with **Add device** → **Choose from what my gateways hear**, without knowing a device ID or phone ID.
+- **Nothing yet**: the entry is created empty. Add devices and gateways later on its page.
+
 Adding a device doesn't interrupt the others: their values stay, and the new device shows values right away.
 
 ### Enter a device ID
@@ -186,7 +191,7 @@ Normally your Mobile Alerts gateway (MA10000) sends its sensors' data to the Mob
 
 ### Adding a gateway
 
-1. On the Mobile Alerts integration page, **Add gateway**.
+1. On the Mobile Alerts integration page, **Add gateway**. Or, when you add the integration, **Add a gateway**: the Mobile Alerts entry is then created with it.
 2. **Search the network** lists the gateways in Home Assistant's own networks. For a gateway in another network, choose **Enter its IP address**; the gateway's IP address is on its web page or in your router.
 3. **Gateway settings:**
    - It shows the gateway's current proxy setting and the one it gets back when you remove it.

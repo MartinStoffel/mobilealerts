@@ -71,7 +71,8 @@ from .device import (
     get_sensor_type_override,
 )
 from .entries import gateway_subentries, is_hub, ui_device_ids, yaml_device_ids
-from .gateway_flow import GatewaySubentryFlow
+from .gateway_flow import GatewaySteps, GatewaySubentryFlow
+from .gateways import GatewaySettings
 from .local.decoder import NOT_CONNECTED, OUT_OF_RANGE
 from .models import DeviceConfig, Reading
 from .web_viewer import (
@@ -565,8 +566,8 @@ class _DeviceSteps:
         )
 
 
-class MobileAlertsConfigFlow(_DeviceSteps, ConfigFlow, domain=DOMAIN):
-    """Set up the hub with its first device."""
+class MobileAlertsConfigFlow(_DeviceSteps, GatewaySteps, ConfigFlow, domain=DOMAIN):
+    """Set up the hub: with its first devices, a gateway, or nothing yet."""
 
     VERSION = CONFIG_ENTRY_VERSION
 
@@ -598,10 +599,48 @@ class MobileAlertsConfigFlow(_DeviceSteps, ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Create the hub with its first device; only one hub."""
+        """Create the hub; only one hub."""
         await self.async_set_unique_id(HUB_UNIQUE_ID)
         self._abort_if_unique_id_configured()
         return self._async_show_add_menu()
+
+    def _add_menu(self) -> list[str]:
+        """Devices, a gateway (its devices added later), or nothing yet."""
+        return [*ADD_MENU, "add_gateway", "later"]
+
+    async def async_step_later(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The hub without devices: they're added with "Add device"."""
+        return self.async_create_entry(title=HUB_TITLE, data={})
+
+    async def async_step_add_gateway(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The hub with a gateway: search the network, or enter its address."""
+        return self._async_show_find_menu("add_gateway")
+
+    def _configured(self) -> set[str]:
+        return set()  # no hub yet
+
+    def _hub_not_loaded(self) -> bool:
+        return False  # created with the gateway
+
+    def _async_create_gateway(
+        self, title: str, settings: GatewaySettings
+    ) -> ConfigFlowResult:
+        return self.async_create_entry(
+            title=HUB_TITLE,
+            data={},
+            subentries=[
+                {
+                    "subentry_type": SUBENTRY_GATEWAY,
+                    "title": title,
+                    "unique_id": settings.gateway_id,
+                    "data": settings.as_data(),
+                }
+            ],
+        )
 
     def _async_create_devices(self, devices: list[_NewDevice]) -> ConfigFlowResult:
         return self.async_create_entry(

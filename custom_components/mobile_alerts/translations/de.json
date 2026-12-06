@@ -3,10 +3,12 @@
     "step": {
       "user": {
         "title": "Mobile Alerts einrichten",
-        "description": "Wie möchten Sie Ihre ersten Geräte hinzufügen? Weitere Geräte fügen Sie später mit **Gerät hinzufügen** auf der Seite der Mobile-Alerts-Integration hinzu.",
+        "description": "Wie möchten Sie beginnen? Weitere Geräte und Gateways fügen Sie später auf der Seite der Mobile-Alerts-Integration hinzu.",
         "menu_options": {
           "device": "Geräte-ID eingeben",
-          "phone": "Aus meiner Phone ID auswählen"
+          "phone": "Aus meiner Phone ID auswählen",
+          "add_gateway": "Gateway hinzufügen (es sendet seine Daten direkt an Home Assistant)",
+          "later": "Noch nichts: Geräte und Gateways später hinzufügen"
         }
       },
       "device": {
@@ -37,6 +39,44 @@
         "data": {
           "model_id": "Welches Gerät haben Sie?"
         }
+      },
+      "add_gateway": {
+        "title": "Mobile-Alerts-Gateway hinzufügen",
+        "description": "Das Gateway sendet seine Sensordaten dann direkt an Home Assistant, Sekunden nach einer Änderung. Home Assistant wird sein HTTP-Proxy und kann die Daten an die Mobile-Alerts-Cloud weitergeben. Entfernen Sie das Gateway später, erhält es seine ursprüngliche Einstellung zurück.\n\nFügen Sie danach Ihre Sensoren mit **Gerät hinzufügen** → *Aus dem auswählen, was meine Gateways empfangen* hinzu.\n\nWie soll das Gateway gefunden werden?",
+        "menu_options": {
+          "discover": "Im Netzwerk suchen",
+          "manual": "IP-Adresse eingeben"
+        }
+      },
+      "discover": {
+        "title": "Gateway auswählen",
+        "description": "Bereits hinzugefügte Gateways werden nicht aufgeführt.",
+        "data": {
+          "gateway": "Gateway"
+        }
+      },
+      "manual": {
+        "title": "Adresse des Gateways",
+        "description": "Geben Sie die IP-Adresse des Gateways ein. Die Geräteliste Ihres Routers zeigt sie. Home Assistant fragt es über UDP-Port {port} ab; das Gateway darf in einem anderen Netzwerk sein, wenn der Router dazwischen das weiterleitet.",
+        "data": {
+          "host": "IP-Adresse"
+        }
+      },
+      "settings": {
+        "title": "Einstellungen des Gateways",
+        "description": "Gateway: {gateway}\nSeine Proxy-Einstellung jetzt: {proxy}\nZurückgegeben, wenn Sie das Gateway entfernen: {original}\n\nDas Gateway sendet seine Daten unter dieser Adresse und diesem Port an Home Assistant. Läuft Home Assistant in Docker ohne Host-Netzwerk, geben Sie die Adresse des Hosts ein und leiten Sie den Port mit derselben Nummer an den Container weiter.\n\nDas Gateway startet einmal neu.",
+        "data": {
+          "proxy_host": "Adresse von Home Assistant",
+          "proxy_port": "Port",
+          "forward": "Daten an die Mobile-Alerts-Cloud weitergeben"
+        },
+        "data_description": {
+          "forward": "Damit funktionieren die Mobile-Alerts-App und ihre Alarme weiter. Ausgeschaltet erhält nur Home Assistant die Daten."
+        }
+      },
+      "confirm_no_forward": {
+        "title": "Daten nicht mehr an die Cloud weitergeben?",
+        "description": "Ohne Weitergabe erhält die Mobile-Alerts-Cloud keine Daten mehr von diesem Gateway: Die App zeigt keine neuen Werte und sendet keine Alarme, und auch das Abfragen der Cloud liefert keine neuen Werte.\n\nSenden Sie ab, um fortzufahren, oder schließen Sie diesen Dialog."
       }
     },
     "error": {
@@ -55,12 +95,23 @@
       "web_viewer_error": "Die Geräteliste konnte nicht von der Mobile-Alerts-Website gelesen werden: Sie ist nicht erreichbar, hat die Abfrage abgelehnt oder wurde geändert. Fügen Sie Ihre Geräte stattdessen mit **Geräte-ID eingeben** hinzu.",
       "no_new_devices": "Alle Geräte dieser Phone ID sind bereits eingerichtet.",
       "no_addable_devices": "Die noch nicht eingerichteten Geräte dieser Phone ID können nicht hinzugefügt werden: Die Cloud hat keine Daten für sie, oder ihr Modell wird nicht unterstützt (Details im Protokoll).",
-      "select_at_least_one": "Wählen Sie mindestens ein Gerät aus."
+      "select_at_least_one": "Wählen Sie mindestens ein Gerät aus.",
+      "none_found": "Kein Gateway hat auf die Suche geantwortet (UDP-Port {port}). Die Suche erreicht nur die eigenen Netzwerke von Home Assistant: Für ein Gateway in einem anderen Netzwerk geben Sie seine IP-Adresse ein.",
+      "no_answer": "Unter {host}, UDP-Port {port}, hat kein Gateway geantwortet. Prüfen Sie die Adresse und ob das Netzwerk zwischen Home Assistant und dem Gateway UDP-Port {port} durchlässt.",
+      "invalid_proxy_host": "Geben Sie eine IP-Adresse oder einen Hostnamen ein (bis 64 Zeichen).",
+      "port_in_use": "Dieser Port ist auf dem Host von Home Assistant belegt. Wählen Sie einen anderen.",
+      "not_taken": "Das Gateway hat die Einstellung nicht übernommen. Seine ursprüngliche Einstellung wurde zurückgeschrieben. Versuchen Sie es erneut.",
+      "no_upload": "Das Gateway hat die Einstellung übernommen, aber nichts an Home Assistant gesendet. Prüfen Sie Adresse und Port und ob das Gateway Home Assistant dort erreicht: Firewall, der Router zwischen zwei Netzwerken, Docker (Host-Netzwerk oder Portweiterleitung). Seine ursprüngliche Einstellung wurde zurückgeschrieben.",
+      "put_back_failed": "Das Einrichten des Gateways ist fehlgeschlagen, und auch das Zurückschreiben seiner ursprünglichen Einstellung (Details im Protokoll). Bis es wieder eine funktionierende Einstellung hat, erreichen seine Daten weder Home Assistant noch die Cloud. Versuchen Sie es erneut.",
+      "other_network": "Die Adresse von Home Assistant liegt nicht im Netzwerk des Gateways ({network}). Das Gateway erreicht sie nur, wenn ein Router seine Daten weiterleitet (siehe Anleitung: Gateways in einem anderen Netzwerk). Wählen Sie erneut Absenden, um diese Adresse trotzdem zu verwenden."
     },
     "abort": {
       "device_not_supported": "Gerät wird noch nicht unterstützt. Bitte öffnen Sie ein Issue auf GitHub und fügen Sie die vollständige Protokollausgabe hinzu.",
       "already_configured": "Mobile Alerts ist bereits eingerichtet. Um ein Gerät hinzuzufügen, öffnen Sie die Mobile-Alerts-Integration und wählen Sie **Gerät hinzufügen**.",
       "already_in_progress": "Mobile Alerts wird bereits in einem anderen Fenster eingerichtet. Schließen Sie zuerst dieses ab oder brechen Sie es ab."
+    },
+    "progress": {
+      "configure": "Das Gateway wird eingerichtet: Es startet neu und sendet dann seine erste Nachricht an Home Assistant. Das dauert bis zu 2 Minuten."
     }
   },
   "config_subentries": {

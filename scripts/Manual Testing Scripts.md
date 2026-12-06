@@ -1232,6 +1232,24 @@ New:
 
 2. **Add device** → *Choose from my phone ID* → the list shows one model for your 09… sensors (MA10300) and 02… sensors (MA10100). Choose one you haven't added → no model question. Your 03… sensors still get it.
 
+### Step 15h — Set up with a gateway, or nothing yet (3.1)
+
+Why: adding the integration needed a device ID or a phone ID. With a gateway, its sensors can be chosen from what it hears, so neither is needed.
+
+New:
+- Adding the integration offers **Add a gateway (it sends its data to Home Assistant directly)** and **Nothing yet: add devices and gateways later**, next to the device ID and the phone ID.
+- **Add a gateway**: the same steps as **Add gateway** on the hub (shared code, `gateway_flow.GatewaySteps`). The Mobile Alerts entry is created with the gateway and no devices; its sensors are added with **Add device** → *Choose from what my gateways hear*.
+- **Nothing yet**: an empty entry; nothing is asked from the cloud.
+- Manual: *Adding devices*, *Adding a gateway*. CHANGELOG.
+
+1. `python -m pytest tests` → all pass. New: `test_set_up_later` (`test_config_flow.py`), `test_first_setup_with_gateway` (`test_gateway_hub.py`), `test_first_setup_gateway_messages` (`test_translations.py`).
+
+**With your gateway (optional; it replaces your test setup):**
+
+2. Delete the Mobile Alerts entry. → Your gateway gets its original setting back; the test devices and their history go too.
+3. **Add integration** → **Mobile Alerts** → **Add a gateway** → *Search the network* or *Enter its IP address* → your gateway → **Submit**. → After its restart, the entry **Mobile Alerts** with the gateway's device and no others.
+4. Wait a few minutes, then **Add device** → *Choose from what my gateways hear* → your sensors (and neighbours'), with models and values. Add some; their values come from the gateway.
+
 ---
 
 ## Environment Variables

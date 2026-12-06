@@ -48,6 +48,8 @@ from custom_components.mobile_alerts import (
 from custom_components.mobile_alerts.api import MobileAlertsApi
 from custom_components.mobile_alerts.const import (
     DOMAIN,
+    HUB_TITLE,
+    HUB_UNIQUE_ID,
     SUBENTRY_DEVICE,
     SUBENTRY_GATEWAY,
 )
@@ -201,6 +203,56 @@ async def add_gateway(
     result = await configure(hass, result, {"gateway": gateway_id})
     port = free_port()
     return await submit_settings(hass, result, port, forward=forward), port
+
+
+async def test_first_setup_with_gateway(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Mobile Alerts set up with a gateway: the hub with it, no devices yet.
+
+    The same steps as "Add gateway"; then what it hears can be added.
+    """
+    port = free_port()
+
+    async def step(result: FlowResult, data=None) -> FlowResult:
+        return await hass.config_entries.flow.async_configure(result["flow_id"], data)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await step(result, {"next_step_id": "add_gateway"})
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "add_gateway"  # its own texts
+    assert result["menu_options"] == ["discover", "manual"]
+    result = await step(result, {"next_step_id": "discover"})
+    result = await step(result, {"gateway": GW1})
+    assert result["step_id"] == "settings", result
+    result = await step(
+        result, {"proxy_host": LOCAL, "proxy_port": port, "forward": True}
+    )
+    assert result["type"] is FlowResultType.SHOW_PROGRESS, result
+    await hass.async_block_till_done()
+    result = await step(result)
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    entry = result["result"]
+    assert entry.unique_id == HUB_UNIQUE_ID
+    assert entry.title == HUB_TITLE
+    (subentry,) = entry.subentries.values()
+    assert subentry.subentry_type == SUBENTRY_GATEWAY
+    assert subentry.unique_id == GW1
+    assert subentry.title == "Gateway 803D4E01"
+    assert GatewaySettings.from_data(subentry.data).proxy_port == port
+    assert entry.state is ConfigEntryState.LOADED
+    assert gateway_device(hass, entry) is not None
+    # The hub takes the gateway's data; nothing is asked from the cloud
+    await hear(lan, type09_block(NEIGHBOUR, int(time.time()), 1, 21.4, 19.0, 40))
+    await hass.async_block_till_done()
+    assert entry.runtime_data.heard.count(GW1, dt_util.utcnow() - timedelta(1)) == 1
+    assert not mock_api.state.requests
+    result = await start_add_device(hass, entry)
+    assert result["menu_options"] == ["device", "phone", "gateway"]
 
 
 def gateway_subentry(entry):

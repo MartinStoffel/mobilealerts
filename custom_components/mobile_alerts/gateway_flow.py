@@ -1,6 +1,10 @@
 """Add gateway (3.1): the gateway sends its data to Home Assistant directly.
 
-1. user: a menu, search the network or enter the gateway's IP address
+On the hub ("Add gateway", GatewaySubentryFlow), or when setting up Mobile
+Alerts (config_flow.py: the hub with the gateway, no devices yet). The
+steps are shared (GatewaySteps):
+
+1. user / add_gateway: a menu, search the network or enter its IP address
 2. discover / manual: find the gateway (UDP, local/gateway.py)
 3. settings: Home Assistant's address and port as the gateway should use
    them, and whether the data goes on to the Mobile Alerts cloud
@@ -28,9 +32,11 @@ from homeassistant.components import network
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigEntryState,
+    ConfigFlowResult,
     ConfigSubentryFlow,
     SubentryFlowResult,
 )
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
@@ -110,10 +116,17 @@ def _outside(config: GatewayConfig, proxy_host: str) -> bool:
     return network is not None and address not in network
 
 
-class GatewaySubentryFlow(ConfigSubentryFlow):
-    """Add a gateway to the hub."""
+FlowResult = ConfigFlowResult | SubentryFlowResult
+FIND_MENU: Final = ["discover", "manual"]
+
+
+class GatewaySteps:
+    """Steps to add a gateway, shared by "Add gateway" and the first setup."""
+
+    hass: HomeAssistant
 
     def __init__(self) -> None:
+        super().__init__()
         self._found: dict[str, GatewayConfig] = {}
         self._config: GatewayConfig | None = None
         self._settings: GatewaySettings | None = None
@@ -124,30 +137,25 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
         self._other_network: str | None = None
         self._none_found = False
 
-    def _hub(self) -> ConfigEntry:
-        entry = self.hass.config_entries.async_get_entry(self.handler[0])
-        assert entry is not None
-        return entry
-
     def _configured(self) -> set[str]:
-        return {
-            subentry.unique_id
-            for subentry in gateway_subentries(self._hub())
-            if subentry.unique_id
-        }
+        """The IDs of the gateways added already."""
+        raise NotImplementedError
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> SubentryFlowResult:
+    def _hub_not_loaded(self) -> bool:
+        """Whether the hub to add the gateway to isn't running."""
+        raise NotImplementedError
+
+    def _async_create_gateway(self, title: str, settings: GatewaySettings) -> Any:
+        """Add the gateway (a subentry, or the hub with it)."""
+        raise NotImplementedError
+
+    def _async_show_find_menu(self, step_id: str) -> Any:
         """Search the network, or enter the gateway's address."""
-        if self._hub().state is not ConfigEntryState.LOADED:
-            # The hub's proxy server takes the gateway's data
-            return self.async_abort(reason="hub_not_loaded")
-        return self.async_show_menu(step_id="user", menu_options=["discover", "manual"])
+        return self.async_show_menu(step_id=step_id, menu_options=FIND_MENU)  # type: ignore[attr-defined]
 
     async def async_step_discover(
         self, user_input: dict[str, Any] | None = None
-    ) -> SubentryFlowResult:
+    ) -> FlowResult:
         """Choose one of the gateways that answered a search."""
         if user_input is not None and user_input.get(CONF_GATEWAY) in self._found:
             return await self._async_use(self._found[user_input[CONF_GATEWAY]])
@@ -169,7 +177,7 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
         if not self._found:
             self._none_found = True
             return await self.async_step_manual()
-        return self.async_show_form(
+        return self.async_show_form(  # type: ignore[attr-defined]
             step_id="discover",
             data_schema=vol.Schema(
                 {
@@ -190,7 +198,7 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
 
     async def async_step_manual(
         self, user_input: dict[str, Any] | None = None
-    ) -> SubentryFlowResult:
+    ) -> FlowResult:
         """Find the gateway at an address.
 
         The texts name the UDP port asked: a test setting left over (e.g.
@@ -215,24 +223,24 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
             _LOGGER.warning("No gateway answered at %s, UDP port %d", host, port)
             errors["base"] = "no_answer"
         self._none_found = False
-        return self.async_show_form(
+        return self.async_show_form(  # type: ignore[attr-defined]
             step_id="manual",
-            data_schema=self.add_suggested_values_to_schema(
+            data_schema=self.add_suggested_values_to_schema(  # type: ignore[attr-defined]
                 vol.Schema({vol.Required(CONF_HOST): str}), user_input
             ),
             errors=errors,
             description_placeholders={"host": host, "port": str(port)},
         )
 
-    async def _async_use(self, config: GatewayConfig) -> SubentryFlowResult:
+    async def _async_use(self, config: GatewayConfig) -> FlowResult:
         if config.gateway_id in self._configured():
-            return self.async_abort(reason="already_configured")
+            return self.async_abort(reason="already_configured")  # type: ignore[attr-defined]
         self._config = config
         return await self.async_step_settings()
 
     async def async_step_settings(
         self, user_input: dict[str, Any] | None = None
-    ) -> SubentryFlowResult:
+    ) -> FlowResult:
         """Home Assistant's address and port for the gateway; forwarding."""
         config = self._config
         assert config is not None
@@ -288,9 +296,9 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
                 vol.Required(CONF_FORWARD): bool,
             }
         )
-        return self.async_show_form(
+        return self.async_show_form(  # type: ignore[attr-defined]
             step_id="settings",
-            data_schema=self.add_suggested_values_to_schema(schema, user_input),
+            data_schema=self.add_suggested_values_to_schema(schema, user_input),  # type: ignore[attr-defined]
             errors=errors,
             description_placeholders={
                 "gateway": _gateway_label(config),
@@ -302,22 +310,22 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
 
     async def async_step_confirm_no_forward(
         self, user_input: dict[str, Any] | None = None
-    ) -> SubentryFlowResult:
+    ) -> FlowResult:
         """Ask again: without forwarding the app gets no more data."""
         if user_input is not None:
             return await self.async_step_configure()
-        return self.async_show_form(
+        return self.async_show_form(  # type: ignore[attr-defined]
             step_id="confirm_no_forward", data_schema=vol.Schema({})
         )
 
     async def async_step_configure(
         self, user_input: dict[str, Any] | None = None
-    ) -> SubentryFlowResult:
+    ) -> FlowResult:
         """Point the gateway at Home Assistant and wait for its first message."""
         if self._task is None:
             self._task = self.hass.async_create_task(self._async_configure())
         if not self._task.done():
-            return self.async_show_progress(
+            return self.async_show_progress(  # type: ignore[attr-defined]
                 step_id="configure",
                 progress_action="configure",
                 progress_task=self._task,
@@ -327,29 +335,24 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
             _LOGGER.error("Unexpected error setting up the gateway: %r", err)
             self._error = "unknown_error"
         if self._error:
-            return self.async_show_progress_done(next_step_id="settings")
-        return self.async_show_progress_done(next_step_id="finish")
+            return self.async_show_progress_done(next_step_id="settings")  # type: ignore[attr-defined]
+        return self.async_show_progress_done(next_step_id="finish")  # type: ignore[attr-defined]
 
     async def async_step_finish(
         self, user_input: dict[str, Any] | None = None
-    ) -> SubentryFlowResult:
+    ) -> FlowResult:
         """Add the gateway."""
         config, settings = self._config, self._settings
         assert config is not None and settings is not None
         if settings.gateway_id in self._configured():
-            return self.async_abort(reason="already_configured")
-        return self.async_create_entry(
-            title=_gateway_title(config),
-            data=settings.as_data(),
-            unique_id=settings.gateway_id,
-        )
+            return self.async_abort(reason="already_configured")  # type: ignore[attr-defined]
+        return self._async_create_gateway(_gateway_title(config), settings)
 
     async def _async_configure(self) -> None:
         """Set the gateway's proxy; self._error says why it failed."""
         settings = self._settings
         assert settings is not None
-        hub = self._hub()
-        if hub.state is not ConfigEntryState.LOADED:
+        if self._hub_not_loaded():
             self._error = "hub_not_loaded"
             return
         try:
@@ -361,11 +364,11 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
         # Removed before and not restored yet: that mustn't undo this
         (await async_get_restorer(self.hass)).async_cancel(settings.gateway_id)
         uploaded = asyncio.Event()
+        # Only its first message counts here (after its restart: the boot-up
+        # message); the hub takes its readings once it's added
         stop = server.async_add_gateway(
             gateway_route(
-                settings,
-                hub.runtime_data.coordinator.add_gateway_readings,
-                on_upload=lambda code: uploaded.set(),
+                settings, lambda readings: None, on_upload=lambda code: uploaded.set()
             )
         )
         try:
@@ -475,3 +478,38 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
             )
             return False
         return True
+
+
+class GatewaySubentryFlow(GatewaySteps, ConfigSubentryFlow):
+    """Add a gateway to the hub."""
+
+    def _hub(self) -> ConfigEntry:
+        entry = self.hass.config_entries.async_get_entry(self.handler[0])
+        assert entry is not None
+        return entry
+
+    def _configured(self) -> set[str]:
+        return {
+            subentry.unique_id
+            for subentry in gateway_subentries(self._hub())
+            if subentry.unique_id
+        }
+
+    def _hub_not_loaded(self) -> bool:
+        # The hub's proxy server takes the gateway's data
+        return self._hub().state is not ConfigEntryState.LOADED
+
+    def _async_create_gateway(
+        self, title: str, settings: GatewaySettings
+    ) -> SubentryFlowResult:
+        return self.async_create_entry(
+            title=title, data=settings.as_data(), unique_id=settings.gateway_id
+        )
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Search the network, or enter the gateway's address."""
+        if self._hub_not_loaded():
+            return self.async_abort(reason="hub_not_loaded")
+        return self._async_show_find_menu("user")

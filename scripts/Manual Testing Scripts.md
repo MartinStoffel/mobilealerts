@@ -927,7 +927,7 @@ Setup: `bash scripts/start-ha.sh` with **Mock API**. It now also sets `MOBILE_AL
    - `curl -s localhost:8888/requests | python3 -m json.tool | grep -A8 gateway_uploads` → the boot-up message, `"identify": "803D4E01:0A1B2C3D4E01:00"`, `"user_agent": null`.
    - `python3 scripts/discover_gateways.py --target 127.0.0.1 --port 18003` → `0A1B2C3D4E01` has `Proxy: on, <address>:8099` and `Saved original proxy … off, 192.168.1.1:8080`.
 4. **Values from the gateway.** Within 30 s terminal 2 shows `upload C0, 64 bytes … HTTP 200`. → `090005AC99E2` shows **Humidity 50.0 %**, Temperature T2 = Temperature T1 − 5 (the mock gateway's values; the mock cloud has other ones), and **Last seen** a few seconds ago, without waiting for a poll. Entity IDs unchanged.
-5. **Cloud down.** `curl -X POST localhost:8888/control -d '{"gateway": "http500"}'`. → The next upload: `HTTP 500 (not confirmed)`; the entities still update. The one after: `128 bytes` (the old message sent again with the new one). The Home Assistant log has one warning, *The data server answered gateway 0A1B2C3D4E01 with HTTP 500 …*. Then `{"gateway": "ok"}` → the next upload is confirmed, the log says *… works again*, and the uploads after it are 64 bytes again.
+5. **Cloud down.** `curl -X POST localhost:8888/control -d '{"gateway": "http500"}'`. → The next upload: `HTTP 500 (not confirmed)`; the entities still update. Then the same 64 bytes again every 2 seconds, as a real gateway does (since Step 15f), and with the next message `128 bytes` (the old message sent again with the new one). The Home Assistant log has one warning, *The data server answered gateway 0A1B2C3D4E01 with HTTP 500 …*. Then `{"gateway": "ok"}` → the next upload is confirmed, the log says *… works again*, and the uploads after it are 64 bytes again.
 6. **Forwarding off.** **Add gateway** → `Garage`. → *Its proxy setting now: on, 192.168.1.10:8080*, *Given back …: off, 192.168.1.1:8080* (the original another tool left in the gateway). Turn forwarding off → Submit → *Stop passing the data on to the cloud?* → Submit → added as **Garage (803D4E02)**. Its uploads are confirmed (`HTTP 200`) but don't appear in `/requests` → `gateway_uploads`.
 7. **Port in use.** **Add gateway** → **Enter its IP address** → `127.0.0.1`. → *This gateway is already added.* (The first gateway answers first; expected with two mock gateways on one address.) Instead remove **Garage** (⋮ → Delete), **Add gateway** → `Garage`, port **8888** (the mock cloud's) → Submit. → *This port is in use …*; terminal 2 shows no `Command 4`. Close the dialog.
 8. **Remove the gateway.** Gateway 803D4E01 → ⋮ → **Delete**. → Terminal 2: `Command 2`, `4`, `5`, `2`. The log: *Gateway 0A1B2C3D4E01 has its original proxy setting back (off, 192.168.1.1:8080)*. The discover script shows `Proxy: off, 192.168.1.1:8080` and no saved original. Its next uploads: `proxy off, data would go to the cloud`.
@@ -1187,6 +1187,35 @@ Setup:
 **With your gateway (optional):**
 
 7. Its device shows *Sensors not set up (last hour)*: 5 or 6, your sensors you didn't check in the phone list (the rain gauge only when it sent within the hour).
+
+### Step 15f — The gateway resends while the cloud fails (3.1)
+
+Why: your cloud outage test (`block_data_server.sh`, 13:22–13:37). While the cloud didn't confirm, your gateway sent its upload again every 1.5–2 seconds, with each new message added: 538 uploads in 14½ minutes. The resend worked: the first confirmed upload had all 33 messages, and the app showed the gap filled. But *Last upload* changed with every resend, about 37 history rows a minute.
+
+New:
+- Only an upload's new messages count. A message that was in the gateway's upload before was handled then. So *Last upload* is when the gateway last sent new data, and readings, the heard list and the damaged-data check see each message once. Every resend still goes on to the cloud.
+- The mock gateway sends data not confirmed again every 2 seconds, like yours.
+- Manual: *Last upload*, and what happens when the cloud can't be reached (with your test's result).
+
+Setup:
+- As for Step 15e: **Mock API**, poll interval 30 s, and in terminal 2 `python3 tests/mock_gateway.py --host 0.0.0.0 --upload-every 10`.
+- The hub needs device `090005AC99E2` and gateway **803D4E01**.
+- Restart Home Assistant.
+
+1. `python -m pytest tests` → all pass.
+   - New in `test_gateway_hub.py`: `test_route_counts_new_messages`, `test_mock_sends_unconfirmed_again`; `test_gateway_device` also checks that a resend doesn't move *Last upload*.
+2. **Cloud down.** `curl -s -X POST localhost:8888/control -d '{"gateway": "http500"}'`.
+   - The mock's terminal: after the next upload, `HTTP 500 (not confirmed)` every 2 seconds with the same size, 64 bytes more every 10 seconds.
+   - Device **Gateway 803D4E01**: *Data server: Not reached or error*. *Last upload* moves every 10 seconds (with each new message), not every 2.
+   - The values of `090005AC99E2` keep updating every 10 seconds.
+   - The log has one warning *The data server answered gateway 0A1B2C3D4E01 with HTTP 500 …*.
+3. **Cloud back** after a minute: `curl -s -X POST localhost:8888/control -d '{"gateway": "ok"}'`.
+   - The mock's terminal: one upload with everything kept (about 6 messages, 384 bytes) and HTTP 200, then 64 bytes every 10 seconds, nothing in between.
+   - *Data server: Takes the data*; the log says *… works again*.
+
+**With your gateway (optional):**
+
+4. `~/src/manew/block_data_server.sh` for 5 minutes, then again to unblock. → While blocked, *Last upload* moves 2–3 times a minute, not 35. Afterwards the app shows the gap filled.
 
 ---
 

@@ -411,7 +411,11 @@ class GatewayStatus:
 
     @callback
     def uploaded(self, code: str) -> None:
-        """An upload came (its answer follows)."""
+        """An upload with something new came (its answer follows).
+
+        Not for an upload sent again: while the data server fails, the
+        gateway repeats it every second or two (gateways.gateway_route).
+        """
         self.last_upload = dt_util.utcnow()
 
     @callback

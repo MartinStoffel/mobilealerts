@@ -153,7 +153,7 @@ Each gateway in [local gateway mode](#local-gateway-mode) is a device too, with 
 
 | Entity | Notes |
 | --- | --- |
-| Last upload | When the gateway's last upload came. |
+| Last upload | When the gateway last sent new data. While the cloud doesn't confirm, the gateway sends the same data again every second or two; that doesn't count. |
 | Data server | *Takes the data*: the cloud confirmed the last upload. *Not reached or error*: it didn't; the gateway keeps the data and sends it again. *Not passed on*: forwarding is off. Unknown until the first upload. |
 | Sensors heard (last hour) | All sensors the gateway heard in the last hour, also your neighbours'. |
 | Sensors not set up (last hour) | Those of them that are neither devices of the Mobile Alerts entry nor in YAML: your sensors you haven't added, and your neighbours'. **Add device** → *Choose from what my gateways hear* lists them. |
@@ -212,7 +212,7 @@ If adding fails:
 - Its **proxy** setting points at Home Assistant: the gateway's web page shows *Use Proxy: Yes* with Home Assistant's address and port. Nothing else changes.
 - Its original proxy setting is kept in Home Assistant and in the gateway, the way the python-mobilealerts library keeps it, so other tools can put it back too.
 - The data goes to the data server in the gateway's settings (`www.data199.com`), through the gateway's original HTTP proxy if it had one. Home Assistant passes on only the uploads of gateways you added.
-- If the cloud doesn't confirm an upload, Home Assistant doesn't confirm it to the gateway either: the gateway keeps the data and sends it again with its next upload, as it does without Home Assistant. Home Assistant uses each message once.
+- If the cloud doesn't confirm an upload, Home Assistant doesn't confirm it to the gateway either: the gateway keeps the data and sends it again every second or two, with each new message added, as it does without Home Assistant. Home Assistant uses each message once, as soon as it comes, so its values stay current. Once the cloud answers again, it gets everything the gateway kept, and the app shows the gap filled (tested with a 15-minute outage).
 
 ### Polling the cloud
 

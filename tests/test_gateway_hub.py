@@ -6,6 +6,8 @@ tests/mock_api_server.py (polling and forwarded uploads).
 """
 
 import asyncio
+import contextlib
+import itertools
 import json
 import logging
 import socket
@@ -75,6 +77,7 @@ from custom_components.mobile_alerts.restore import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
+from tests import mock_gateway
 from tests.mock_gateway import (
     OLD_BLOCK,
     MockGateways,
@@ -1880,6 +1883,18 @@ async def test_gateway_device(hass: HomeAssistant, lan: MockGateways, mock_api) 
     assert not await lan.upload(GW1, type09_block(SENSOR, now + 1, 2, 22.5, 18.0, 45))
     await hass.async_block_till_done()
     assert hass.states.get(gateway_entity(hass, "data_server")).state == "failing"
+    # ... and sends it again: nothing new, not an upload for "Last upload"
+    status = entry.runtime_data.gateway_status[GW1]
+    sent_first = status.last_upload
+    mock_api.state.gateway = "ok"
+    assert await lan.upload(GW1)
+    await hass.async_block_till_done()
+    assert hass.states.get(gateway_entity(hass, "data_server")).state == "ok"
+    assert status.last_upload == sent_first
+    assert await lan.upload(GW1, type09_block(SENSOR, now + 2, 3, 23.0, 18.0, 45))
+    await hass.async_block_till_done()
+    assert status.last_upload > sent_first
+    assert hass.states.get(entity_id_for(hass, f"{SENSOR}t1")).state == "23.0"
 
     hass.config_entries.async_remove_subentry(entry, subentry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -2034,6 +2049,49 @@ def test_route_checks_messages() -> None:
     assert [reading.device_id for reading in readings] == [SENSOR] + [NEIGHBOUR] * 2
 
 
+def test_route_counts_new_messages() -> None:
+    """Only an upload's new messages count.
+
+    While the data server fails, a gateway sends its upload again every
+    second or two, with each new message appended.
+    """
+    readings: list = []
+    codes: list = []
+    heard: list = []
+    checked: list = []
+    route = gateways.gateway_route(
+        _settings(),
+        readings.extend,
+        codes.append,
+        on_heard=heard.extend,
+        on_checked=checked.append,
+    )
+    now = int(time.time())
+    first = type09_block(SENSOR, now, 1, 20.0, 15.0, 50)
+    second = type09_block(NEIGHBOUR, now + 1, 1, 21.0, 15.0, 50)
+    third = type09_block(SENSOR, now + 2, 2, 22.0, 15.0, 50)
+
+    route.on_upload("C0", first)
+    route.on_upload("C0", first)  # sent again
+    route.on_upload("C0", first + second)  # with a new one
+    route.on_upload("C0", first + second)
+    route.on_upload("C0", third)  # confirmed: only new ones follow
+    route.on_upload("00", bytes(15))
+    route.on_upload("00", bytes(15))
+    route.on_upload("C0", first)  # not in the upload before: new
+    route.on_upload("C0", b"")
+
+    assert codes == ["C0", "C0", "C0", "00", "C0"]
+    assert [reading.measurement["t1"] for reading in readings] == [
+        20.0,
+        21.0,
+        22.0,
+        20.0,
+    ]
+    assert [packet.tx_counter for packet in heard] == [1, 1, 2, 1]
+    assert checked == [[True], [True], [True], [True]]
+
+
 def test_gateway_status_damaged() -> None:
     """Damaged data from 5 of the last 10 messages until 10 valid in a row."""
     status = coordinator.GatewayStatus()
@@ -2066,13 +2124,63 @@ def test_mock_damaged_block() -> None:
     assert checked == [[False]]
 
 
+async def test_mock_sends_unconfirmed_again(
+    hass: HomeAssistant,
+    lan: MockGateways,
+    mock_api,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mock's CLI sends data not confirmed again, as a real gateway does.
+
+    Every RETRY_SECONDS, with each new message appended, until confirmed.
+    """
+    await _setup_hub_with_gateway(hass, lan, free_port())
+    lan.gateway(GW1).set_in_run = True
+    monkeypatch.setattr("tests.mock_gateway.RETRY_SECONDS", 0.01)
+    mock_api.state.gateway = "http500"
+    lan.uploads.clear()
+
+    async def until(condition) -> None:
+        async with asyncio.timeout(10):
+            while not condition():
+                await asyncio.sleep(0.01)
+
+    def sizes() -> list[int]:
+        return [size for _, code, size, _ in lan.uploads if code == "C0"]
+
+    task = asyncio.ensure_future(mock_gateway._upload_forever(lan, 0.3))
+    try:
+        await until(lambda: 128 in sizes())
+        retried = sizes().count(64)
+        mock_api.state.gateway = "ok"
+        await until(lambda: any(upload[3] == 200 for upload in lan.uploads))
+        confirmed = lan.uploads.index(next(u for u in lan.uploads if u[3] == 200))
+        await until(lambda: len(lan.uploads) > confirmed + 1)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    await hass.async_block_till_done()
+
+    assert retried >= 2  # the first message, sent again
+    assert sizes()[: retried + 1] == [64] * retried + [128]
+    assert lan.uploads[confirmed + 1][2] == 64  # only the next new message
+
+
+# Transmit counters of _send_damaged: each damaged message differs
+_DAMAGED_TX = itertools.count(1)
+
+
 async def _send_damaged(lan: MockGateways, count: int) -> None:
     later = int(time.time()) + 10
     await hear(
         lan,
         *(
-            damaged_block(type09_block(SENSOR, later, n, 22.0, 18.0, 45), OLD_BLOCK)
-            for n in range(count)
+            damaged_block(
+                type09_block(SENSOR, later, next(_DAMAGED_TX), 22.0, 18.0, 45),
+                OLD_BLOCK,
+            )
+            for _ in range(count)
         ),
     )
 

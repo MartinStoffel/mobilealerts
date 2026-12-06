@@ -21,7 +21,7 @@ from homeassistant.components import network
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from .local.decoder import GatewayPacket, decode_blocks
+from .local.decoder import BLOCK_SIZE, GatewayPacket, decode_blocks
 from .local.gateway import (
     BROADCAST,
     PORT,
@@ -175,15 +175,29 @@ def gateway_route(
     """What the proxy does with this gateway's uploads.
 
     on_readings gets the decoded sensor messages (types without a known
-    layout left out); on_upload is told about every upload (its code);
-    on_contact gets the address each upload came from; on_heard gets every
-    decoded sensor message, also of types without a known layout; on_answer
-    gets who answered each upload and the HTTP status; on_checked gets,
-    for each message of an upload in order, whether it was valid (False:
-    damaged, see _valid). Damaged messages go nowhere else.
+    layout left out); on_upload is told about every upload with something
+    new (its code); on_contact gets the address each upload came from;
+    on_heard gets every decoded sensor message, also of types without a
+    known layout; on_answer gets who answered each upload and the HTTP
+    status; on_checked gets, for each message of an upload in order, whether
+    it was valid (False: damaged, see _valid). Damaged messages go nowhere
+    else.
+
+    Only an upload's new messages count. While its upload isn't confirmed
+    (the data server failed), a gateway sends it again every second or two,
+    with each new message appended; the messages of the upload before were
+    handled then. An upload with nothing new (or nothing at all) goes only
+    to on_contact and on_answer (and on to the data server).
     """
+    sent_before: set[bytes] = set()  # the parts of the gateway's last upload
 
     def handle(code: str, body: bytes) -> None:
+        nonlocal sent_before
+        parts = _upload_parts(body)
+        new = [part for part in parts if part not in sent_before]
+        sent_before = set(parts)
+        if not new:
+            return
         if on_upload is not None:
             on_upload(code)
         if code != CODE_SENSORS:
@@ -194,7 +208,7 @@ def gateway_route(
         now = dt_util.utcnow()
         checked = [
             packet if packet is not None and _valid(packet, now) else None
-            for packet in decode_blocks(body)
+            for packet in decode_blocks(b"".join(new))
         ]
         if on_checked is not None and checked:
             on_checked([packet is not None for packet in checked])
@@ -213,6 +227,13 @@ def gateway_route(
         on_contact=on_contact,
         on_answer=on_answer,
     )
+
+
+def _upload_parts(body: bytes) -> list[bytes]:
+    """An upload's messages: 64-byte blocks (the boot-up message is shorter)."""
+    return [
+        body[start : start + BLOCK_SIZE] for start in range(0, len(body), BLOCK_SIZE)
+    ]
 
 
 def _valid(packet: GatewayPacket, now: datetime) -> bool:

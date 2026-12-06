@@ -27,6 +27,8 @@ proxy they would go to the real cloud; the mock drops them):
     upload()        sensor messages (...:C0). Data not confirmed (HTTP 200
                     with a 24-byte answer) is kept and sent again with the
                     next upload, as MMMMobileAlerts describes.
+                    The CLI also sends it again every RETRY_SECONDS until
+                    it's confirmed, as a real gateway does.
 Every upload is recorded in .uploads as (gateway ID, code, bytes, status).
 The CLI uploads a message of sensor 090005AC99E2 (type 09, an MA10300 of
 tests/mock_api_server.py) every --upload-every seconds, only for gateways
@@ -402,10 +404,16 @@ def damaged_block(block: bytes, old: bytes) -> bytes:
     return bytes(new & kept for new, kept in zip(block, old, strict=True))
 
 
-# What damaged_block writes over: a message of 15 days ago
+# What damaged_block writes over: a message of 15 days ago. Its transmit
+# counter keeps the new one's 14 bits, so damaged messages differ like real
+# ones (identical messages would count as sent again)
 OLD_BLOCK = type09_block(
-    "03CAFE00BB01", int(time.time()) - 15 * 86400, 2049, 12.0, 0.0, 42
+    "03CAFE00BB01", int(time.time()) - 15 * 86400, 0x3FFF, 12.0, 0.0, 42
 )
+
+
+# A real gateway sends data not confirmed again every 1.5 to 2 seconds
+RETRY_SECONDS = 2.0
 
 
 async def _upload_forever(
@@ -418,10 +426,19 @@ async def _upload_forever(
 
     neighbours: also messages of sensors not in the hub (neighbour_blocks).
     damaged_file: while it exists, the messages are damaged (damaged_block).
+    Data not confirmed is sent again every RETRY_SECONDS.
     """
+    loop = asyncio.get_running_loop()
+    due = loop.time() + every
     tx_counter = 0
     while True:
-        await asyncio.sleep(every)
+        await asyncio.sleep(max(0.0, min(RETRY_SECONDS, due - loop.time())))
+        if loop.time() < due:
+            for gateway in mock.uploading():
+                if gateway.pending:
+                    await mock.upload(gateway.gateway_id)
+            continue
+        due += every
         tx_counter += 1
         now = int(time.time())
         temperature = round(20 + random.uniform(-2, 2), 1)

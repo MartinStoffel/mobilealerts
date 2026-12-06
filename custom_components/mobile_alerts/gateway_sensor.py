@@ -1,10 +1,11 @@
 """The hub's gateways as devices, with diagnostic sensors (3.1).
 
 Each gateway subentry has a device (model MA10000) with four diagnostic
-sensors, updated with each upload: when the last upload came, whether the
-data server took it, how many sensors the gateway heard in the last hour
-(also neighbours' sensors), and how many of those aren't set up (offered by
-"Add device" > what the gateways hear).
+sensors, updated with each upload: when the last upload with new data came
+(not one sent again), whether the data server took the last upload, how
+many sensors the gateway heard in the last hour (also neighbours' sensors),
+and how many of those aren't set up (offered by "Add device" > what the
+gateways hear).
 """
 
 from __future__ import annotations
@@ -90,7 +91,7 @@ class GatewaySensor(SensorEntity):
 
 
 class LastUploadSensor(GatewaySensor):
-    """When the gateway's last upload came."""
+    """When the gateway's last upload with new data came."""
 
     key = "last_upload"
     _attr_device_class = SensorDeviceClass.TIMESTAMP

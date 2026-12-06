@@ -249,7 +249,9 @@ def _valid(packet: GatewayPacket, now: datetime) -> bool:
 
 
 def forwarding_route(
-    settings: GatewaySettings, on_contact: Callable[[str], None] | None = None
+    settings: GatewaySettings,
+    on_contact: Callable[[str], None] | None = None,
+    on_upload: Callable[[str, bytes], None] | None = None,
 ) -> GatewayRoute:
     """Uploads only passed on to the data server, also if forwarding was off.
 
@@ -260,7 +262,7 @@ def forwarding_route(
         gateway_id=settings.gateway_id,
         forward_url=dataclasses.replace(settings, forward=True).forward_url,
         upstream_proxy=settings.upstream_proxy,
-        on_upload=lambda code, body: None,
+        on_upload=on_upload or (lambda code, body: None),
         on_contact=on_contact,
     )
 
@@ -332,7 +334,11 @@ async def async_find_gateway(
 
 
 async def async_restore_gateway(
-    hass: HomeAssistant, settings: GatewaySettings, addresses: Iterable[str] = ()
+    hass: HomeAssistant,
+    settings: GatewaySettings,
+    addresses: Iterable[str] = (),
+    *,
+    restart: bool = False,
 ) -> None:
     """Give a removed gateway its original proxy setting back.
 
@@ -341,24 +347,30 @@ async def async_restore_gateway(
     if it still uses Home Assistant: a setting changed meanwhile stays. The
     copy kept in the gateway is cleared.
 
+    restart: it was restored but still sends its data to Home Assistant, so
+    it didn't restart: its stored setting is written again, and restarted.
+
     Raises:
         GatewayError: the gateway didn't answer, or didn't take the setting
     """
     config = await async_find_gateway(
         hass, settings.gateway_id, [settings.host, *addresses]
     )
+    proxy = settings.original
     if config.proxy != settings.proxy:
-        _LOGGER.info(
-            "Gateway %s no longer sends its data to Home Assistant (proxy %s); "
-            "its setting stays as it is",
-            settings.gateway_id,
-            config.proxy,
-        )
-        return
+        if not restart:
+            _LOGGER.info(
+                "Gateway %s no longer sends its data to Home Assistant (proxy %s); "
+                "its setting stays as it is",
+                settings.gateway_id,
+                config.proxy,
+            )
+            return
+        proxy = config.proxy
     try:
         await async_set_proxy(
             config,
-            settings.original,
+            proxy,
             target=config.address,
             port=gateway_udp_port(),
             saved=None,
@@ -368,5 +380,5 @@ async def async_restore_gateway(
     _LOGGER.info(
         "Gateway %s has its original proxy setting back (%s)",
         settings.gateway_id,
-        settings.original,
+        proxy,
     )

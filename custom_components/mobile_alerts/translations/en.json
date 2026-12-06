@@ -432,7 +432,7 @@
     },
     "gateway_not_restored": {
       "title": "Gateway {gateway} still sends its data to Home Assistant",
-      "description": "Home Assistant couldn't give gateway {gateway} its original proxy setting ({original}) back: the gateway didn't answer. Until then, Home Assistant passes its data on to the MOBILE-ALERTS cloud, but only while Home Assistant runs.\n\nHome Assistant tries again every 10 minutes, and right away when the gateway sends data from a new address. Check that the gateway is powered and connected, and that Home Assistant reaches it at {host} on UDP port 8003. The gateway's web page, http://{host}, shows its current setting: while it says **Use Proxy: Yes** with {proxy}, the gateway still uses Home Assistant.\n\nThis notice disappears once the gateway has its setting back."
+      "description": "Home Assistant couldn't give gateway {gateway} its original proxy setting ({original}) back: the gateway didn't answer, or it didn't restart with the setting. Until then, Home Assistant passes its data on to the MOBILE-ALERTS cloud, but only while Home Assistant runs.\n\nHome Assistant tries again every 10 minutes, and right away when the gateway sends data from a new address. Check that the gateway is powered and connected, and that Home Assistant reaches it at {host} on UDP port 8003. If it doesn't restart, unplug its power for a moment. The gateway's web page, http://{host}, shows its current setting: while it says **Use Proxy: Yes** with {proxy}, the gateway still uses Home Assistant.\n\nThis notice disappears once the gateway has its setting back."
     }
   }
 }

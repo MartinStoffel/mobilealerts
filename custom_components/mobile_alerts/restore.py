@@ -11,6 +11,11 @@ also when:
 - it couldn't be reached: tried again every RETRY_INTERVAL, and at once when
   an upload comes from a new address (DHCP). A repair notice says what to
   check.
+- it didn't restart with its setting (the restart command is one UDP
+  packet, which can be lost): its uploads still reach Home Assistant. They
+  are watched for CHECK_TIME after a restore; one arriving then means it
+  is restarted again, at most MAX_RESTARTS times in a row before the
+  repair notice.
 
 Until then its uploads are passed on to its data server, without readings
 for the hub: the cloud keeps getting its data while Home Assistant runs.
@@ -25,9 +30,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN, MANUAL_URL
@@ -41,6 +46,11 @@ STORAGE_KEY: Final = f"{DOMAIN}.gateways"
 STORAGE_VERSION: Final = 1
 SAVE_DELAY: Final = 1.0
 RETRY_INTERVAL: Final = timedelta(minutes=10)
+# After a restore: how long its uploads are watched, and from when one means
+# it didn't restart (before, it may still be restarting: seconds)
+CHECK_TIME: Final = timedelta(minutes=10)
+CHECK_GRACE: Final = 30.0
+MAX_RESTARTS: Final = 3
 # Repair issue (texts: "issues" in strings.json), one per gateway
 ISSUE_NOT_RESTORED: Final = "gateway_not_restored"
 RESTORER: Final = "gateway_restorer"
@@ -70,6 +80,11 @@ class GatewayRestorer:
         self._tries: dict[str, asyncio.Task[None]] = {}
         # Removed gateways whose restore failed (a repair notice each)
         self._failed: set[str] = set()
+        # Restored gateways whose uploads are watched: since when (loop
+        # time), and the function that ends the watch early
+        self._checks: dict[str, tuple[float, CALLBACK_TYPE]] = {}
+        # Gateways that didn't restart after a restore: restarts tried
+        self._restarts: dict[str, int] = {}
         self._unsub_retry: CALLBACK_TYPE | None = None
 
     def summary(self) -> dict[str, int]:
@@ -136,6 +151,8 @@ class GatewayRestorer:
             stop()
         if (task := self._tries.pop(gateway_id, None)) is not None:
             task.cancel()
+        self._end_check(gateway_id)
+        self._restarts.pop(gateway_id, None)
         self._resolved(gateway_id)
 
     @callback
@@ -175,6 +192,7 @@ class GatewayRestorer:
                 forwarding_route(
                     settings,
                     on_contact=lambda address: self.async_seen(gateway_id, address),
+                    on_upload=lambda code, body: self._uploaded(gateway_id),
                 )
             )
         if gateway_id in self._removed:
@@ -189,8 +207,12 @@ class GatewayRestorer:
 
     @callback
     def _try(self, gateway_id: str) -> None:
-        """Try to restore the gateway now, unless a try is running."""
+        """Try to restore the gateway now, unless a try is running.
+
+        A watch of its uploads ends (a successful try starts a new one).
+        """
         if gateway_id not in self._tries:
+            self._end_check(gateway_id)
             self._tries[gateway_id] = self.hass.async_create_background_task(
                 self._async_try(gateway_id),
                 f"Restore MOBILE-ALERTS gateway {gateway_id}",
@@ -203,20 +225,82 @@ class GatewayRestorer:
                 self.hass,
                 gateway.settings,
                 [gateway.address] if gateway.address else [],
+                restart=gateway_id in self._restarts,
             )
         except GatewayError as err:
             self._restore_failed(gateway, err)
         else:
-            if (stop := self._removed.pop(gateway_id, None)) is not None:
-                stop()
-            del self._gateways[gateway_id]
-            self._save()
-            if gateway_id in self._failed:
-                _LOGGER.info("Gateway %s is restored after all", gateway_id)
-            self._resolved(gateway_id)
+            if self._removed[gateway_id] is None:
+                self._done(gateway_id)  # uploads not passed on: none to watch
+            else:
+                self._start_check(gateway_id)
         finally:
             if self._tries.get(gateway_id) is asyncio.current_task():
                 del self._tries[gateway_id]
+
+    @callback
+    def _start_check(self, gateway_id: str) -> None:
+        """Restored: watch its uploads for a while (see _uploaded)."""
+
+        @callback
+        def _passed(_now: datetime) -> None:
+            self._checks.pop(gateway_id, None)
+            self._done(gateway_id)
+
+        self._end_check(gateway_id)
+        self._checks[gateway_id] = (
+            self.hass.loop.time(),
+            # Home Assistant stopping: it's still listed, checked after start
+            async_call_later(
+                self.hass,
+                CHECK_TIME,
+                HassJob(
+                    _passed, "MOBILE-ALERTS restore check", cancel_on_shutdown=True
+                ),
+            ),
+        )
+
+    @callback
+    def _end_check(self, gateway_id: str) -> None:
+        if (check := self._checks.pop(gateway_id, None)) is not None:
+            check[1]()
+
+    @callback
+    def _uploaded(self, gateway_id: str) -> None:
+        """An upload of a removed gateway: after its restore, it didn't restart."""
+        check = self._checks.get(gateway_id)
+        if check is None or self.hass.loop.time() - check[0] < CHECK_GRACE:
+            return
+        self._end_check(gateway_id)
+        restarts = self._restarts.get(gateway_id, 0) + 1
+        self._restarts[gateway_id] = restarts
+        if restarts > MAX_RESTARTS:
+            self._restore_failed(
+                self._gateways[gateway_id],
+                GatewayError(
+                    f"it still sends its data to Home Assistant after "
+                    f"{MAX_RESTARTS} restarts"
+                ),
+            )
+            return
+        _LOGGER.warning(
+            "Gateway %s still sends its data to Home Assistant: it didn't restart "
+            "with its setting. Restarting it again",
+            gateway_id,
+        )
+        self._try(gateway_id)
+
+    @callback
+    def _done(self, gateway_id: str) -> None:
+        """Restored, and it uses its setting: off the list."""
+        if (stop := self._removed.pop(gateway_id, None)) is not None:
+            stop()
+        self._restarts.pop(gateway_id, None)
+        del self._gateways[gateway_id]
+        self._save()
+        if gateway_id in self._failed:
+            _LOGGER.info("Gateway %s is restored after all", gateway_id)
+        self._resolved(gateway_id)
 
     @callback
     def _restore_failed(self, gateway: _Gateway, err: GatewayError) -> None:
@@ -274,7 +358,8 @@ class GatewayRestorer:
     @callback
     def _retry(self, _now: datetime) -> None:
         for gateway_id in list(self._failed):
-            self._try(gateway_id)
+            if gateway_id not in self._checks:
+                self._try(gateway_id)
 
 
 async def async_get_restorer(hass: HomeAssistant) -> GatewayRestorer:

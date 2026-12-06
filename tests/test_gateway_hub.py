@@ -73,6 +73,8 @@ from custom_components.mobile_alerts.local.decoder import (
 from custom_components.mobile_alerts.local.gateway import GatewayConfig, ProxySetting
 from custom_components.mobile_alerts.local.proxy import PROXY_SERVERS
 from custom_components.mobile_alerts.restore import (
+    CHECK_TIME,
+    MAX_RESTARTS,
     RETRY_INTERVAL,
     STORAGE_KEY,
     STORAGE_VERSION,
@@ -120,6 +122,8 @@ def fast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gateways, "ANSWER_SECONDS", 0.5)
     # A delayed save waits for the loop's clock, which tests don't move on
     monkeypatch.setattr(restore, "SAVE_DELAY", 0)
+    # Uploads after a restore count at once (the loop's clock again)
+    monkeypatch.setattr(restore, "CHECK_GRACE", 0)
 
 
 def free_port() -> int:
@@ -841,7 +845,7 @@ async def test_hub_starts_with_port_in_use(
 
 
 async def test_port_notice_goes_with_the_gateway(
-    hass: HomeAssistant, lan: MockGateways
+    hass: HomeAssistant, lan: MockGateways, hass_storage: dict[str, Any]
 ) -> None:
     """The port notice goes when the gateway is removed, or the hub unloads."""
     with socket.socket() as sock:
@@ -862,6 +866,9 @@ async def test_port_notice_goes_with_the_gateway(
 
     assert issue_for(hass, f"proxy_port_in_use_{GW1}") is None
     assert hass.states.get(entity_id_for(hass, f"{SENSOR}t1")).state != "unavailable"
+    # Restored; its uploads can't reach Home Assistant: nothing to watch
+    await wait_saved(hass)
+    assert stored_gateways(hass_storage) == {}
 
 
 async def test_unloaded_hub_stops_taking_data(
@@ -961,10 +968,175 @@ async def retry(hass: HomeAssistant) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
+async def checked(hass: HomeAssistant) -> None:
+    """A restored gateway's uploads have been watched long enough."""
+    async_fire_time_changed(hass, dt_util.utcnow() + CHECK_TIME + timedelta(seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
 async def upload(lan: MockGateways, value: float) -> bool:
     return await lan.upload(
         GW1, type09_block(SENSOR, int(time.time()) + 5, 3, value, 19.0, 40)
     )
+
+
+def reboots(lan: MockGateways) -> int:
+    return sum(1 for command, _ in lan.commands if command == 5)
+
+
+async def test_restart_lost_restarted_again(
+    hass: HomeAssistant,
+    lan: MockGateways,
+    mock_api,
+    hass_storage: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The restart command after the restore got lost: an upload shows it.
+
+    The gateway is restarted again, and its uploads are passed on meanwhile.
+    """
+    caplog.set_level(logging.INFO)
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    await add_gateway(hass, entry)
+    lan.ignore_reboots = 1
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert gateway_config(lan, GW1).proxy == OFF  # stored, not running with it
+    forwarded = len(mock_api.state.gateway_uploads)
+    restarts = reboots(lan)
+
+    assert await upload(lan, 1.5)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert len(mock_api.state.gateway_uploads) == forwarded + 1
+    assert f"Gateway {GW1} still sends its data to Home Assistant" in caplog.text
+    assert reboots(lan) == restarts + 1
+    uploads = len(lan.uploads)
+    await upload(lan, 2.5)
+    assert len(lan.uploads) == uploads  # straight to the cloud now
+    await wait_saved(hass)
+    assert GW1 in stored_gateways(hass_storage)  # until the watch is over
+    await checked(hass)
+    await wait_saved(hass)
+    assert stored_gateways(hass_storage) == {}
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await hass.async_block_till_done()
+    assert not hass.data[DOMAIN][PROXY_SERVERS]  # nothing to pass on any more
+
+
+async def test_gateway_that_doesnt_restart(
+    hass: HomeAssistant,
+    lan: MockGateways,
+    mock_api,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Still no restart after MAX_RESTARTS: the notice, retries every 10 minutes."""
+    caplog.set_level(logging.INFO)
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    await add_gateway(hass, entry)
+    lan.ignore_reboots = 1000
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    for value in range(MAX_RESTARTS):
+        assert await upload(lan, value)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+    assert caplog.text.count("it didn't restart with its setting") == MAX_RESTARTS
+    assert await upload(lan, 10.0)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is not None
+    assert f"after {MAX_RESTARTS} restarts" in caplog.text
+    restarts = reboots(lan)
+    assert await upload(lan, 11.0)  # passed on, no restart until the retry
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert reboots(lan) == restarts
+
+    lan.ignore_reboots = 0
+    await retry(hass)
+    assert reboots(lan) == restarts + 1
+    await checked(hass)
+
+    assert reboots(lan) == restarts + 1  # no retry while it's watched
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+    assert f"Gateway {GW1} is restored after all" in caplog.text
+
+
+async def test_new_address_while_watched(
+    hass: HomeAssistant, lan: MockGateways, mock_api, hass_storage: dict[str, Any]
+) -> None:
+    """An upload from a new address while it's watched: tried there at once.
+
+    The watch ends: a failing try leaves it listed, with the notice.
+    """
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    await add_gateway(hass, entry)
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    restorer = await restore.async_get_restorer(hass)
+    lan.lose = 1000
+
+    restorer.async_seen(GW1, "127.0.0.5")
+    await checked(hass)
+    await wait_saved(hass)
+
+    assert GW1 in stored_gateways(hass_storage)
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is not None
+    lan.lose = 0
+    await retry(hass)
+    await checked(hass)
+    await wait_saved(hass)
+    assert stored_gateways(hass_storage) == {}
+    assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
+
+
+async def test_upload_right_after_restore(
+    hass: HomeAssistant, lan: MockGateways, mock_api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An upload within CHECK_GRACE may come while it restarts: no restart."""
+    monkeypatch.setattr(restore, "CHECK_GRACE", 30.0)
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    await add_gateway(hass, entry)
+    lan.ignore_reboots = 1
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    restarts = reboots(lan)
+
+    assert await upload(lan, 1.5)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert reboots(lan) == restarts
+
+
+async def test_added_again_while_watched(
+    hass: HomeAssistant, lan: MockGateways, mock_api, hass_storage: dict[str, Any]
+) -> None:
+    """Restored, then added again before the watch is over: it stays listed."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    await add_gateway(hass, entry)
+    hass.config_entries.async_remove_subentry(
+        entry, gateway_subentry(entry).subentry_id
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert gateway_config(lan, GW1).proxy == OFF
+
+    result, _ = await add_gateway(hass, entry)
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    await checked(hass)
+    await wait_saved(hass)
+
+    assert GW1 in stored_gateways(hass_storage)
+    assert gateway_config(lan, GW1).proxy.enabled
 
 
 @pytest.mark.parametrize("forward", [True, False], ids=["forwarded", "not forwarded"])
@@ -1020,8 +1192,9 @@ async def test_restore_fails_then_works(
 
     lan.lose = 0
     await retry(hass)
-
     assert not gateway_config(lan, GW1).proxy.enabled
+    await checked(hass)
+
     assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
     assert f"Gateway {GW1} is restored after all" in caplog.text
     uploads = len(lan.uploads)
@@ -1107,9 +1280,10 @@ async def test_restore_at_start(
 
     await setup_hub(hass, (SENSOR, "MA10300"))
     await hass.async_block_till_done(wait_background_tasks=True)
+    assert not gateway_config(lan, GW1).proxy.enabled
+    await checked(hass)
     await wait_saved(hass)
 
-    assert not gateway_config(lan, GW1).proxy.enabled
     assert stored_gateways(hass_storage) == {}
 
 
@@ -1163,8 +1337,9 @@ async def test_moved_gateway_tried_at_once(
 
     assert await upload(lan, 1.5)
     await hass.async_block_till_done(wait_background_tasks=True)
-
     assert not gateway_config(lan, GW1).proxy.enabled
+    await checked(hass)
+
     assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
 
 
@@ -1272,6 +1447,7 @@ async def test_delete_hub_restore_fails(
     lan.lose = 0
     await retry(hass)
     assert not gateway_config(lan, GW1).proxy.enabled
+    await checked(hass)
     assert issue_for(hass, f"gateway_not_restored_{GW1}") is None
 
 

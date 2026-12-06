@@ -118,6 +118,7 @@ Two gateways answer on UDP port 18003. With the mock cloud, `start-ha.sh` points
   - `--neighbours`: also messages of three sensors not in the entry: `09CAFE00AA01` (type 09), `02CAFE00AA02` (type 02) and `17CAFE00AA03` (type 17, values not readable).
   - `--deaf-file PATH`: no answers on UDP while the file exists, as a gateway that can't be reached. Uploads go on.
   - `--damaged-file PATH`: damaged messages while the file exists.
+  - `--no-restart-file PATH`: restart commands are ignored while the file exists, as if the packet got lost. The gateway keeps the new setting but runs with the old one until it restarts.
 
 ### Test variables
 
@@ -350,27 +351,35 @@ Setup: 4.7.1, Gateway 803D4E01 added, mock gateways started with `--upload-every
 
 #### 4.7.8 Removing a gateway
 
-Setup: 4.7.1, mock gateways started with `--deaf-file /tmp/gw-deaf`, Gateway 803D4E01 added. Add it again before each item.
+Setup: 4.7.1, mock gateways started with `--deaf-file /tmp/gw-deaf --no-restart-file /tmp/gw-norestart`, Gateway 803D4E01 added. Add it again before each item.
 
 1. **Normal.** ⋮ next to the gateway → **Delete**.
-   - Terminal 2: `Command 2`, `4`, `5`, `2`.
+   - Terminal 2: `Command 2`, `4`, `5`, `2`, then `proxy off, data would go to the cloud` instead of uploads.
    - The log: *Gateway 0A1B2C3D4E01 has its original proxy setting back (off, 192.168.1.1:8080)*.
    - The discover script shows `Proxy: off, 192.168.1.1:8080` and no saved original.
+   - For 10 minutes Home Assistant watches whether the gateway's data still arrives; then `config/.storage/mobile_alerts.gateways` no longer lists it.
 2. **Not reachable.** `touch /tmp/gw-deaf`, then delete the gateway.
    - Within a minute the log says *Couldn't give gateway 0A1B2C3D4E01 its original proxy setting (off, 192.168.1.1:8080) back: …*.
    - **Settings → Repairs**: *Gateway 803D4E01 still sends its data to Home Assistant*.
    - Its uploads are still passed on (`gateway_uploads` in the request log).
 
-   `rm /tmp/gw-deaf`. → Within 10 minutes the log says *… has its original proxy setting back* and *… is restored after all*, and the notice is gone. `config/.storage/mobile_alerts.gateways` no longer lists it.
-3. **Deleted while the entry is disabled.** Entry ⋮ → **Disable**, then delete the gateway if Home Assistant lets you (otherwise skip this item). → No `Command 4`. Enable the entry → the log says *has its original proxy setting back*.
-4. **Home Assistant stopped first.** `touch /tmp/gw-deaf`, delete the gateway, stop Home Assistant right after the *Couldn't give …* line. `rm /tmp/gw-deaf`, start. → Shortly after the start the log says *has its original proxy setting back*.
-5. **Port taken.** In terminal 3: `python3 -m http.server 8099`, then restart Home Assistant.
+   `rm /tmp/gw-deaf`. → Within 10 minutes the log says *… has its original proxy setting back*. 10 minutes after that it says *… is restored after all*, the notice is gone, and `config/.storage/mobile_alerts.gateways` no longer lists it.
+3. **The restart got lost.** `touch /tmp/gw-norestart`, then delete the gateway.
+   - The log says *… has its original proxy setting back*, but terminal 2 still shows uploads to Home Assistant with `HTTP 200`.
+   - Within about a minute the log warns *Gateway 0A1B2C3D4E01 still sends its data to Home Assistant: it didn't restart with its setting. Restarting it again*, and terminal 2 shows `Not restarting`.
+
+   `rm /tmp/gw-norestart` before the next warning. → The next restart works: terminal 2 shows `proxy off, data would go to the cloud`. 10 minutes later `config/.storage/mobile_alerts.gateways` no longer lists the gateway.
+
+   Optional: keep the file. → After the third warning, **Settings → Repairs**: *Gateway 803D4E01 still sends its data to Home Assistant*. `rm /tmp/gw-norestart` → within 10 minutes a restart that works; 10 minutes later the notice is gone.
+4. **Deleted while the entry is disabled.** Entry ⋮ → **Disable**, then delete the gateway if Home Assistant lets you (otherwise skip this item). → No `Command 4`. Enable the entry → the log says *has its original proxy setting back*.
+5. **Home Assistant stopped first.** `touch /tmp/gw-deaf`, delete the gateway, stop Home Assistant right after the *Couldn't give …* line. `rm /tmp/gw-deaf`, start. → Shortly after the start the log says *has its original proxy setting back*.
+6. **Port taken.** In terminal 3: `python3 -m http.server 8099`, then restart Home Assistant.
    - **Settings → Repairs**: *Gateway 803D4E01 can't send its data to Home Assistant*, with port 8099.
    - Terminal 2 shows the uploads failing.
 
    Stop the server (Ctrl+C), entry ⋮ → **Reload**. → The notice is gone; uploads get `HTTP 200` again.
-6. **Added again while a restore waits.** `touch /tmp/gw-deaf`, delete the gateway, wait for the notice. `rm /tmp/gw-deaf` and add the gateway again at once. → The notice is gone; 10 minutes later the gateway still uploads, with no `Command 4`.
-7. **Deleting the entry** gives all its gateways their setting back the same way.
+7. **Added again while a restore waits.** `touch /tmp/gw-deaf`, delete the gateway, wait for the notice. `rm /tmp/gw-deaf` and add the gateway again at once. → The notice is gone; 10 minutes later the gateway still uploads, with no `Command 4`.
+8. **Deleting the entry** gives all its gateways their setting back the same way.
 
 #### 4.7.9 Capture for a bug report
 

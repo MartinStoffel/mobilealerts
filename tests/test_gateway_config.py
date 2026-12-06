@@ -314,6 +314,24 @@ async def test_mock_deaf_while_file_exists(lan: MockGateways, tmp_path: Path) ->
     assert (await async_get_config(GW1, target=LOCAL, **_where(lan))).gateway_id == GW1
 
 
+async def test_mock_no_restart_while_file_exists(
+    lan: MockGateways, tmp_path: Path
+) -> None:
+    """The mock's --no-restart-file: the setting is stored, but not used."""
+    lan.no_restart_file = tmp_path / "no-restart"
+    lan.no_restart_file.touch()
+    before = await async_get_config(GW1, target=LOCAL, **_where(lan))
+    proxy = lan.gateway(GW1).proxy
+
+    await async_set_proxy(before, HOME_ASSISTANT, target=LOCAL, **_where(lan))
+
+    assert lan.gateway(GW1).proxy == proxy  # runs with the old setting
+    lan.no_restart_file.unlink()
+    await async_set_proxy(before, HOME_ASSISTANT, target=LOCAL, **_where(lan))
+    await asyncio.sleep(lan.reboot_seconds + 0.05)
+    assert lan.gateway(GW1).proxy == ("192.168.1.20", 8099)
+
+
 async def test_set_proxy(lan: MockGateways) -> None:
     """Set, reboot, read back: the new proxy, all other settings unchanged."""
     lan.reboot_seconds = 0.15

@@ -10,6 +10,7 @@ Usage (for "scripts/Manual Testing Scripts.md"):
     python3 tests/mock_gateway.py [--port 18003] [--host 127.0.0.1]
                                   [--upload-every 30] [--deaf-file PATH]
                                   [--neighbours] [--damaged-file PATH]
+                                  [--no-restart-file PATH]
 
     Then: python3 scripts/discover_gateways.py --target 127.0.0.1 --port 18003
 
@@ -200,6 +201,8 @@ class FakeGateway:
     pending: bytearray = field(default_factory=bytearray)
     # Its settings were set since the mock started
     set_in_run: bool = False
+    # The settings it runs with until it restarts, if others were stored
+    booted: bytes | None = None
 
     @property
     def is_up(self) -> bool:
@@ -211,11 +214,12 @@ class FakeGateway:
 
     @property
     def proxy(self) -> tuple[str, int] | None:
-        """(host, port) while the proxy setting is on."""
-        if not self.config[114]:
+        """(host, port) while the proxy setting it runs with is on."""
+        config = self.config if self.booted is None else self.booted
+        if not config[114]:
             return None
-        host = bytes(self.config[115:180]).split(b"\0", 1)[0].decode()
-        return host, int.from_bytes(self.config[180:182], "big")
+        host = bytes(config[115:180]).split(b"\0", 1)[0].decode()
+        return host, int.from_bytes(config[180:182], "big")
 
     @property
     def server(self) -> str:
@@ -231,6 +235,10 @@ class MockGateways(asyncio.DatagramProtocol):
     of requests to ignore at first (lost packets). noise: a datagram sent
     before each answer (something else on the network). boot_message:
     whether a gateway sends its boot-up message to its proxy after a reboot.
+    ignore_reboots: number of reboot commands to ignore (lost packets): a
+    gateway runs with the settings it booted with until it restarts.
+    no_restart_file: while this file exists, reboot commands are ignored
+    (the CLI's --no-restart-file).
     deaf_file: while this file exists, requests are ignored (the CLI's
     --deaf-file: a gateway that can't be reached, switched by hand).
     """
@@ -241,6 +249,8 @@ class MockGateways(asyncio.DatagramProtocol):
     lose: int = 0
     noise: bytes = b""
     boot_message: bool = True
+    ignore_reboots: int = 0
+    no_restart_file: Path | None = None
     deaf_file: Path | None = None
     commands: list[tuple[int, str]] = field(default_factory=list)
     uploads: list[tuple[str, str, int, int]] = field(default_factory=list)
@@ -303,8 +313,16 @@ class MockGateways(asyncio.DatagramProtocol):
             elif command == 2:
                 self._reply(gateway, addr)
             elif command == 4 and len(data) == SET_CONFIG_SIZE and self.take_settings:
+                if gateway.booted is None:
+                    gateway.booted = bytes(gateway.config)
                 gateway.config[15:CONFIG_SIZE] = data[10:SET_CONFIG_SIZE]
                 gateway.set_in_run = True
+            elif command == 5 and self.ignore_reboots:
+                self.ignore_reboots -= 1
+            elif (
+                command == 5 and self.no_restart_file and self.no_restart_file.exists()
+            ):
+                _LOGGER.info("Not restarting: %s exists", self.no_restart_file)
             elif command == 5:
                 gateway.down_until = time.monotonic() + self.reboot_seconds
                 self._timers.append(
@@ -320,6 +338,7 @@ class MockGateways(asyncio.DatagramProtocol):
         self.transport.sendto(bytes(gateway.config), addr)
 
     def _booted(self, gateway: FakeGateway) -> None:
+        gateway.booted = None
         if not self.boot_message:
             return
         task = asyncio.ensure_future(
@@ -463,6 +482,7 @@ async def _serve(
     deaf_file: Path | None = None,
     neighbours: bool = False,
     damaged_file: Path | None = None,
+    no_restart_file: Path | None = None,
 ) -> None:
     mock = MockGateways.with_gateways(
         build_config("0A1B2C3D4E01", ip="192.168.1.50"),
@@ -477,6 +497,7 @@ async def _serve(
         ),
         reboot_seconds=10,
         deaf_file=deaf_file,
+        no_restart_file=no_restart_file,
     )
     port = await mock.start(host, port)
     print(f"Mock gateways 0A1B2C3D4E01 and 0A1B2C3D4E02 on {host}:{port} (UDP)")
@@ -519,6 +540,12 @@ def main() -> None:
         help="send damaged messages while this file exists (bits cleared, as a "
         "real gateway did after a long outage)",
     )
+    parser.add_argument(
+        "--no-restart-file",
+        type=Path,
+        help="ignore restart commands while this file exists (a lost packet): "
+        "a gateway runs with its old settings until it restarts",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     try:
@@ -530,6 +557,7 @@ def main() -> None:
                 args.deaf_file,
                 args.neighbours,
                 args.damaged_file,
+                args.no_restart_file,
             )
         )
     except KeyboardInterrupt:

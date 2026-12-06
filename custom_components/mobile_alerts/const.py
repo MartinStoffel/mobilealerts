@@ -28,9 +28,14 @@ LEGACY_ENTRY_VERSION = 1
 
 # The hub: the one config entry holding all UI devices as subentries
 HUB_UNIQUE_ID = "mobile_alerts_hub"
-HUB_TITLE = "Mobile Alerts"
+HUB_TITLE = "MOBILE-ALERTS"
+# 3.0's title: renamed at start, unless the user gave the hub another one
+OLD_HUB_TITLE = "Mobile Alerts"
 SUBENTRY_DEVICE = "device"
 SUBENTRY_GATEWAY = "gateway"
+
+# Shown for the devices and gateways (device page, "Manufacturer")
+MANUFACTURER = "MOBILE-ALERTS"
 
 # User manual, linked from repair notices
 MANUAL_URL = "https://github.com/CestLaGalere/mobilealerts/blob/main/docs/manual.md"

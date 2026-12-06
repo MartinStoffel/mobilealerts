@@ -48,6 +48,7 @@ from .const import (
     HUB_UNIQUE_ID,
     LEGACY_ENTRY_VERSION,
     MANUAL_URL,
+    OLD_HUB_TITLE,
     SUBENTRY_DEVICE,
 )
 from .entries import device_subentries, is_hub
@@ -219,6 +220,14 @@ async def _async_migrate_entry(
 
 
 @callback
+@callback
+def rename_hub(hass: HomeAssistant) -> None:
+    """Give the hub its new title (3.1), unless the user gave it another one."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if is_hub(entry) and entry.title == OLD_HUB_TITLE:
+            hass.config_entries.async_update_entry(entry, title=HUB_TITLE)
+
+
 def adopt_orphans(hass: HomeAssistant) -> None:
     """Attach our entities and devices to the hub where the hub has their device.
 

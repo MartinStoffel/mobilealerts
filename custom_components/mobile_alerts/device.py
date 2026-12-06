@@ -3,6 +3,8 @@
 import logging
 from typing import Any, Final
 
+from .const import MANUFACTURER
+
 _LOGGER: Final = logging.getLogger(__name__)
 
 # Device model mapping based on mobile-alerts.eu website and API documentation
@@ -23,56 +25,56 @@ DEVICE_MODELS: Final = {
         "display_name": "Wireless Thermometer",
         "measurement_keys": {"t1"},
         "description": "Temperature sensor",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10101": {
         "name": "MA 10101",
         "display_name": "Wireless Thermometer with Cable Sensor",
         "measurement_keys": {"t1", "t2"},
         "description": "Internal and external temperature",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10120": {
         "name": "MA 10120",
         "display_name": "Wireless Thermometer",
         "measurement_keys": {"t1"},
         "description": "Temperature sensor",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10200": {
         "name": "MA 10200",
         "display_name": "Wireless Thermo-Hygrometer",
         "measurement_keys": {"t1", "h"},
         "description": "Temperature and humidity",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10230": {
         "name": "MA 10230",
         "display_name": "Wireless Room Climate Station",
         "measurement_keys": {"t1", "h", "h3havg", "h24havg", "h7davg", "h30davg"},
         "description": "Temperature and humidity",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10238": {
         "name": "MA 10238",
         "display_name": "Wireless Air Pressure Monitor",
         "measurement_keys": {"t1", "h", "ap"},
         "description": "Temperature, humidity, and air pressure",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10241": {
         "name": "MA 10241",
         "display_name": "Wireless Thermo-Hygrometer",
         "measurement_keys": {"t1", "h"},
         "description": "Temperature and humidity",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10300": {
         "name": "MA 10300 / MA 10320",
         "display_name": "Wireless Thermo-Hygrometer with Cable Sensor",
         "measurement_keys": {"t1", "t2", "h"},
         "description": "Temperature (internal/cable) and humidity",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10350": {
         "name": "MA 10350",
@@ -83,61 +85,61 @@ DEVICE_MODELS: Final = {
             "h",
         },  # t2 = water level (NOT cable temperature like MA10300)
         "description": "Temperature, humidity, and water detection",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10402": {
         "name": "MA 10402",
         "display_name": "Wireless CO2 Monitor",
         "measurement_keys": {"t1", "t2", "h", "ppm"},
         "description": "Temperature, humidity, and CO2 monitoring",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10410": {
         "name": "MA 10410",
         "display_name": "Weather Station",
         "measurement_keys": {"t1", "t2", "h", "h2"},
         "description": "Temperature indoor, humidity indoor, temperature outdoor, humidity outdoor",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10450": {
         "name": "MA 10450",
         "display_name": "Wireless Temperature Station",
         "measurement_keys": {"t1", "t2"},  # t2 = outdoor sensor (TX51-IT)
         "description": "Indoor and outdoor temperature",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10650": {
         "name": "MA 10650",
         "display_name": "Wireless Rain Gauge",
         "measurement_keys": {"t1", "r", "rf"},
         "description": "Rainfall measurement and flip counter",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10660": {
         "name": "MA 10660",
         "display_name": "Wireless Anemometer",
         "measurement_keys": {"ws", "wg", "wd"},
         "description": "Wind speed, gust, and direction",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10700": {
         "name": "MA 10700",
         "display_name": "Wireless Thermo-Hygrometer with Pool Sensor",
         "measurement_keys": {"t1", "h", "t2"},  # t2 = pool sensor
         "description": "Temperature, humidity, and pool temperature",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10800": {
         "name": "MA 10800",
         "display_name": "Wireless Contact Sensor",
         "measurement_keys": {"w"},
         "description": "Window/door contact detection",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "MA10870": {
         "name": "MA 10870",
         "display_name": "Wireless Voltage Monitor",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
         "measurement_keys": {"t1", "t2"},  # t2 = AC power status (0=on, 1=off)
         "description": "Temperature and AC mains power monitoring",
     },
@@ -155,7 +157,7 @@ DEVICE_MODELS: Final = {
             "kp4c",
         },
         "description": "4-channel wireless switch with key press monitoring",
-        "manufacturer": "Mobile Alerts",
+        "manufacturer": MANUFACTURER,
     },
     "TFA_30.3060.01:IT": {
         "name": "TFA 30.3060.01",

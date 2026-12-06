@@ -19,6 +19,7 @@ from .const import (
     CONF_DEVICES,
     CONF_PHONE_ID,
     DOMAIN,
+    MANUFACTURER,
     SCAN_INTERVAL_MINUTES,
     UI_DEVICES_PHONE_ID,
 )
@@ -242,7 +243,7 @@ async def async_setup_platform(
         device_info = DeviceInfo(
             identifiers={(DOMAIN, device_id)},
             name=cfg.name,
-            manufacturer="Mobile Alerts",
+            manufacturer=MANUFACTURER,
             model=f"Manual Config - {types[0]}",
             serial_number=device_id,
         )
@@ -274,7 +275,7 @@ def device_info(cfg: DeviceConfig) -> DeviceInfo:
     return DeviceInfo(
         identifiers={(DOMAIN, cfg.device_id)},
         name=cfg.name,
-        manufacturer=model_info.get("manufacturer", "Mobile Alerts"),
+        manufacturer=model_info.get("manufacturer", MANUFACTURER),
         model=f"{model_id} - {model_info.get('display_name', model_id)}",
         serial_number=cfg.device_id,
     )

@@ -1265,6 +1265,28 @@ New: in that case the dialog goes straight to the next step: the settings form a
 4. Back in the first tab: **Submit**. → The form again, with "Mobile Alerts isn't running" (or the dialog closes). Home Assistant keeps responding. Before the fix it froze here.
 5. Enable the entry again.
 
+### Step 15i — MOBILE-ALERTS, no "Add entry" (3.1)
+
+Why: you asked for "MOBILE-ALERTS" instead of "Mobile Alerts" everywhere in the user interface, and **Add entry** only said that Mobile Alerts was already set up.
+
+New:
+- `manifest.json`: name **MOBILE-ALERTS** and `"single_config_entry": true`. With that, Home Assistant hides **Add entry** once the entry exists, and **Add integration** shows its own "already set up" message without starting the dialog. `hacs.json`: name MOBILE-ALERTS.
+- The entry is called MOBILE-ALERTS. An entry still called exactly "Mobile Alerts" is renamed at the start; a name you gave it stays.
+- Manufacturer **MOBILE-ALERTS** on the devices (sensors and gateways). The TFA models keep "TFA Dostmann". Existing devices get it when the entry loads.
+- All texts in all languages (en, de, es, fr, pt, zh-Hans, the action). URLs and log messages are unchanged. The manual and README use MOBILE-ALERTS where they quote the UI; the product (cloud, app, gateway) stays "Mobile Alerts" in the prose.
+- The notice for a leftover entry of another integration (ha_mobilealerts) now says it has to be deleted before MOBILE-ALERTS can be added. That's the cost of `single_config_entry`: Home Assistant refuses a new entry while any entry of the domain exists.
+- CHANGELOG.
+
+1. `python -m pytest tests` → all pass. New: `test_leftover_entry_blocks_hub` (`test_config_flow.py`), `test_hub_gets_the_new_title` (`test_migration.py`). Changed: `test_only_one_hub` (now Home Assistant's `single_instance_allowed`), plus manufacturer checks in `test_gateway_device`, `test_into_an_existing_hub` and `test_older_entry_formats`.
+
+**In Home Assistant (your test setup):**
+
+2. Restart Home Assistant, then reload the browser page (Ctrl+F5: the browser keeps the old names). **Settings → Devices & services**: the integration is called **MOBILE-ALERTS**, and so is its entry (unless you had renamed it).
+3. Open it. → No **Add entry**; **Add device** and **Add gateway** are still there.
+4. **Add integration** → search "mobile". → **MOBILE-ALERTS**; choosing it shows Home Assistant's message that it's already set up, and no dialog.
+5. Open a sensor's device page and the gateway's device page. → Manufacturer **MOBILE-ALERTS**.
+6. Optional: profile language Deutsch → the dialogs and notices say MOBILE-ALERTS.
+
 ---
 
 ## Environment Variables

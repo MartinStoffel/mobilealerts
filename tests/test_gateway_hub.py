@@ -1961,7 +1961,7 @@ async def test_gateway_device(hass: HomeAssistant, lan: MockGateways, mock_api) 
     entry = await _setup_hub_with_gateway(hass, lan, port)
     device = gateway_device(hass, entry)
     assert device.model == "MA10000"
-    assert device.manufacturer == "Mobile Alerts"
+    assert device.manufacturer == "MOBILE-ALERTS"
     assert device.name == "Gateway 803D4E01"
     assert device.serial_number == "803D4E01"
     assert device.configuration_url == f"http://{LOCAL}/"

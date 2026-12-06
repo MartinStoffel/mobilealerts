@@ -599,9 +599,8 @@ class MobileAlertsConfigFlow(_DeviceSteps, GatewaySteps, ConfigFlow, domain=DOMA
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Create the hub; only one hub."""
+        """Create the hub (the only entry: "single_config_entry" in the manifest)."""
         await self.async_set_unique_id(HUB_UNIQUE_ID)
-        self._abort_if_unique_id_configured()
         return self._async_show_add_menu()
 
     def _add_menu(self) -> list[str]:

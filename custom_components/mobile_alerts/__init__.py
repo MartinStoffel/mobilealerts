@@ -43,6 +43,7 @@ from .migration import (
     async_migrate_device_entries,
     get_device,
     is_foreign_entry,
+    rename_hub,
 )
 from .models import DeviceConfig
 from .restore import ISSUE_NOT_RESTORED, async_get_restorer
@@ -83,6 +84,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     _async_check_newer_entries(hass)
     # 2.x device entries become devices of the hub before anything loads
     await async_migrate_device_entries(hass)
+    rename_hub(hass)
     adopt_orphans(hass)
     # Gateways removed while the hub wasn't loaded, or not restored before
     # Home Assistant stopped

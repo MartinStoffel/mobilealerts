@@ -17,6 +17,8 @@ New, optional: **local gateway mode**. Your Mobile Alerts gateway (MA10000) send
 - **feat**: **Download diagnostics** on the entry, without gateway IDs, IP addresses or device IDs.
 - **feat**: Repair notices when a gateway's proxy port can't be used, when a removed gateway couldn't get its setting back, and when a gateway sends damaged data (seen once after a long outage). Damaged messages are ignored, also those whose checksum fits by chance: their time is more than a day back or in the future.
 - **feat**: "Add gateway" warns once when Home Assistant's address isn't in the gateway's network ([Gateways in another network](docs/manual.md#gateways-in-another-network)).
+- **change**: In Home Assistant the integration is called **MOBILE-ALERTS**: the integration, the entry, the manufacturer of the devices and all texts. An entry still called "Mobile Alerts" is renamed at the start; a name you gave it stays.
+- **change**: The entry's page no longer shows **Add entry**: there is only one MOBILE-ALERTS entry, and the button only said that it was already set up. A leftover entry of another integration with the same name (ha_mobilealerts) now has to be deleted before MOBILE-ALERTS can be added; its repair notice says so.
 
 For developers:
 

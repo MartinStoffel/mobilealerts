@@ -238,6 +238,33 @@ async def test_into_an_existing_hub(hass: HomeAssistant, mock_api):
     assert hass.config_entries.async_get_entry(old.entry_id) is None
     _assert_moved(hass, hub, THERMO_HYGRO)
     assert hub.state is ConfigEntryState.LOADED
+    # 2.x registered "Mobile Alerts"; 3.1 writes the new name
+    assert get_device(hass, THERMO_HYGRO, hub.entry_id).manufacturer == "MOBILE-ALERTS"
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [("Mobile Alerts", "MOBILE-ALERTS"), ("My sensors", "My sensors")],
+)
+async def test_hub_gets_the_new_title(
+    hass: HomeAssistant, mock_api, title: str, expected: str
+):
+    """3.1: the hub's title "Mobile Alerts" becomes "MOBILE-ALERTS", a user's stays.
+
+    Only the hub's: an entry of another integration keeps its title.
+    """
+    hub = hub_entry((ROOM_CLIMATE, "MA10230"))
+    hub.add_to_hass(hass)
+    hass.config_entries.async_update_entry(hub, title=title)
+    foreign = MockConfigEntry(domain=DOMAIN, version=1, title=title, data={})
+    foreign.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(hub.entry_id)
+    await hass.async_block_till_done()
+
+    assert hub.title == expected
+    assert hub.state is ConfigEntryState.LOADED
+    assert foreign.title == title
 
 
 @pytest.mark.parametrize(
@@ -265,6 +292,8 @@ async def test_older_entry_formats(hass: HomeAssistant, mock_api, data, subentry
     assert subentry.title == "Garden"
     assert dict(subentry.data) == {"device_id": THERMO_HYGRO, **subentry_data}
     _assert_moved(hass, hub, THERMO_HYGRO)
+    # Also without a known model ("t1")
+    assert get_device(hass, THERMO_HYGRO, hub.entry_id).manufacturer == "MOBILE-ALERTS"
 
 
 async def test_device_name_comes_from_the_entry_data(hass: HomeAssistant, mock_api):

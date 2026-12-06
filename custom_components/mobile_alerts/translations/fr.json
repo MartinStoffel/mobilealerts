@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "device": {
-        "title": "Configurer Mobile Alerts",
-        "description": "Entrez l'ID de votre premier appareil, par ex. 090005AC99E2. Vous pourrez ensuite ajouter d'autres appareils avec **Add device** sur la page de l'intégration Mobile Alerts.",
+        "title": "Configurer MOBILE-ALERTS",
+        "description": "Entrez l'ID de votre premier appareil, par ex. 090005AC99E2. Vous pourrez ensuite ajouter d'autres appareils avec **Add device** sur la page de l'intégration MOBILE-ALERTS.",
         "data": {
           "device_id": "ID de l'appareil",
           "name": "Nom (optionnel)"
@@ -31,8 +31,8 @@
     },
     "abort": {
       "device_not_supported": "Appareil non encore pris en charge. Veuillez ouvrir un problème sur GitHub et inclure l'intégralité de la sortie du journal.",
-      "already_configured": "Mobile Alerts est déjà configuré. Pour ajouter un appareil, ouvrez l'intégration Mobile Alerts et choisissez **Add device**.",
-      "already_in_progress": "Mobile Alerts est déjà en cours de configuration dans une autre fenêtre. Terminez-la ou fermez-la d'abord."
+      "already_configured": "Déjà configuré.",
+      "already_in_progress": "MOBILE-ALERTS est déjà en cours de configuration dans une autre fenêtre. Terminez-la ou fermez-la d'abord."
     }
   },
   "entity": {

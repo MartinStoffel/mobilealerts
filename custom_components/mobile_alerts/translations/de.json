@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Mobile Alerts einrichten",
-        "description": "Wie möchten Sie beginnen? Weitere Geräte und Gateways fügen Sie später auf der Seite der Mobile-Alerts-Integration hinzu.",
+        "title": "MOBILE-ALERTS einrichten",
+        "description": "Wie möchten Sie beginnen? Weitere Geräte und Gateways fügen Sie später auf der Seite der MOBILE-ALERTS-Integration hinzu.",
         "menu_options": {
           "device": "Geräte-ID eingeben",
           "phone": "Aus meiner Phone ID auswählen",
@@ -12,8 +12,8 @@
         }
       },
       "device": {
-        "title": "Mobile Alerts einrichten",
-        "description": "Geben Sie die ID Ihres ersten Geräts ein, z. B. 090005AC99E2. Weitere Geräte fügen Sie danach mit **Gerät hinzufügen** auf der Seite der Mobile-Alerts-Integration hinzu.",
+        "title": "MOBILE-ALERTS einrichten",
+        "description": "Geben Sie die ID Ihres ersten Geräts ein, z. B. 090005AC99E2. Weitere Geräte fügen Sie danach mit **Gerät hinzufügen** auf der Seite der MOBILE-ALERTS-Integration hinzu.",
         "data": {
           "device_id": "Geräte-ID",
           "name": "Name (optional)"
@@ -21,7 +21,7 @@
       },
       "phone": {
         "title": "Aus meiner Phone ID auswählen",
-        "description": "Home Assistant liest die Liste Ihrer Geräte mit Ihrer Phone ID von der Mobile-Alerts-Website (measurements.mobile-alerts.eu). Die Phone ID finden Sie in der Mobile-Alerts-App unter Einstellungen.\n\nDie Phone ID wird nur für diese eine Abfrage verwendet und nicht gespeichert. Wer sie kennt, kann Ihre Sensoren lesen. Das Aktionsprotokoll der App zeigt die Abfrage als „Abfragen des Dashboards“.\n\nAntwortet die Website nicht, wählen Sie stattdessen **Geräte-ID eingeben**.",
+        "description": "Home Assistant liest die Liste Ihrer Geräte mit Ihrer Phone ID von der MOBILE-ALERTS-Website (measurements.mobile-alerts.eu). Die Phone ID finden Sie in der MOBILE-ALERTS-App unter Einstellungen.\n\nDie Phone ID wird nur für diese eine Abfrage verwendet und nicht gespeichert. Wer sie kennt, kann Ihre Sensoren lesen. Das Aktionsprotokoll der App zeigt die Abfrage als „Abfragen des Dashboards“.\n\nAntwortet die Website nicht, wählen Sie stattdessen **Geräte-ID eingeben**.",
         "data": {
           "phone_id": "Phone ID"
         }
@@ -41,8 +41,8 @@
         }
       },
       "add_gateway": {
-        "title": "Mobile-Alerts-Gateway hinzufügen",
-        "description": "Das Gateway sendet seine Sensordaten dann direkt an Home Assistant, Sekunden nach einer Änderung. Home Assistant wird sein HTTP-Proxy und kann die Daten an die Mobile-Alerts-Cloud weitergeben. Entfernen Sie das Gateway später, erhält es seine ursprüngliche Einstellung zurück.\n\nFügen Sie danach Ihre Sensoren mit **Gerät hinzufügen** → *Aus dem auswählen, was meine Gateways empfangen* hinzu.\n\nWie soll das Gateway gefunden werden?",
+        "title": "MOBILE-ALERTS-Gateway hinzufügen",
+        "description": "Das Gateway sendet seine Sensordaten dann direkt an Home Assistant, Sekunden nach einer Änderung. Home Assistant wird sein HTTP-Proxy und kann die Daten an die MOBILE-ALERTS-Cloud weitergeben. Entfernen Sie das Gateway später, erhält es seine ursprüngliche Einstellung zurück.\n\nFügen Sie danach Ihre Sensoren mit **Gerät hinzufügen** → *Aus dem auswählen, was meine Gateways empfangen* hinzu.\n\nWie soll das Gateway gefunden werden?",
         "menu_options": {
           "discover": "Im Netzwerk suchen",
           "manual": "IP-Adresse eingeben"
@@ -68,15 +68,15 @@
         "data": {
           "proxy_host": "Adresse von Home Assistant",
           "proxy_port": "Port",
-          "forward": "Daten an die Mobile-Alerts-Cloud weitergeben"
+          "forward": "Daten an die MOBILE-ALERTS-Cloud weitergeben"
         },
         "data_description": {
-          "forward": "Damit funktionieren die Mobile-Alerts-App und ihre Alarme weiter. Ausgeschaltet erhält nur Home Assistant die Daten."
+          "forward": "Damit funktionieren die MOBILE-ALERTS-App und ihre Alarme weiter. Ausgeschaltet erhält nur Home Assistant die Daten."
         }
       },
       "confirm_no_forward": {
         "title": "Daten nicht mehr an die Cloud weitergeben?",
-        "description": "Ohne Weitergabe erhält die Mobile-Alerts-Cloud keine Daten mehr von diesem Gateway: Die App zeigt keine neuen Werte und sendet keine Alarme, und auch das Abfragen der Cloud liefert keine neuen Werte.\n\nSenden Sie ab, um fortzufahren, oder schließen Sie diesen Dialog."
+        "description": "Ohne Weitergabe erhält die MOBILE-ALERTS-Cloud keine Daten mehr von diesem Gateway: Die App zeigt keine neuen Werte und sendet keine Alarme, und auch das Abfragen der Cloud liefert keine neuen Werte.\n\nSenden Sie ab, um fortzufahren, oder schließen Sie diesen Dialog."
       }
     },
     "error": {
@@ -91,8 +91,8 @@
       "already_configured": "Dieses Gerät ist bereits eingerichtet",
       "yaml_configured": "Dieses Gerät ist in configuration.yaml eingerichtet. Entfernen Sie es dort und starten Sie Home Assistant neu, dann fügen Sie es hier hinzu. Die Entitäts-IDs bleiben erhalten.",
       "invalid_phone_id": "Die Phone ID besteht aus 12 Ziffern.",
-      "phone_unknown": "Für diese Phone ID wurden keine Geräte gefunden. Prüfen Sie sie in der Mobile-Alerts-App unter Einstellungen.",
-      "web_viewer_error": "Die Geräteliste konnte nicht von der Mobile-Alerts-Website gelesen werden: Sie ist nicht erreichbar, hat die Abfrage abgelehnt oder wurde geändert. Fügen Sie Ihre Geräte stattdessen mit **Geräte-ID eingeben** hinzu.",
+      "phone_unknown": "Für diese Phone ID wurden keine Geräte gefunden. Prüfen Sie sie in der MOBILE-ALERTS-App unter Einstellungen.",
+      "web_viewer_error": "Die Geräteliste konnte nicht von der MOBILE-ALERTS-Website gelesen werden: Sie ist nicht erreichbar, hat die Abfrage abgelehnt oder wurde geändert. Fügen Sie Ihre Geräte stattdessen mit **Geräte-ID eingeben** hinzu.",
       "no_new_devices": "Alle Geräte dieser Phone ID sind bereits eingerichtet.",
       "no_addable_devices": "Die noch nicht eingerichteten Geräte dieser Phone ID können nicht hinzugefügt werden: Die Cloud hat keine Daten für sie, oder ihr Modell wird nicht unterstützt (Details im Protokoll).",
       "select_at_least_one": "Wählen Sie mindestens ein Gerät aus.",
@@ -107,8 +107,8 @@
     },
     "abort": {
       "device_not_supported": "Gerät wird noch nicht unterstützt. Bitte öffnen Sie ein Issue auf GitHub und fügen Sie die vollständige Protokollausgabe hinzu.",
-      "already_configured": "Mobile Alerts ist bereits eingerichtet. Um ein Gerät hinzuzufügen, öffnen Sie die Mobile-Alerts-Integration und wählen Sie **Gerät hinzufügen**.",
-      "already_in_progress": "Mobile Alerts wird bereits in einem anderen Fenster eingerichtet. Schließen Sie zuerst dieses ab oder brechen Sie es ab."
+      "already_configured": "Bereits eingerichtet.",
+      "already_in_progress": "MOBILE-ALERTS wird bereits in einem anderen Fenster eingerichtet. Schließen Sie zuerst dieses ab oder brechen Sie es ab."
     },
     "progress": {
       "configure": "Das Gateway wird eingerichtet: Es startet neu und sendet dann seine erste Nachricht an Home Assistant. Das dauert bis zu 2 Minuten."
@@ -123,7 +123,7 @@
       "entry_type": "Gerät",
       "step": {
         "user": {
-          "title": "Mobile Alerts Geräte hinzufügen",
+          "title": "MOBILE-ALERTS Geräte hinzufügen",
           "description": "Wie möchten Sie Geräte hinzufügen?",
           "menu_options": {
             "device": "Geräte-ID eingeben",
@@ -132,7 +132,7 @@
           }
         },
         "device": {
-          "title": "Mobile Alerts Gerät hinzufügen",
+          "title": "MOBILE-ALERTS Gerät hinzufügen",
           "description": "Geben Sie die Geräte-ID ein. Beispiel: 090005AC99E2",
           "data": {
             "device_id": "Geräte-ID",
@@ -141,7 +141,7 @@
         },
         "phone": {
           "title": "Aus meiner Phone ID auswählen",
-          "description": "Home Assistant liest die Liste Ihrer Geräte mit Ihrer Phone ID von der Mobile-Alerts-Website (measurements.mobile-alerts.eu). Die Phone ID finden Sie in der Mobile-Alerts-App unter Einstellungen.\n\nDie Phone ID wird nur für diese eine Abfrage verwendet und nicht gespeichert. Wer sie kennt, kann Ihre Sensoren lesen. Das Aktionsprotokoll der App zeigt die Abfrage als „Abfragen des Dashboards“.\n\nAntwortet die Website nicht, wählen Sie stattdessen **Geräte-ID eingeben**.",
+          "description": "Home Assistant liest die Liste Ihrer Geräte mit Ihrer Phone ID von der MOBILE-ALERTS-Website (measurements.mobile-alerts.eu). Die Phone ID finden Sie in der MOBILE-ALERTS-App unter Einstellungen.\n\nDie Phone ID wird nur für diese eine Abfrage verwendet und nicht gespeichert. Wer sie kennt, kann Ihre Sensoren lesen. Das Aktionsprotokoll der App zeigt die Abfrage als „Abfragen des Dashboards“.\n\nAntwortet die Website nicht, wählen Sie stattdessen **Geräte-ID eingeben**.",
           "data": {
             "phone_id": "Phone ID"
           }
@@ -155,7 +155,7 @@
         },
         "gateway": {
           "title": "Aus dem auswählen, was meine Gateways empfangen",
-          "description": "Sensoren, die Ihre Gateways seit dem letzten Start von Mobile Alerts empfangen haben, die neuesten zuerst, mit ihren letzten Werten und dem Zeitpunkt. Bereits eingerichtete Geräte sind nicht aufgeführt.\n\nDie Gateways empfangen jeden Sensor in Reichweite, auch die Ihrer Nachbarn: Vergleichen Sie die Werte mit den Anzeigen Ihrer Sensoren. Nichts ist vorausgewählt.\n\nNicht angeboten, die Werte des Gateways sind nicht lesbar oder das Modell wird nicht unterstützt: {unsupported}",
+          "description": "Sensoren, die Ihre Gateways seit dem letzten Start von MOBILE-ALERTS empfangen haben, die neuesten zuerst, mit ihren letzten Werten und dem Zeitpunkt. Bereits eingerichtete Geräte sind nicht aufgeführt.\n\nDie Gateways empfangen jeden Sensor in Reichweite, auch die Ihrer Nachbarn: Vergleichen Sie die Werte mit den Anzeigen Ihrer Sensoren. Nichts ist vorausgewählt.\n\nNicht angeboten, die Werte des Gateways sind nicht lesbar oder das Modell wird nicht unterstützt: {unsupported}",
           "data": {
             "devices": "Geräte"
           }
@@ -188,8 +188,8 @@
         "already_configured": "Dieses Gerät ist bereits eingerichtet",
         "yaml_configured": "Dieses Gerät ist in configuration.yaml eingerichtet. Entfernen Sie es dort und starten Sie Home Assistant neu, dann fügen Sie es hier hinzu. Die Entitäts-IDs bleiben erhalten.",
         "invalid_phone_id": "Die Phone ID besteht aus 12 Ziffern.",
-        "phone_unknown": "Für diese Phone ID wurden keine Geräte gefunden. Prüfen Sie sie in der Mobile-Alerts-App unter Einstellungen.",
-        "web_viewer_error": "Die Geräteliste konnte nicht von der Mobile-Alerts-Website gelesen werden: Sie ist nicht erreichbar, hat die Abfrage abgelehnt oder wurde geändert. Fügen Sie Ihre Geräte stattdessen mit **Geräte-ID eingeben** hinzu.",
+        "phone_unknown": "Für diese Phone ID wurden keine Geräte gefunden. Prüfen Sie sie in der MOBILE-ALERTS-App unter Einstellungen.",
+        "web_viewer_error": "Die Geräteliste konnte nicht von der MOBILE-ALERTS-Website gelesen werden: Sie ist nicht erreichbar, hat die Abfrage abgelehnt oder wurde geändert. Fügen Sie Ihre Geräte stattdessen mit **Geräte-ID eingeben** hinzu.",
         "no_new_devices": "Alle Geräte dieser Phone ID sind bereits eingerichtet.",
         "no_addable_devices": "Die noch nicht eingerichteten Geräte dieser Phone ID können nicht hinzugefügt werden: Die Cloud hat keine Daten für sie, oder ihr Modell wird nicht unterstützt (Details im Protokoll).",
         "select_at_least_one": "Wählen Sie mindestens ein Gerät aus."
@@ -209,8 +209,8 @@
       "entry_type": "Gateway",
       "step": {
         "user": {
-          "title": "Mobile-Alerts-Gateway hinzufügen",
-          "description": "Das Gateway sendet seine Sensordaten dann direkt an Home Assistant, Sekunden nach einer Änderung. Home Assistant wird sein HTTP-Proxy und kann die Daten an die Mobile-Alerts-Cloud weitergeben. Entfernen Sie das Gateway hier, erhält es seine ursprüngliche Einstellung zurück.\n\nWie soll das Gateway gefunden werden?",
+          "title": "MOBILE-ALERTS-Gateway hinzufügen",
+          "description": "Das Gateway sendet seine Sensordaten dann direkt an Home Assistant, Sekunden nach einer Änderung. Home Assistant wird sein HTTP-Proxy und kann die Daten an die MOBILE-ALERTS-Cloud weitergeben. Entfernen Sie das Gateway hier, erhält es seine ursprüngliche Einstellung zurück.\n\nWie soll das Gateway gefunden werden?",
           "menu_options": {
             "discover": "Im Netzwerk suchen",
             "manual": "IP-Adresse eingeben"
@@ -236,15 +236,15 @@
           "data": {
             "proxy_host": "Adresse von Home Assistant",
             "proxy_port": "Port",
-            "forward": "Daten an die Mobile-Alerts-Cloud weitergeben"
+            "forward": "Daten an die MOBILE-ALERTS-Cloud weitergeben"
           },
           "data_description": {
-            "forward": "Damit funktionieren die Mobile-Alerts-App und ihre Alarme weiter. Ausgeschaltet erhält nur Home Assistant die Daten."
+            "forward": "Damit funktionieren die MOBILE-ALERTS-App und ihre Alarme weiter. Ausgeschaltet erhält nur Home Assistant die Daten."
           }
         },
         "confirm_no_forward": {
           "title": "Daten nicht mehr an die Cloud weitergeben?",
-          "description": "Ohne Weitergabe erhält die Mobile-Alerts-Cloud keine Daten mehr von diesem Gateway: Die App zeigt keine neuen Werte und sendet keine Alarme, und auch das Abfragen der Cloud liefert keine neuen Werte.\n\nSenden Sie ab, um fortzufahren, oder schließen Sie diesen Dialog."
+          "description": "Ohne Weitergabe erhält die MOBILE-ALERTS-Cloud keine Daten mehr von diesem Gateway: Die App zeigt keine neuen Werte und sendet keine Alarme, und auch das Abfragen der Cloud liefert keine neuen Werte.\n\nSenden Sie ab, um fortzufahren, oder schließen Sie diesen Dialog."
         }
       },
       "progress": {
@@ -258,12 +258,12 @@
         "not_taken": "Das Gateway hat die Einstellung nicht übernommen. Seine ursprüngliche Einstellung wurde zurückgeschrieben. Versuchen Sie es erneut.",
         "no_upload": "Das Gateway hat die Einstellung übernommen, aber nichts an Home Assistant gesendet. Prüfen Sie Adresse und Port und ob das Gateway Home Assistant dort erreicht: Firewall, der Router zwischen zwei Netzwerken, Docker (Host-Netzwerk oder Portweiterleitung). Seine ursprüngliche Einstellung wurde zurückgeschrieben.",
         "put_back_failed": "Das Einrichten des Gateways ist fehlgeschlagen, und auch das Zurückschreiben seiner ursprünglichen Einstellung (Details im Protokoll). Bis es wieder eine funktionierende Einstellung hat, erreichen seine Daten weder Home Assistant noch die Cloud. Versuchen Sie es erneut.",
-        "hub_not_loaded": "Mobile Alerts läuft nicht (deaktiviert oder nicht gestartet).",
+        "hub_not_loaded": "MOBILE-ALERTS läuft nicht (deaktiviert oder nicht gestartet).",
         "unknown_error": "Ein unerwarteter Fehler ist aufgetreten (Details im Protokoll).",
         "other_network": "Die Adresse von Home Assistant liegt nicht im Netzwerk des Gateways ({network}). Das Gateway erreicht sie nur, wenn ein Router seine Daten weiterleitet (siehe Anleitung: Gateways in einem anderen Netzwerk). Wählen Sie erneut Absenden, um diese Adresse trotzdem zu verwenden."
       },
       "abort": {
-        "hub_not_loaded": "Mobile Alerts läuft nicht (deaktiviert oder nicht gestartet). Gateways können hinzugefügt werden, während es läuft.",
+        "hub_not_loaded": "MOBILE-ALERTS läuft nicht (deaktiviert oder nicht gestartet). Gateways können hinzugefügt werden, während es läuft.",
         "already_configured": "Dieses Gateway ist bereits hinzugefügt."
       }
     }
@@ -396,9 +396,9 @@
   "options": {
     "step": {
       "init": {
-        "title": "Mobile Alerts Optionen",
+        "title": "MOBILE-ALERTS Optionen",
         "data": {
-          "poll_cloud": "Mobile-Alerts-Cloud abfragen"
+          "poll_cloud": "MOBILE-ALERTS-Cloud abfragen"
         },
         "data_description": {
           "poll_cloud": "Aus: Home Assistant liest die Cloud nur beim Start und wenn Sie ein Gerät hinzufügen. Danach aktualisieren nur Ihre Gateways die Werte, und ein Gerät, das kein Gateway empfängt, wird nicht verfügbar. Solange kein Gateway läuft, wird die Cloud trotzdem abgefragt."
@@ -411,28 +411,28 @@
   },
   "issues": {
     "foreign_config_entry": {
-      "title": "Mobile-Alerts-Eintrag einer anderen Integration",
-      "description": "Der Mobile-Alerts-Eintrag **{title}** hat keine Geräte-ID und wurde daher nicht von dieser Integration (Mobile-Alerts-Cloud) angelegt. Er stammt vermutlich von ha_mobilealerts, das denselben Namen verwendet, oder von einer frühen Testversion. Diese Integration kann ihn nicht verwenden und lässt ihn unverändert.\n\nWenn Sie ihn nicht mehr brauchen, löschen Sie ihn: **Einstellungen → Geräte & Dienste → Mobile Alerts**, Eintrag **{title}**, ⋮ → **Löschen**. Ihre Sensoren können Sie über ihre Geräte-ID hinzufügen."
+      "title": "MOBILE-ALERTS-Eintrag einer anderen Integration",
+      "description": "Der MOBILE-ALERTS-Eintrag **{title}** hat keine Geräte-ID und wurde daher nicht von dieser Integration (MOBILE-ALERTS-Cloud) angelegt. Er stammt vermutlich von ha_mobilealerts, das denselben Namen verwendet, oder von einer frühen Testversion. Diese Integration kann ihn nicht verwenden und lässt ihn unverändert.\n\nWenn Sie ihn nicht mehr brauchen, löschen Sie ihn: **Einstellungen → Geräte & Dienste → MOBILE-ALERTS**, Eintrag **{title}**, ⋮ → **Löschen**. MOBILE-ALERTS kann erst hinzugefügt werden, wenn er gelöscht ist (Home Assistant erlaubt einen MOBILE-ALERTS-Eintrag)."
     },
     "newer_config_entries": {
-      "title": "Mobile Alerts wurde auf eine ältere Version zurückgesetzt",
-      "description": "Diese Mobile-Alerts-Einträge wurden von einer neueren Version von Mobile Alerts umgewandelt, und die installierte Version kann sie nicht lesen: {entries}.\n\nIhre Geräte bleiben nicht verfügbar, bis Sie entweder:\n- Mobile Alerts in HACS wieder aktualisieren und Home Assistant neu starten, oder\n- die Sicherung wiederherstellen, die Sie vor dem Update erstellt haben.\n\nLöschen Sie die Einträge nicht: Damit würden auch die Einstellungen ihrer Geräte und Entitäten gelöscht."
+      "title": "MOBILE-ALERTS wurde auf eine ältere Version zurückgesetzt",
+      "description": "Diese MOBILE-ALERTS-Einträge wurden von einer neueren Version von MOBILE-ALERTS umgewandelt, und die installierte Version kann sie nicht lesen: {entries}.\n\nIhre Geräte bleiben nicht verfügbar, bis Sie entweder:\n- MOBILE-ALERTS in HACS wieder aktualisieren und Home Assistant neu starten, oder\n- die Sicherung wiederherstellen, die Sie vor dem Update erstellt haben.\n\nLöschen Sie die Einträge nicht: Damit würden auch die Einstellungen ihrer Geräte und Entitäten gelöscht."
     },
     "migration_failed": {
-      "title": "Mobile Alerts konnte ein Gerät nicht umwandeln",
-      "description": "Mobile Alerts 3.0 führt alle Geräte in einem Eintrag, **Mobile Alerts**. Das Umwandeln des Geräteeintrags **{title}** ist fehlgeschlagen: {error}\n\nDer Eintrag bleibt, wie er war, und sein Gerät ist nicht verfügbar, bis das Umwandeln gelingt. Home Assistant versucht es bei jedem Start erneut. Erscheint dieser Hinweis nach einem Neustart wieder, öffnen Sie bitte ein Issue auf GitHub und fügen Sie die Mobile-Alerts-Zeilen des Protokolls hinzu.\n\nLöschen Sie den Eintrag nicht: Damit würden auch die Einstellungen seines Geräts und seiner Entitäten gelöscht."
+      "title": "MOBILE-ALERTS konnte ein Gerät nicht umwandeln",
+      "description": "MOBILE-ALERTS 3.0 führt alle Geräte in einem Eintrag, **MOBILE-ALERTS**. Das Umwandeln des Geräteeintrags **{title}** ist fehlgeschlagen: {error}\n\nDer Eintrag bleibt, wie er war, und sein Gerät ist nicht verfügbar, bis das Umwandeln gelingt. Home Assistant versucht es bei jedem Start erneut. Erscheint dieser Hinweis nach einem Neustart wieder, öffnen Sie bitte ein Issue auf GitHub und fügen Sie die MOBILE-ALERTS-Zeilen des Protokolls hinzu.\n\nLöschen Sie den Eintrag nicht: Damit würden auch die Einstellungen seines Geräts und seiner Entitäten gelöscht."
     },
     "proxy_port_in_use": {
       "title": "Gateway {gateway} kann seine Daten nicht an Home Assistant senden",
-      "description": "Gateway {gateway} sendet seine Daten an den Port {port} von Home Assistant, aber Home Assistant kann diesen Port nicht verwenden: {error}. Wahrscheinlich verwendet ihn ein anderes Programm. Bis das behoben ist, erreichen die Daten des Gateways weder Home Assistant noch die Mobile-Alerts-Cloud.\n\nBeenden Sie entweder das andere Programm und laden Sie Mobile Alerts neu (**Einstellungen → Geräte & Dienste → Mobile Alerts**, ⋮ → **Neu laden**), oder löschen Sie das Gateway und fügen Sie es mit einem anderen Port wieder hinzu."
+      "description": "Gateway {gateway} sendet seine Daten an den Port {port} von Home Assistant, aber Home Assistant kann diesen Port nicht verwenden: {error}. Wahrscheinlich verwendet ihn ein anderes Programm. Bis das behoben ist, erreichen die Daten des Gateways weder Home Assistant noch die MOBILE-ALERTS-Cloud.\n\nBeenden Sie entweder das andere Programm und laden Sie MOBILE-ALERTS neu (**Einstellungen → Geräte & Dienste → MOBILE-ALERTS**, ⋮ → **Neu laden**), oder löschen Sie das Gateway und fügen Sie es mit einem anderen Port wieder hinzu."
     },
     "gateway_damaged_data": {
       "title": "Gateway {gateway} sendet beschädigte Daten",
-      "description": "Die meisten der letzten Nachrichten von Gateway {gateway} sind beschädigt: Ihre Prüfsumme stimmt nicht, oder ihre Zeit ist unmöglich. Home Assistant ignoriert sie, und auch die Mobile-Alerts-Cloud kann sie nicht verwenden; ihre Werte gehen verloren.\n\nBeobachtet wurde das einmal, nachdem ein Gateway Home Assistant eine halbe Stunde lang nicht erreichen konnte; es endete nach etwa 15 Minuten von selbst. Dauert es länger, kann es helfen, das Gateway für 10 Sekunden vom Strom zu trennen.\n\nDieser Hinweis verschwindet, sobald das Gateway wieder gültige Daten sendet."
+      "description": "Die meisten der letzten Nachrichten von Gateway {gateway} sind beschädigt: Ihre Prüfsumme stimmt nicht, oder ihre Zeit ist unmöglich. Home Assistant ignoriert sie, und auch die MOBILE-ALERTS-Cloud kann sie nicht verwenden; ihre Werte gehen verloren.\n\nBeobachtet wurde das einmal, nachdem ein Gateway Home Assistant eine halbe Stunde lang nicht erreichen konnte; es endete nach etwa 15 Minuten von selbst. Dauert es länger, kann es helfen, das Gateway für 10 Sekunden vom Strom zu trennen.\n\nDieser Hinweis verschwindet, sobald das Gateway wieder gültige Daten sendet."
     },
     "gateway_not_restored": {
       "title": "Gateway {gateway} sendet seine Daten weiter an Home Assistant",
-      "description": "Home Assistant konnte dem Gateway {gateway} seine ursprüngliche Proxy-Einstellung ({original}) nicht zurückgeben: Das Gateway hat nicht geantwortet. Bis dahin leitet Home Assistant seine Daten an die Mobile-Alerts-Cloud weiter, aber nur, solange Home Assistant läuft.\n\nHome Assistant versucht es alle 10 Minuten erneut, und sofort, wenn das Gateway Daten von einer neuen Adresse sendet. Prüfen Sie, ob das Gateway Strom hat und verbunden ist und ob Home Assistant es unter {host} über UDP-Port 8003 erreicht. Die Webseite des Gateways, http://{host}, zeigt seine aktuelle Einstellung: Solange dort **Use Proxy: Yes** mit {proxy} steht, verwendet das Gateway noch Home Assistant.\n\nDieser Hinweis verschwindet, sobald das Gateway seine Einstellung zurückhat."
+      "description": "Home Assistant konnte dem Gateway {gateway} seine ursprüngliche Proxy-Einstellung ({original}) nicht zurückgeben: Das Gateway hat nicht geantwortet. Bis dahin leitet Home Assistant seine Daten an die MOBILE-ALERTS-Cloud weiter, aber nur, solange Home Assistant läuft.\n\nHome Assistant versucht es alle 10 Minuten erneut, und sofort, wenn das Gateway Daten von einer neuen Adresse sendet. Prüfen Sie, ob das Gateway Strom hat und verbunden ist und ob Home Assistant es unter {host} über UDP-Port 8003 erreicht. Die Webseite des Gateways, http://{host}, zeigt seine aktuelle Einstellung: Solange dort **Use Proxy: Yes** mit {proxy} steht, verwendet das Gateway noch Home Assistant.\n\nDieser Hinweis verschwindet, sobald das Gateway seine Einstellung zurückhat."
     }
   }
 }

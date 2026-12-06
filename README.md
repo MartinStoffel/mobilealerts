@@ -16,15 +16,15 @@ You need the [Home Assistant Community Store (HACS)](https://www.hacs.xyz/docs/u
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=CestLaGalere&repository=mobilealerts&category=integration)
 
-Or in HACS add `https://github.com/cestlagalere/mobilealerts` as a custom repository of type **Integration**. Download **Mobile Alerts** and restart Home Assistant. Needs Home Assistant 2025.3 or newer.
+Or in HACS add `https://github.com/cestlagalere/mobilealerts` as a custom repository of type **Integration**. Download **MOBILE-ALERTS** and restart Home Assistant. Needs Home Assistant 2025.3 or newer.
 
-**Updating from 2.x:** make a backup first. Version 3.0 converts your device entries into one entry, **Mobile Alerts**, and keeps your entities, entity IDs and history; going back to 2.x means restoring the backup. See [Upgrading to 3.0](docs/manual.md#upgrading-to-30).
+**Updating from 2.x:** make a backup first. Version 3.0 converts your device entries into one entry, **MOBILE-ALERTS**, and keeps your entities, entity IDs and history; going back to 2.x means restoring the backup. See [Upgrading to 3.0](docs/manual.md#upgrading-to-30).
 
 ## Quick start
 
-1. **Settings → Devices & services → Add integration → Mobile Alerts**.
+1. **Settings → Devices & services → Add integration → MOBILE-ALERTS**.
 2. Choose **Enter a device ID** (12 characters, shown in the Mobile Alerts app, e.g. `090005AC99E2`), or **Choose from my phone ID** to pick your sensors from a list with their names from the app.
-3. More sensors later: **Add device** on the Mobile Alerts integration page.
+3. More sensors later: **Add device** on the MOBILE-ALERTS integration page.
 4. Optional: **Add gateway** on the same page for [local gateway mode](docs/manual.md#local-gateway-mode).
 
 Values are updated every 10 minutes, within seconds in local gateway mode. Sensors configured in YAML still work; see [YAML configuration](docs/manual.md#yaml-configuration-deprecated) for moving them to the UI.

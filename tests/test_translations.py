@@ -47,8 +47,6 @@ PHONE_ERRORS = {
     "select_at_least_one",
 }
 FULLY_TRANSLATED = {"strings.json", "en.json", "de.json"}
-if "_abort_if_unique_id_configured()" in CONFIG_FLOW:
-    ABORTS.add("already_configured")
 # async_set_unique_id: another hub flow is open
 if "async_set_unique_id(HUB_UNIQUE_ID)" in CONFIG_FLOW:
     ABORTS.add("already_in_progress")

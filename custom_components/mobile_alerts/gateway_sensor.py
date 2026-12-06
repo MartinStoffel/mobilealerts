@@ -23,7 +23,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, MANUFACTURER
 from .coordinator import DATA_SERVER_STATES, GatewayStatus, HeardSensors
 from .gateways import GatewaySettings
 
@@ -42,7 +42,7 @@ def gateway_device_info(settings: GatewaySettings, name: str) -> DeviceInfo:
     return DeviceInfo(
         identifiers={(DOMAIN, gateway_identifier(settings.gateway_id))},
         name=name,
-        manufacturer="Mobile Alerts",
+        manufacturer=MANUFACTURER,
         model=GATEWAY_MODEL,
         serial_number=settings.serial,
         configuration_url=f"http://{settings.host}/",

@@ -4,6 +4,8 @@ Here the device ID way; choosing from the phone ID: tests/test_phone_flow.py.
 Devices are read from tests/mock_api_server.py (fixture ``mock_api``).
 """
 
+import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -16,6 +18,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_DEVICE_ID, CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mobile_alerts.api import MobileAlertsApi
 from custom_components.mobile_alerts.config_flow import (
@@ -28,6 +31,7 @@ from custom_components.mobile_alerts.const import (
     DOMAIN,
     HUB_TITLE,
     HUB_UNIQUE_ID,
+    LEGACY_ENTRY_VERSION,
     SUBENTRY_DEVICE,
     SUBENTRY_GATEWAY,
 )
@@ -45,6 +49,11 @@ from tests.setup_helpers import (
     ui_entry,
 )
 
+MANIFEST = json.loads(
+    (
+        Path(__file__).parent.parent / "custom_components/mobile_alerts/manifest.json"
+    ).read_text(encoding="utf-8")
+)
 ROOM_CLIMATE = "090005AC99E3"  # MA10230, recognized without a question
 PRESSURE = "090005AC99E4"  # MA10238
 WATER = "107EEEB46F02"  # MA10300 or MA10350: the model question
@@ -191,13 +200,33 @@ async def test_hub_asks_for_ambiguous_model(hass: HomeAssistant, mock_api):
 
 
 async def test_only_one_hub(hass: HomeAssistant, mock_api):
-    """A second hub can't be added; devices go into the existing one."""
+    """A second hub can't be added; devices go into the existing one.
+
+    "single_config_entry": Home Assistant hides "Add entry" and refuses
+    another "Add integration" with its own message.
+    """
     await setup_hub(hass, (ROOM_CLIMATE, "MA10230"))
 
     result = await _start_hub_flow(hass)
 
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "already_configured"
+    assert result["reason"] == "single_instance_allowed"
+    assert MANIFEST["single_config_entry"] is True
+
+
+async def test_leftover_entry_blocks_hub(hass: HomeAssistant, mock_api):
+    """A leftover entry (e.g. from ha_mobilealerts) has to be deleted first.
+
+    Its repair notice says so (foreign_config_entry).
+    """
+    MockConfigEntry(
+        domain=DOMAIN, version=LEGACY_ENTRY_VERSION, title="Old", data={}
+    ).add_to_hass(hass)
+
+    result = await _start_hub_flow(hass)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "single_instance_allowed"
 
 
 async def test_only_one_hub_dialog(hass: HomeAssistant, mock_api):

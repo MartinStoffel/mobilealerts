@@ -239,7 +239,7 @@ The gateway keeps the messages that weren't confirmed and sends them all at once
 - In tests with one gateway and 15 sensors, outages of 6 to 35 minutes came through complete in four of five tests, among them a restart of Home Assistant (apart from the odd message lost over the radio, as always). How long the gateway keeps data isn't known: remove the gateway in Home Assistant before you stop Home Assistant for longer, so it sends to the cloud directly.
 - Home Assistant shows only the newest message of each sensor from such a backlog, at the time it arrives: it can't add values to its history afterwards. The cloud gets all messages with their own times, so the app shows them all.
 - Once, after a 33-minute outage, the gateway sent damaged data for 15 minutes instead, and those values were lost for Home Assistant and the cloud. Home Assistant then shows the repair notice *Gateway … sends damaged data* ([Repair notices](#repair-notices)).
-- Pulling the gateway's network cable is different: when the cable is back, the gateway restarts, and the messages from the time without network are lost, for Home Assistant and the cloud (tested once, 11 minutes).
+- Pulling the gateway's network cable is different: the gateway restarts, and the messages from the time without network are lost, for Home Assistant and the cloud (tested twice, 11 and 14 minutes).
 
 A disabled Mobile Alerts entry doesn't take the gateway's data either: enable it again, or remove the gateway first.
 

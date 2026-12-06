@@ -553,7 +553,7 @@ async def test_compare_within_what_the_cloud_keeps():
     assert report.skipped == [
         "sensor.attic_humidity: no column on the page has its values"
     ]
-    assert device.unreadable == 1
+    assert device.unreadable == {"50,0%": 1}
     # 16:00 to 21:00: the last value holds 6 send intervals (3 hours)
     assert (entity.missing, entity.same, entity.differs, entity.ha_only) == (6, 0, 0, 0)
     assert hass.queries == [
@@ -571,7 +571,17 @@ async def test_compare_within_what_the_cloud_keeps():
     text = backfill.format_report(report)
     assert "  Attic: 7 messages, 2026-09 to 2026-09" in text
     assert "    Temperatur -> sensor.attic" in text
-    assert "    cells that can't be read: 1" in text
+    assert '    cells that can\'t be read: 1 ("50,0%" 1)' in text
+    # The 5 most frequent texts, each cut to 20 characters
+    device.unreadable.update({"---": 5, "OFL": 3, "": 2, "a": 1})
+    assert (
+        '    cells that can\'t be read: 12 ("---" 5, "OFL" 3, "" 2, "50,0%" 1, "a" 1)\n'
+    ) in backfill.format_report(report)
+    device.unreadable.update({"b": 1, "Sensorfehler (Kabel defekt)": 4})
+    assert (
+        "    cells that can't be read: 17 "
+        '("---" 5, "Sensorfehler (Kabel " 4, "OFL" 3, "" 2, "50,0%" 1, …)'
+    ) in backfill.format_report(report)
     assert "sensor.attic_humidity: no column on the page has its values" in text
 
 

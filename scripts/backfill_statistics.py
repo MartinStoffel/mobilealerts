@@ -40,6 +40,7 @@ import os
 import re
 import statistics
 import sys
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -841,7 +842,7 @@ class Device:
     rows: dict[datetime, list[str]] = field(default_factory=dict)  # page time
     columns: list[str] = field(default_factory=list)
     check: ColumnCheck | None = None
-    unreadable: int = 0
+    unreadable: Counter[str] = field(default_factory=Counter)  # by cell text
 
 
 @dataclass
@@ -1135,7 +1136,7 @@ async def _async_compare(
             for index, key in device.check.columns.items():
                 parsed = parse_value(cells[index])
                 if parsed is None or parsed[1] != api_unit(key):
-                    device.unreadable += 1  # e.g. a sensor error
+                    device.unreadable[cells[index]] += 1  # e.g. a sensor error
                 else:
                     samples.setdefault(key, []).append((utc, parsed[0]))
         for entity in list(device.entities):
@@ -1219,6 +1220,9 @@ def largest_difference(item: tuple[datetime, Stat, Stat]) -> float:
 # --- Output -------------------------------------------------------------------
 
 
+UNREADABLE_TEXTS = 5  # the most frequent texts of cells that can't be read
+
+
 def _offset_text(offset: timedelta) -> str:
     minutes = int(offset.total_seconds()) // 60
     sign = "+" if minutes >= 0 else "-"
@@ -1254,7 +1258,16 @@ def format_report(report: Report) -> str:
             ]
             lines.append(f"    {label} -> {', '.join(names) or f'{key} (no entity)'}")
         if device.unreadable:
-            lines.append(f"    cells that can't be read: {device.unreadable}")
+            texts = [
+                f'"{text[:20]}" {count}'
+                for text, count in device.unreadable.most_common(UNREADABLE_TEXTS)
+            ]
+            if len(device.unreadable) > UNREADABLE_TEXTS:
+                texts.append("…")
+            lines.append(
+                f"    cells that can't be read: {device.unreadable.total()}"
+                f" ({', '.join(texts)})"
+            )
     if report.entities:
         until = report.until.astimezone(report.time_zone)
         width = max(len(entity.entity_id) for entity in report.entities)

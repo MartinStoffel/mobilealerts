@@ -33,13 +33,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import calendar
+import contextlib
 import getpass
 import itertools
 import os
 import re
 import statistics
 import sys
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from html.parser import HTMLParser
@@ -591,7 +592,10 @@ class HomeAssistant:
     async def async_command(self, command: str, **fields: Any) -> Any:
         """Send a command and return its result."""
         self._id += 1
-        await self._websocket.send_json({"id": self._id, "type": command, **fields})
+        try:
+            await self._websocket.send_json({"id": self._id, "type": command, **fields})
+        except (aiohttp.ClientConnectionError, ConnectionResetError):
+            raise HomeAssistantError("Home Assistant closed the connection") from None
         while True:
             message = await self._receive()
             if message.get("id") == self._id and message.get("type") == "result":
@@ -604,6 +608,23 @@ class HomeAssistant:
     async def async_close(self) -> None:
         """Close the connection."""
         await self._websocket.close()
+
+
+@contextlib.asynccontextmanager
+async def _home_assistant(
+    session: aiohttp.ClientSession, options: Options
+) -> AsyncIterator[HomeAssistant]:
+    """A connection to Home Assistant for one part of the run.
+
+    Not kept open while the website is read: Home Assistant closes a
+    connection that doesn't answer its pings within 55 s + 27 s, and aiohttp
+    answers them only while it reads from the connection.
+    """
+    hass = await HomeAssistant.async_connect(session, options.ha_url, options.token)
+    try:
+        yield hass
+    finally:
+        await hass.async_close()
 
 
 # --- Columns, time offset, hourly values -------------------------------------
@@ -843,27 +864,26 @@ async def async_report(
     )
     async with aiohttp.ClientSession() as session:
         progress("Home Assistant: reading entities and statistics")
-        hass = await HomeAssistant.async_connect(session, options.ha_url, options.token)
-        try:
+        async with _home_assistant(session, options) as hass:
             report = await _async_read_home_assistant(hass, options, until)
-            devices = _devices(report)
-            progress(
-                f"Home Assistant: {_count(len(report.entities), 'entity', 'entities')}"
-                f" of {_count(len(devices), 'sensor')} to compare,"
-                f" {len(report.skipped)} left out"
+        devices = _devices(report)
+        progress(
+            f"Home Assistant: {_count(len(report.entities), 'entity', 'entities')}"
+            f" of {_count(len(devices), 'sensor')} to compare,"
+            f" {len(report.skipped)} left out"
+        )
+        if devices:
+            await _async_read_website(
+                session, options, report, devices, now, sleep, progress
             )
-            if devices:
-                await _async_read_website(
-                    session, options, report, devices, now, sleep, progress
-                )
-                _apply_offset(report, devices)
-                progress(
-                    f"Comparing {_count(len(report.entities), 'entity', 'entities')}"
-                    " with Home Assistant's hours"
-                )
+            _apply_offset(report, devices)
+        if devices:
+            progress(
+                f"Comparing {_count(len(report.entities), 'entity', 'entities')}"
+                " with Home Assistant's hours"
+            )
+            async with _home_assistant(session, options) as hass:
                 await _async_compare(hass, report, devices, now)
-        finally:
-            await hass.async_close()
     return report
 
 

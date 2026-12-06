@@ -803,6 +803,24 @@ async def test_home_assistant_answers_oddly(aiohttp_client, socket_enabled):
         await client.async_close()
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        backfill.aiohttp.ClientConnectionError("Cannot write to closing transport"),
+        ConnectionResetError(),
+    ],
+)
+async def test_home_assistant_connection_lost(error):
+    """A connection Home Assistant closed meanwhile: stopped with a message."""
+
+    class _Closed:
+        async def send_json(self, data):
+            raise error
+
+    with pytest.raises(backfill.HomeAssistantError, match="closed the connection"):
+        await backfill.HomeAssistant(_Closed()).async_command("get_config")
+
+
 def test_browser_identity_is_the_add_dialogs():
     """The same fixed browser as the add dialog, only in German."""
     for header in ("User-Agent", "Accept"):
@@ -977,6 +995,7 @@ async def test_report(
     mock_api,
     hass_client_no_auth,
     hass_access_token,
+    monkeypatch,
 ):
     """The whole run against Home Assistant and the mock: last month's hours."""
     assert await async_setup_component(hass, "websocket_api", {})
@@ -1071,24 +1090,33 @@ async def test_report(
     client = await hass_client_no_auth()
     pauses = []
     messages = []
+    connections = []
+    connect = backfill.HomeAssistant.async_connect
+
+    async def tracked_connect(session, url, token):
+        connections.append(await connect(session, url, token))
+        return connections[-1]
+
+    monkeypatch.setattr(backfill.HomeAssistant, "async_connect", tracked_connect)
 
     async def sleep(seconds):
+        # Home Assistant closes connections that don't answer its pings for
+        # 55 s + 27 s: none is open while the website is read
+        assert all(hass._websocket.closed for hass in connections)
         pauses.append(seconds)
 
+    options = backfill.Options(
+        ha_url=str(client.make_url("/")),
+        token=hass_access_token,
+        phone_id=VIEWER_PHONE_ID,
+        web_url=web_viewer.WEB_URL,
+        api_url=MobileAlertsApi.API_URL,
+        first_month=month,
+        last_month=month,
+        pause=2.0,
+    )
     report = await backfill.async_report(
-        backfill.Options(
-            ha_url=str(client.make_url("/")),
-            token=hass_access_token,
-            phone_id=VIEWER_PHONE_ID,
-            web_url=web_viewer.WEB_URL,
-            api_url=MobileAlertsApi.API_URL,
-            first_month=month,
-            last_month=month,
-            pause=2.0,
-        ),
-        now=now,
-        sleep=sleep,
-        progress=messages.append,
+        options, now=now, sleep=sleep, progress=messages.append
     )
 
     results = {
@@ -1139,6 +1167,19 @@ async def test_report(
     )
     assert VIEWER_PHONE_ID not in text
     assert VENDOR_ID not in text
+    # Read, then compared: a connection each, both closed
+    assert len(connections) == 2
+    assert all(hass._websocket.closed for hass in connections)
+
+    # Every device left out on the website: nothing to compare, no new connection
+    connections.clear()
+    options.devices = frozenset({"0E0005AC9900"})
+    report = await backfill.async_report(options, now=now, sleep=sleep)
+    assert (report.entities, report.skipped) == (
+        [],
+        ["sensor.neighbour_temperature: not on this phone ID"],
+    )
+    assert len(connections) == 1
 
 
 def test_arguments():

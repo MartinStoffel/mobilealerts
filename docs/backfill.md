@@ -79,6 +79,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
   - After an outage of local gateway mode, Home Assistant got only each sensor's newest message.
 - **Units:** the hours are compared in the cloud's units (°C, %, hPa, ppm, m/s). If Home Assistant keeps an entity's statistics in another unit, e.g. wind speed in km/h (its default in the metric system) or temperatures in °F, Home Assistant converts them for the comparison; the report names those entities. Beaufort has no fixed conversion: such entities are left out.
 - **Left out:** entities and why.
+- **Pages without the API's last reading:** for each sensor whose page the script couldn't match, what the API sent and the page's columns and newest rows. It contains no IDs: paste it in a bug report.
 
 ## The website
 

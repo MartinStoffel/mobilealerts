@@ -7,6 +7,7 @@ values and names), never from a capture of the real website.
 import importlib.util
 import re
 import sys
+import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -687,6 +688,65 @@ def test_progress_texts():
     assert backfill._duration(89) == "89 s"
     assert backfill._duration(90) == "2 min"
     assert backfill._duration(13 * 60 + 20) == "13 min"
+
+
+async def test_page_without_the_reading(mock_api, monkeypatch):
+    """A page without the API's last reading: shown for a bug report, no IDs."""
+    stamp = time.time() - 600
+    monkeypatch.setattr(
+        mock_api,
+        "viewer_history",
+        lambda *args: [
+            (stamp - 600 * n, {"t1": 99.9 - n, "h": 10.0, "t2": 5.0})
+            for n in (3, 2, 1, 0)
+        ],
+    )
+    report = backfill.Report(UTC, _at(0), {})
+    entity = backfill.Entity("sensor.kitchen", "090005AC99E2", "t1", "°C")
+    report.entities.append(entity)
+    devices = {"090005AC99E2": backfill.Device("090005AC99E2", "", [entity])}
+    now = dt_util.utcnow()
+    options = backfill.Options(
+        "",
+        "",
+        VIEWER_PHONE_ID,
+        web_url=web_viewer.WEB_URL,
+        api_url=MobileAlertsApi.API_URL,
+        first_month=now.date().replace(day=1),
+        pause=0,
+    )
+    async with backfill.aiohttp.ClientSession() as session:
+        await backfill._async_read_website(
+            session, options, report, devices, now, backfill.asyncio.sleep, print
+        )
+
+    ((device, measurement),) = report.unchecked
+    assert device.name == "Küche"
+    lines = backfill.format_report(report).splitlines()
+    start = lines.index(
+        "Pages without the API's last reading (for a bug report, no IDs):"
+    )
+    measured, received = (
+        datetime.fromtimestamp(measurement[name], UTC) for name in ("ts", "c")
+    )
+    page = datetime.fromtimestamp(stamp, UTC) + timedelta(hours=1)
+    rows = [page - timedelta(minutes=10 * n) for n in range(3)]
+    assert lines[start + 1 : start + 7] == [
+        (
+            f"  Küche: the API's last reading: ts {measured:%Y-%m-%d %H:%M:%S} UTC, "
+            f"c {received:%Y-%m-%d %H:%M:%S} UTC; t1 {measurement['t1']!r}, "
+            f"t2 {measurement['t2']!r}, h {measurement['h']!r}, lb False"
+        ),
+        "    columns: Temperatur | Luftfeuchte | Temperatur Kabel",
+        # The 3 newest rows
+        f"    {rows[0]:%d.%m.%Y %H:%M:%S}: 99,9 C | 10,0% | 5,0 C",
+        f"    {rows[1]:%d.%m.%Y %H:%M:%S}: 98,9 C | 10,0% | 5,0 C",
+        f"    {rows[2]:%d.%m.%Y %H:%M:%S}: 97,9 C | 10,0% | 5,0 C",
+        "",
+    ]
+    text = "\n".join(lines)
+    for secret in ("090005AC99E2", VIEWER_PHONE_ID, VENDOR_ID):
+        assert secret not in text
 
 
 async def test_nothing_in_the_range(mock_api):

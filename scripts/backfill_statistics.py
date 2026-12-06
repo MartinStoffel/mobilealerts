@@ -872,6 +872,8 @@ class Report:
     offset: timedelta | None = None
     time_field: str = "ts"
     compared: tuple[datetime, datetime] | None = None  # first hour, end (UTC)
+    # Pages without the API's last reading, with that reading: for a bug report
+    unchecked: list[tuple[Device, dict[str, Any]]] = field(default_factory=list)
 
 
 async def async_report(
@@ -1040,6 +1042,7 @@ async def _async_read_website(
                 if why:
                     _skip(report, devices, device.device_id, why)
                     progress(f"  {device.name}: left out, {why}")
+                    report.unchecked.append((device, measurement))
                 else:
                     progress(f"  {device.name}: {_count(len(device.rows), 'message')}")
         finally:
@@ -1240,6 +1243,7 @@ def largest_difference(item: tuple[datetime, Stat, Stat]) -> float:
 
 
 UNREADABLE_TEXTS = 5  # the most frequent texts of cells that can't be read
+UNCHECKED_ROWS = 3  # the newest rows of a page without the API's last reading
 
 
 def _offset_text(offset: timedelta) -> str:
@@ -1250,6 +1254,29 @@ def _offset_text(offset: timedelta) -> str:
 
 def _stat_text(stat: Stat) -> str:
     return f"{stat.mean:.2f} / {stat.min:.1f} / {stat.max:.1f}"
+
+
+def _unchecked_text(device: Device, measurement: dict[str, Any]) -> list[str]:
+    """What a page shows and what the API sent, as far as it's not an ID."""
+    times = ", ".join(
+        f"{name} {datetime.fromtimestamp(stamp, UTC):%Y-%m-%d %H:%M:%S} UTC"
+        for name in ("ts", "c")
+        if isinstance(stamp := measurement.get(name), int)
+    )
+    values = ", ".join(
+        f"{key} {value!r}"
+        for key, value in measurement.items()
+        if key not in ("ts", "c", "idx")
+    )
+    lines = [
+        f"  {device.name}: the API's last reading: {times}; {values}",
+        f"    columns: {' | '.join(device.columns)}",
+    ]
+    rows = sorted(device.rows.items(), reverse=True)[:UNCHECKED_ROWS]
+    lines += [
+        f"    {time:%d.%m.%Y %H:%M:%S}: {' | '.join(cells)}" for time, cells in rows
+    ]
+    return lines
 
 
 def format_report(report: Report) -> str:
@@ -1340,6 +1367,13 @@ def format_report(report: Report) -> str:
     if report.skipped:
         lines += ["", "Left out:"]
         lines += [f"  {line}" for line in report.skipped]
+    if report.unchecked:
+        lines += [
+            "",
+            "Pages without the API's last reading (for a bug report, no IDs):",
+        ]
+    for device, measurement in report.unchecked:
+        lines += _unchecked_text(device, measurement)
     lines += ["", "Nothing was written to Home Assistant (this version only reports)."]
     return "\n".join(lines)
 

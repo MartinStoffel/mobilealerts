@@ -21,6 +21,7 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from custom_components.mobile_alerts.api import MobileAlertsApi
 from custom_components.mobile_alerts.local import proxy as proxy_module
 from custom_components.mobile_alerts.local.proxy import (
+    MAX_REFUSED,
     PROXY_SERVERS,
     STOP_DELAY,
     GatewayRoute,
@@ -239,6 +240,51 @@ async def test_unknown_gateway_refused(
     assert caplog.text.count(f"Refusing data of gateway {OTHER_GW}") == 1
 
 
+def warnings(caplog: pytest.LogCaptureFixture, text: str) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING and text in record.getMessage()
+    ]
+
+
+async def test_unknown_gateways_warned_rarely(
+    server: ProxyServer,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Anyone on the network can send in any gateway's name.
+
+    One warning per WARN_INTERVAL (the rest at debug level), and only the
+    last MAX_REFUSED gateway IDs are remembered.
+    """
+    for number in range(MAX_REFUSED + 5):
+        gateway_id = f"0A1B2C3D{number:04X}"
+        assert (await put(server, block(), gateway_id=gateway_id))[0] == 403
+
+    assert len(warnings(caplog, "Refusing data of gateway")) == 1
+    assert len(server._refused) == MAX_REFUSED
+    monkeypatch.setattr(proxy_module, "WARN_INTERVAL", 0)
+    assert (await put(server, block(), gateway_id=OTHER_GW))[0] == 403
+    assert warnings(caplog, "Refusing data of gateway")[1].endswith(
+        f"({MAX_REFUSED + 4} more like this since the last warning, at debug level)"
+    )
+    assert (await put(server, block(), gateway_id="0A1B2C3D4E03"))[0] == 403
+    assert warnings(caplog, "Refusing data of gateway")[2].endswith("Add gateway)")
+
+
+async def test_unexpected_requests_warned_rarely(
+    server: ProxyServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Requests that aren't uploads (e.g. a port scan): one warning."""
+    async with aiohttp.ClientSession() as session:
+        for _ in range(3):
+            async with session.get(f"http://127.0.0.1:{server.port}/") as response:
+                assert response.status == 400
+
+    assert len(warnings(caplog, "Unexpected GET request")) == 1
+
+
 async def test_gateway_id_any_case(server: ProxyServer) -> None:
     """The gateway ID in the header may be lower case."""
     uploads = Uploads()
@@ -254,6 +300,9 @@ async def test_gateway_id_any_case(server: ProxyServer) -> None:
         ("GET", {"HTTP_IDENTIFY": f"803D4E01:{GW}:C0"}),
         ("PUT", {}),
         ("PUT", {"HTTP_IDENTIFY": GW}),
+        ("PUT", {"HTTP_IDENTIFY": f"803D4E01:{GW}0:C0"}),  # not a gateway ID
+        ("PUT", {"HTTP_IDENTIFY": "803D4E01:0A1B2C3D4E0G:C0"}),
+        ("PUT", {"HTTP_IDENTIFY": f"803D4E01:{'0' * 4000}:C0"}),
     ],
 )
 async def test_not_a_gateway_upload(

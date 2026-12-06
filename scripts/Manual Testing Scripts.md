@@ -392,6 +392,18 @@ grep -c "0A1B2C3D4E01\|090005AC99E2" /tmp/capture.jsonl   # 0: invented IDs (00C
 
 The summary lists the uploads by code, the sensors and their types, and the answers.
 
+#### 4.7.10 Requests from others
+
+Anyone on the network can send to the proxy port, also in a gateway's name. Setup: 4.7.1, Gateway 803D4E01 added.
+
+```bash
+for id in 0A0000000001 0A0000000002 0A0000000003; do
+  curl -s -o /dev/null -w "%{http_code}\n" -X PUT -H "HTTP_IDENTIFY: 80000001:$id:C0" localhost:8099/gateway/put
+done                                                   # 403 three times
+curl -s -o /dev/null -w "%{http_code}\n" localhost:8099/   # 400 (not an upload)
+grep WARNING config/home-assistant.log | grep -c "Refusing data of gateway"   # 1: one warning per 10 minutes, the rest at debug level
+```
+
 ### 4.8 Updating from earlier versions
 
 #### Upgrade test procedure

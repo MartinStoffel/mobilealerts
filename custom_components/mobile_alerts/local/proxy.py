@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import struct
 import time
 from collections.abc import Callable
@@ -65,6 +66,12 @@ FORWARD_TIMEOUT: Final = 10.0
 MAX_UPLOAD_BYTES: Final = 4 * 1024 * 1024
 # Seconds a server without gateways keeps running (a reload adds them again)
 STOP_DELAY: Final = 5.0
+# Anyone on the network can send requests, also in any gateway's name: a
+# warning about them at most every WARN_INTERVAL seconds (the rest at debug
+# level), and only the last MAX_REFUSED refused gateway IDs are remembered
+WARN_INTERVAL: Final = 600.0
+MAX_REFUSED: Final = 32
+_GATEWAY_ID: Final = re.compile(r"[0-9A-F]{12}")
 
 # Not passed on to the data server: set anew for the forwarded request
 _NOT_FORWARDED: Final = frozenset(
@@ -122,6 +129,27 @@ class GatewayRoute:
     on_answer: Callable[[str, int], None] | None = None
 
 
+class _RareWarning:
+    """A warning at most every WARN_INTERVAL; meanwhile at debug level."""
+
+    def __init__(self) -> None:
+        self._last: float | None = None
+        self._skipped = 0
+
+    def log(self, message: str, *args: object) -> None:
+        now = time.monotonic()
+        if self._last is not None and now - self._last < WARN_INTERVAL:
+            self._skipped += 1
+            _LOGGER.debug(message, *args)
+            return
+        if self._skipped:
+            message += " (%d more like this since the last warning, at debug level)"
+            args = (*args, self._skipped)
+        self._last = now
+        self._skipped = 0
+        _LOGGER.warning(message, *args)
+
+
 class ProxyServer:
     """The HTTP server gateways send their data to, on one port."""
 
@@ -133,7 +161,10 @@ class ProxyServer:
         self._session: aiohttp.ClientSession | None = None
         self._stop_later: CALLBACK_TYPE | None = None
         self._unsub_close: CALLBACK_TYPE | None = None
-        self._refused: set[str] = set()
+        # Gateway IDs refused, the one refused longest ago first
+        self._refused: dict[str, None] = {}
+        self._refused_warning = _RareWarning()
+        self._unexpected_warning = _RareWarning()
         self._forward_failing: set[str] = set()
 
     @property
@@ -202,7 +233,7 @@ class ProxyServer:
             self._stop_later()
             self._stop_later = None
         self._routes[route.gateway_id] = route
-        self._refused.discard(route.gateway_id)
+        self._refused.pop(route.gateway_id, None)
 
         @callback
         def remove() -> None:
@@ -223,10 +254,14 @@ class ProxyServer:
     async def _async_handle(self, request: web.Request) -> web.StreamResponse:
         """Handle one request of a gateway."""
         identify = request.headers.get(IDENTIFY_HEADER, "").split(":")
-        if request.method != hdrs.METH_PUT or len(identify) != 3:
-            _LOGGER.warning(
-                "Unexpected %s request for %s from %s; MOBILE-ALERTS gateways send "
-                "PUT requests with an %s header",
+        if (
+            request.method != hdrs.METH_PUT
+            or len(identify) != 3
+            or not _GATEWAY_ID.fullmatch(identify[1].upper())
+        ):
+            self._unexpected_warning.log(
+                "Unexpected %s request for %.100s from %s; MOBILE-ALERTS gateways "
+                "send PUT requests with an %s header",
                 request.method,
                 request.path,
                 request.remote,
@@ -237,8 +272,10 @@ class ProxyServer:
         route = self._routes.get(gateway_id)
         if route is None:
             if gateway_id not in self._refused:
-                self._refused.add(gateway_id)
-                _LOGGER.warning(
+                self._refused[gateway_id] = None
+                while len(self._refused) > MAX_REFUSED:
+                    del self._refused[next(iter(self._refused))]
+                self._refused_warning.log(
                     "Refusing data of gateway %s from %s: it isn't set up in Home "
                     "Assistant (MOBILE-ALERTS > Add gateway)",
                     gateway_id,

@@ -411,6 +411,37 @@ def test_save_original_continues_in_proxy_field() -> None:
     assert after.raw[host_end : host_end + 3] == b"\0\x19\x74"
 
 
+def test_unchanged_original_keeps_its_rest() -> None:
+    """Writing another proxy keeps a saved original's rest behind the host.
+
+    The proxy host field is written anew, so the rest is written again.
+    """
+    config = GatewayConfig.from_bytes(build_config(GW1, server="s" * 40))
+    original = ProxySetting(enabled=True, host="proxy-" + "x" * 30, port=3128)
+    saved = _with_set(config, config.set_proxy_packet(HOME_ASSISTANT, saved=original))
+    other = ProxySetting(enabled=True, host="10.1.2.3", port=8099)
+
+    after = _with_set(saved, saved.set_proxy_packet(other))
+
+    assert after.proxy == other
+    assert after.saved_proxy == original
+    assert _read_like_python_mobilealerts(after.raw) == original
+
+
+def test_unchanged_original_that_cant_be_written_again() -> None:
+    """A saved original that doesn't pass the checks stays byte for byte."""
+    raw = bytearray(build_config(GW1))
+    # Behind the server name's zero: mark, enabled, port, a host not ASCII
+    raw[65:76] = b"\x19\x74\x01\x1f\x90h\xe4st\0\0"
+    config = GatewayConfig.from_bytes(bytes(raw))
+    assert config.saved_proxy is not None
+
+    after = _with_set(config, config.set_proxy_packet(HOME_ASSISTANT))
+
+    assert after.proxy == HOME_ASSISTANT
+    assert after.raw[49:114] == config.raw[49:114]
+
+
 def _read_like_python_mobilealerts(config: bytes) -> ProxySetting | None:
     """The original setting as python-mobilealerts reads it (its algorithm).
 

@@ -190,7 +190,9 @@ class GatewayConfig:
 
         saved: an original setting to keep in the gateway the way
         python-mobilealerts does, None to clear a kept one, UNCHANGED to
-        leave those bytes as they are.
+        keep the one there. (Its rest behind the proxy host is written
+        again, as the proxy host changes; one that can't be written again
+        stays byte for byte, but loses such a rest.)
 
         Raises:
             ValueError: host empty, longer than 64 bytes or not ASCII; port
@@ -209,7 +211,14 @@ class GatewayConfig:
         packet[_PROXY_PORT.start - shift : _PROXY_PORT.stop - shift] = (
             proxy.port.to_bytes(2, "big")
         )
-        if saved is not UNCHANGED:
+        if saved is UNCHANGED:
+            if self.saved_proxy is not None:
+                kept = bytes(packet)
+                try:
+                    _write_saved_proxy(packet, self.saved_proxy)
+                except ValueError:
+                    packet[:] = kept
+        else:
             _write_saved_proxy(packet, saved)
         return bytes(packet)
 

@@ -212,16 +212,23 @@ class GatewaySteps:
         if user_input is not None:
             host = user_input[CONF_HOST].strip()
             try:
-                found = await async_discover(
-                    targets=[host], port=port, timeout=DISCOVERY_SECONDS
-                )
-            except OSError as err:  # e.g. not an address
-                _LOGGER.warning("Can't ask %s for a gateway: %s", host, err)
-                found = []
-            if found:
-                return await self._async_use(found[0])
-            _LOGGER.warning("No gateway answered at %s, UDP port %d", host, port)
-            errors["base"] = "no_answer"
+                # Not a host name: sending to one would look it up while
+                # Home Assistant waits
+                IPv4Address(host)
+            except ValueError:
+                errors["base"] = "invalid_host"
+            else:
+                try:
+                    found = await async_discover(
+                        targets=[host], port=port, timeout=DISCOVERY_SECONDS
+                    )
+                except OSError as err:  # e.g. no route
+                    _LOGGER.warning("Can't ask %s for a gateway: %s", host, err)
+                    found = []
+                if found:
+                    return await self._async_use(found[0])
+                _LOGGER.warning("No gateway answered at %s, UDP port %d", host, port)
+                errors["base"] = "no_answer"
         self._none_found = False
         return self.async_show_form(  # type: ignore[attr-defined]
             step_id="manual",

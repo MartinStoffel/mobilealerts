@@ -98,6 +98,7 @@
       "select_at_least_one": "Wählen Sie mindestens ein Gerät aus.",
       "none_found": "Kein Gateway hat auf die Suche geantwortet (UDP-Port {port}). Die Suche erreicht nur die eigenen Netzwerke von Home Assistant: Für ein Gateway in einem anderen Netzwerk geben Sie seine IP-Adresse ein.",
       "no_answer": "Unter {host}, UDP-Port {port}, hat kein Gateway geantwortet. Prüfen Sie die Adresse und ob das Netzwerk zwischen Home Assistant und dem Gateway UDP-Port {port} durchlässt.",
+      "invalid_host": "Geben Sie die IP-Adresse des Gateways ein, z. B. 192.168.1.50 (keinen Hostnamen).",
       "invalid_proxy_host": "Geben Sie eine IP-Adresse oder einen Hostnamen ein (bis 64 Zeichen).",
       "port_in_use": "Dieser Port ist auf dem Host von Home Assistant belegt. Wählen Sie einen anderen.",
       "not_taken": "Das Gateway hat die Einstellung nicht übernommen. Seine ursprüngliche Einstellung wurde zurückgeschrieben. Versuchen Sie es erneut.",
@@ -253,6 +254,7 @@
       "error": {
         "none_found": "Kein Gateway hat auf die Suche geantwortet (UDP-Port {port}). Die Suche erreicht nur die eigenen Netzwerke von Home Assistant: Für ein Gateway in einem anderen Netzwerk geben Sie seine IP-Adresse ein.",
         "no_answer": "Unter {host}, UDP-Port {port}, hat kein Gateway geantwortet. Prüfen Sie die Adresse und ob das Netzwerk zwischen Home Assistant und dem Gateway UDP-Port {port} durchlässt.",
+        "invalid_host": "Geben Sie die IP-Adresse des Gateways ein, z. B. 192.168.1.50 (keinen Hostnamen).",
         "invalid_proxy_host": "Geben Sie eine IP-Adresse oder einen Hostnamen ein (bis 64 Zeichen).",
         "port_in_use": "Dieser Port ist auf dem Host von Home Assistant belegt. Wählen Sie einen anderen.",
         "not_taken": "Das Gateway hat die Einstellung nicht übernommen. Seine ursprüngliche Einstellung wurde zurückgeschrieben. Versuchen Sie es erneut.",

@@ -98,6 +98,7 @@
       "select_at_least_one": "Choose at least one device.",
       "none_found": "No gateway answered the search (UDP port {port}). The search reaches only Home Assistant's own networks: for a gateway in another network, enter its IP address.",
       "no_answer": "No gateway answered at {host}, UDP port {port}. Check the address, and that the network between Home Assistant and the gateway lets UDP port {port} through.",
+      "invalid_host": "Enter the gateway's IP address, e.g. 192.168.1.50 (not a host name).",
       "invalid_proxy_host": "Enter an IP address or a host name (up to 64 characters).",
       "port_in_use": "This port is in use on Home Assistant's host. Choose another one.",
       "not_taken": "The gateway didn't take the setting. Its original setting was written back. Try again.",
@@ -253,6 +254,7 @@
       "error": {
         "none_found": "No gateway answered the search (UDP port {port}). The search reaches only Home Assistant's own networks: for a gateway in another network, enter its IP address.",
         "no_answer": "No gateway answered at {host}, UDP port {port}. Check the address, and that the network between Home Assistant and the gateway lets UDP port {port} through.",
+        "invalid_host": "Enter the gateway's IP address, e.g. 192.168.1.50 (not a host name).",
         "invalid_proxy_host": "Enter an IP address or a host name (up to 64 characters).",
         "port_in_use": "This port is in use on Home Assistant's host. Choose another one.",
         "not_taken": "The gateway didn't take the setting. Its original setting was written back. Try again.",

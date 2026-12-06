@@ -613,19 +613,32 @@ async def test_manual_address(hass: HomeAssistant, lan: MockGateways) -> None:
 
 
 async def test_manual_nobody_there(hass: HomeAssistant, lan: MockGateways) -> None:
-    """No gateway at the address (or not an address): error."""
+    """No gateway at the address: error."""
     entry = await setup_hub(hass)
     result = await start_add_gateway(hass, entry)
     result = await configure(hass, result, {"next_step_id": "manual"})
 
-    for host in ("127.0.0.2", "no such host"):
+    result = await configure(hass, result, {"host": "127.0.0.2"})
+
+    assert result["errors"] == {"base": "no_answer"}
+    # The texts name the address and the port asked
+    assert result["description_placeholders"] == {
+        "host": "127.0.0.2",
+        "port": str(lan.transport.get_extra_info("sockname")[1]),
+    }
+
+
+async def test_manual_not_an_address(hass: HomeAssistant, lan: MockGateways) -> None:
+    """A host name (looked up while Home Assistant waits) or IPv6: refused."""
+    entry = await setup_hub(hass)
+    result = await start_add_gateway(hass, entry)
+    result = await configure(hass, result, {"next_step_id": "manual"})
+
+    for host in ("gateway.local", "no such host", "::1", "127.0.0"):
         result = await configure(hass, result, {"host": host})
-        assert result["errors"] == {"base": "no_answer"}
-        # The texts name the address and the port asked
-        assert result["description_placeholders"] == {
-            "host": host,
-            "port": str(lan.transport.get_extra_info("sockname")[1]),
-        }
+        assert result["errors"] == {"base": "invalid_host"}, host
+
+    assert lan.commands == []
 
 
 async def test_search_finds_nothing(

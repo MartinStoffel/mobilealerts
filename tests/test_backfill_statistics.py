@@ -5,6 +5,7 @@ values and names), never from a capture of the real website.
 """
 
 import importlib.util
+import re
 import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -623,6 +624,50 @@ async def test_nothing_to_compare():
     )
 
 
+def test_progress_texts():
+    """Counts and durations in the progress lines."""
+    assert backfill._count(0, "sensor") == "0 sensors"
+    assert backfill._count(1, "sensor") == "1 sensor"
+    assert backfill._count(2, "sensor") == "2 sensors"
+    assert backfill._count(2, "entity", "entities") == "2 entities"
+    assert backfill._duration(89) == "89 s"
+    assert backfill._duration(90) == "2 min"
+    assert backfill._duration(13 * 60 + 20) == "13 min"
+
+
+async def test_nothing_in_the_range(mock_api):
+    """A range after a device's last reading: left out without reading its pages."""
+    report = backfill.Report(UTC, _at(0), {})
+    entity = backfill.Entity("sensor.kitchen", "090005AC99E2", "t1", "°C")
+    report.entities.append(entity)
+    devices = {"090005AC99E2": backfill.Device("090005AC99E2", "", [entity])}
+    now = dt_util.utcnow()
+    options = backfill.Options(
+        "",
+        "",
+        VIEWER_PHONE_ID,
+        web_url=web_viewer.WEB_URL,
+        api_url=MobileAlertsApi.API_URL,
+        first_month=backfill.next_month(now.date().replace(day=1)),
+        pause=0,
+    )
+    messages = []
+    async with backfill.aiohttp.ClientSession() as session:
+        await backfill._async_read_website(
+            session,
+            options,
+            report,
+            devices,
+            now,
+            backfill.asyncio.sleep,
+            messages.append,
+        )
+
+    assert (devices, report.requests) == ({}, 2)
+    assert report.skipped == ["sensor.kitchen: no data in the range"]
+    assert messages[-1] == "  Küche: left out, no data in the range"
+
+
 async def test_website_shows_nothing(mock_api, monkeypatch):
     """No page has a device's last reading: left out, no offset."""
     monkeypatch.setattr(mock_api, "viewer_history", lambda *args: [])
@@ -639,9 +684,16 @@ async def test_website_shows_nothing(mock_api, monkeypatch):
         first_month=dt_util.utcnow().date().replace(day=1),
         pause=0,
     )
+    messages = []
     async with backfill.aiohttp.ClientSession() as session:
         await backfill._async_read_website(
-            session, options, report, devices, dt_util.utcnow(), backfill.asyncio.sleep
+            session,
+            options,
+            report,
+            devices,
+            dt_util.utcnow(),
+            backfill.asyncio.sleep,
+            messages.append,
         )
     backfill._apply_offset(report, devices)
 
@@ -652,6 +704,18 @@ async def test_website_shows_nothing(mock_api, monkeypatch):
             "sensor.kitchen: its last reading from the API isn't on the page "
             "(columns unchecked)"
         )
+    ]
+    assert messages == [
+        "API: last readings of 1 sensor",
+        "Website 1/2: start page",
+        "Website 2/2: sensor overview",
+        "Website: 1 sensor, 2 requests, one every 0 s (about 2 s)",
+        "Website 3/4: Küche, today's page",
+        f"Website 4/4: Küche, {options.first_month:%Y-%m}",
+        (
+            "  Küche: left out, its last reading from the API isn't on the page "
+            "(columns unchecked)"
+        ),
     ]
 
 
@@ -816,8 +880,12 @@ async def test_last_reading_in_another_month(mock_api):
         measurements = await backfill.async_last_measurements(
             session, MobileAlertsApi.API_URL, ["090005AC99E2"]
         )
-        viewer = backfill.WebViewer(session, web_viewer.WEB_URL, 0)
+        messages = []
+        viewer = backfill.WebViewer(
+            session, web_viewer.WEB_URL, 0, progress=messages.append
+        )
         overview = await viewer.async_overview(VIEWER_PHONE_ID)
+        viewer.planned = 4  # start page, overview, the device's page, the month
         device = backfill.Device("090005AC99E2", "Küche", [])
         why = await backfill._async_read_device(
             viewer,
@@ -834,6 +902,12 @@ async def test_last_reading_in_another_month(mock_api):
     # Start page, overview, the device's page, the range's month, the
     # month of the last reading
     assert viewer.requests == 5
+    seen = datetime.fromtimestamp(measurements["090005AC99E2"]["ts"], UTC)
+    assert messages[2:] == [
+        "Website 3/4: Küche, today's page",
+        f"Website 4/5: Küche, {month:%Y-%m}",
+        f"Website 5/5: Küche, {seen:%Y-%m}",
+    ]
 
 
 async def test_website_too_slow(monkeypatch):
@@ -996,6 +1070,7 @@ async def test_report(
     await async_wait_recording_done(hass)
     client = await hass_client_no_auth()
     pauses = []
+    messages = []
 
     async def sleep(seconds):
         pauses.append(seconds)
@@ -1013,6 +1088,7 @@ async def test_report(
         ),
         now=now,
         sleep=sleep,
+        progress=messages.append,
     )
 
     results = {
@@ -1035,6 +1111,21 @@ async def test_report(
     ]
     # Start page, overview, the device's page and its month
     assert (report.requests, pauses) == (4, [2.0, 2.0, 2.0])
+    (kitchen,) = report.devices
+    assert messages == [
+        "Home Assistant: reading entities and statistics",
+        "Home Assistant: 4 entities of 3 sensors to compare, 6 left out",
+        "API: last readings of 3 sensors",
+        "Website 1/2: start page",
+        "Website 2/2: sensor overview",
+        "  Alte Station: left out, the API has no reading",
+        "  sensor.neighbour_temperature: left out, not on this phone ID",
+        "Website: 1 sensor, 2 requests, one every 2 s (about 6 s)",
+        "Website 3/4: Küche, today's page",
+        f"Website 4/4: Küche, {month:%Y-%m}",
+        f"  Küche: {len(kitchen.rows)} messages",
+        "Comparing 2 entities with Home Assistant's hours",
+    ]
     assert report.offset == timedelta(hours=1)
     text = backfill.format_report(report)
     assert "Page times are UTC+01:00, the time measured." in text
@@ -1098,6 +1189,11 @@ def test_main(monkeypatch, capsys, socket_enabled):
     assert backfill.main(["--url", "http://127.0.0.1:9"]) == 1
     output = capsys.readouterr()
     assert "Stopped: can't connect to Home Assistant" in output.err
+    # Progress on stderr, with the time; the report alone on stdout
+    assert re.search(
+        r"^\d\d:\d\d:\d\d Home Assistant: reading entities", output.err, re.MULTILINE
+    )
+    assert output.out == ""
     assert "Nothing was written" in output.err
     for secret in ("secret-token", VIEWER_PHONE_ID):
         assert secret not in output.out + output.err

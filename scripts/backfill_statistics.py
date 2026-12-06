@@ -392,6 +392,20 @@ def parse_measurements(page: str) -> Table:
 # --- Clients ----------------------------------------------------------------
 
 
+def _quiet(_text: str) -> None:
+    """No progress lines."""
+
+
+def _count(number: int, word: str, plural: str | None = None) -> str:
+    return f"{number} {word if number == 1 else plural or word + 's'}"
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 90:
+        return f"{round(seconds)} s"
+    return f"{round(seconds / 60)} min"
+
+
 class WebViewer:
     """The web viewer, one request at a time with a pause in between."""
 
@@ -401,18 +415,22 @@ class WebViewer:
         url: str,
         pause: float = PAUSE,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+        progress: Callable[[str], None] = _quiet,
     ) -> None:
         """Use a session of its own (cookies), for the website only."""
         self._session = session
         self._url = url.rstrip("/")
         self._pause = pause
         self._sleep = sleep
+        self._progress = progress
         self.requests = 0
+        self.planned = 0  # requests of the whole run, as far as known
 
     async def _request(
         self,
         method: str,
         path: str,
+        label: str,
         *,
         params: dict[str, str] | None = None,
         data: dict[str, str] | None = None,
@@ -421,6 +439,7 @@ class WebViewer:
         if self.requests:
             await self._sleep(self._pause)
         self.requests += 1
+        self._progress(f"Website {self.requests}/{self.planned}: {label}")
         headers = dict(BROWSER_HEADERS)
         if method == "POST":
             headers["Origin"] = self._url
@@ -452,9 +471,13 @@ class WebViewer:
 
     async def async_overview(self, phone_id: str) -> Overview:
         """The start page (cookies), then the phone's overview."""
-        await self._request("GET", "/")
+        await self._request("GET", "/", "start page")
         page = await self._request(
-            "POST", "/", data={"phoneid": phone_id}, referer=f"{self._url}/"
+            "POST",
+            "/",
+            "sensor overview",
+            data={"phoneid": phone_id},
+            referer=f"{self._url}/",
         )
         return parse_overview(page)
 
@@ -470,6 +493,7 @@ class WebViewer:
         page = await self._request(
             "GET",
             "/Home/MeasurementDetails",
+            f"{overview.sensors.get(device_id) or device_id}, today's page",
             params=self._details(overview, device_id),
             referer=f"{self._url}/",
         )
@@ -483,6 +507,7 @@ class WebViewer:
         page = await self._request(
             "POST",
             "/Home/MeasurementDetails",
+            f"{overview.sensors.get(device_id) or device_id}, {month:%Y-%m}",
             data={
                 **self._details(overview, device_id),
                 # The form's epochs are its times read as UTC
@@ -805,6 +830,7 @@ async def async_report(
     *,
     now: datetime | None = None,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    progress: Callable[[str], None] = _quiet,
 ) -> Report:
     """Compare the cloud's history with Home Assistant's statistics.
 
@@ -816,13 +842,25 @@ async def async_report(
         hours=RECENT_HOURS
     )
     async with aiohttp.ClientSession() as session:
+        progress("Home Assistant: reading entities and statistics")
         hass = await HomeAssistant.async_connect(session, options.ha_url, options.token)
         try:
             report = await _async_read_home_assistant(hass, options, until)
             devices = _devices(report)
+            progress(
+                f"Home Assistant: {_count(len(report.entities), 'entity', 'entities')}"
+                f" of {_count(len(devices), 'sensor')} to compare,"
+                f" {len(report.skipped)} left out"
+            )
             if devices:
-                await _async_read_website(session, options, report, devices, now, sleep)
+                await _async_read_website(
+                    session, options, report, devices, now, sleep, progress
+                )
                 _apply_offset(report, devices)
+                progress(
+                    f"Comparing {_count(len(report.entities), 'entity', 'entities')}"
+                    " with Home Assistant's hours"
+                )
                 await _async_compare(hass, report, devices, now)
         finally:
             await hass.async_close()
@@ -902,29 +940,55 @@ async def _async_read_website(
     devices: dict[str, Device],
     now: datetime,
     sleep: Callable[[float], Awaitable[Any]],
+    progress: Callable[[str], None],
 ) -> None:
     """The overview, then per device its page and its months."""
+    progress(f"API: last readings of {_count(len(devices), 'sensor')}")
     measurements = await async_last_measurements(
         session, options.api_url, list(devices)
     )
     async with aiohttp.ClientSession() as web_session:
-        viewer = WebViewer(web_session, options.web_url, options.pause, sleep)
+        viewer = WebViewer(web_session, options.web_url, options.pause, sleep, progress)
+        viewer.planned = 2
         try:
             overview = await viewer.async_overview(options.phone_id)
+            to_read: list[tuple[Device, dict[str, Any]]] = []
             for device_id, device in list(devices.items()):
+                device.name = (
+                    overview.sensors.get(device_id) or device.entities[0].entity_id
+                )
                 if device_id not in overview.sensors:
-                    _skip(report, devices, device_id, "not on this phone ID")
+                    why: str | None = "not on this phone ID"
                 elif (measurement := measurements.get(device_id)) is None:
-                    _skip(report, devices, device_id, "the API has no reading")
+                    why = "the API has no reading"
+                elif not _months(device_id, measurement, options, now):
+                    why = "no data in the range"
                 else:
-                    device.name = (
-                        overview.sensors[device_id] or device.entities[0].entity_id
-                    )
-                    why = await _async_read_device(
-                        viewer, overview, device, measurement, options, now
-                    )
-                    if why:
-                        _skip(report, devices, device_id, why)
+                    to_read.append((device, measurement))
+                    continue
+                _skip(report, devices, device_id, why)
+                progress(f"  {device.name}: left out, {why}")
+            remaining = sum(
+                1 + len(_months(device.device_id, measurement, options, now))
+                for device, measurement in to_read
+            )
+            viewer.planned = viewer.requests + remaining
+            if to_read:
+                progress(
+                    f"Website: {_count(len(to_read), 'sensor')},"
+                    f" {_count(remaining, 'request')}, one every"
+                    f" {options.pause:g} s (about"
+                    f" {_duration(remaining * (options.pause + 1))})"
+                )
+            for device, measurement in to_read:
+                why = await _async_read_device(
+                    viewer, overview, device, measurement, options, now
+                )
+                if why:
+                    _skip(report, devices, device.device_id, why)
+                    progress(f"  {device.name}: left out, {why}")
+                else:
+                    progress(f"  {device.name}: {_count(len(device.rows), 'message')}")
         finally:
             report.requests = viewer.requests
 
@@ -938,19 +1002,10 @@ async def _async_read_device(
     now: datetime,
 ) -> str | None:
     """A device's page, its months and the column check; why it's left out."""
-    first = oldest_month(device.device_id, now)
-    if options.first_month:
-        first = max(first, options.first_month)
-    last = now.date().replace(day=1)
-    if options.last_month:
-        last = min(last, options.last_month)
-    # Nothing after its last reading: the latest month (page time) it can be in
-    last_seen = datetime.fromtimestamp(measurement.get("ts") or 0, UTC)
-    seen_month = last_seen.date().replace(day=1)
-    latest = (last_seen + timedelta(seconds=MAX_OFFSET)).date().replace(day=1)
-    device.months = months_between(first, min(last, latest))
+    device.months = _months(device.device_id, measurement, options, now)
     if not device.months:
         return "no data in the range"
+    seen_month = _last_seen(measurement).date().replace(day=1)
     # As a browser: the device's page first (today), then the months. The
     # month of the last reading too, for the column check, if not today's.
     page = await viewer.async_device_page(overview, device.device_id)
@@ -958,6 +1013,7 @@ async def _async_read_device(
     months = device.months
     if seen_month not in months and check_columns(page, measurement) is None:
         months = [*months, seen_month]
+        viewer.planned += 1
     for month in months:
         tables.append(await viewer.async_month(overview, device.device_id, month))
     for table in tables:
@@ -970,6 +1026,27 @@ async def _async_read_device(
     if device.check is None:
         return "its last reading from the API isn't on the page (columns unchecked)"
     return None
+
+
+def _last_seen(measurement: dict[str, Any]) -> datetime:
+    return datetime.fromtimestamp(measurement.get("ts") or 0, UTC)
+
+
+def _months(
+    device_id: str, measurement: dict[str, Any], options: Options, now: datetime
+) -> list[date]:
+    """The months (page time) to read of a device, newest first."""
+    first = oldest_month(device_id, now)
+    if options.first_month:
+        first = max(first, options.first_month)
+    last = now.date().replace(day=1)
+    if options.last_month:
+        last = min(last, options.last_month)
+    # Nothing after its last reading: the latest month (page time) it can be in
+    latest = (
+        (_last_seen(measurement) + timedelta(seconds=MAX_OFFSET)).date().replace(day=1)
+    )
+    return months_between(first, min(last, latest))
 
 
 def _skip(report: Report, devices: dict[str, Device], device_id: str, why: str) -> None:
@@ -1268,6 +1345,12 @@ def read_phone_id() -> str:
     return phone_id
 
 
+def _show_progress(text: str) -> None:
+    """A progress line on stderr, with the time; the report goes to stdout."""
+    clock = datetime.now(UTC).astimezone()
+    print(f"{clock:%H:%M:%S} {text}", file=sys.stderr, flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the report; exit code 0, or 1 when stopped."""
     arguments = parse_arguments(argv)
@@ -1292,7 +1375,7 @@ def main(argv: list[str] | None = None) -> int:
             pause=arguments.pause,
             tolerances={**DEFAULT_TOLERANCES, **dict(arguments.tolerance)},
         )
-        report = asyncio.run(async_report(options))
+        report = asyncio.run(async_report(options, progress=_show_progress))
     except StopError as err:
         print(f"Stopped: {err}. Nothing was written.", file=sys.stderr)
         return 1

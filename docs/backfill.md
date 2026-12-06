@@ -36,6 +36,8 @@ python3 backfill_statistics.py --url http://homeassistant.local:8123
 
 The script asks for the phone ID; what you type doesn't show. Alternatively, set it in `MOBILE_ALERTS_PHONE_ID`.
 
+While it runs, it shows what it's doing, with the time: one line per step and per website request, e.g. `19:02:20 Website 4/38: Küche, 2026-11`. The report follows at the end. These lines go to the error output, so `> report.txt` saves only the report.
+
 | Option | Meaning |
 | --- | --- |
 | `--url` | Home Assistant's address (default `http://homeassistant.local:8123`) |

@@ -554,7 +554,8 @@ Check:
    .venv/bin/python scripts/backfill_statistics.py --url http://localhost:8123 --from <last month, e.g. 2026-11> --pause 1
    ```
 
-2. **The report.** →
+2. **While it runs**, one line per step with the time: *Home Assistant: … entities of … sensors to compare*, *API: last readings of …*, *Website 1/2: start page*, *Website 2/2: sensor overview*, *Website: … sensors, … requests, one every 1 s (about …)*, then per request e.g. *Website 3/N: Küche, today's page* and per sensor *Küche: … messages* or *left out, …*; last *Comparing … entities with Home Assistant's hours*. The last request number is N.
+3. **The report.** →
    - *Website: N requests.* N = 2, plus 3 per device that has entities in Home Assistant (its page and two month pages).
    - *Page times are UTC+01:00, the time measured.*
    - Each device with its name from the mock's phone list, e.g. *Küche*, and its columns, e.g. `Temperatur -> sensor.…_temperature`.
@@ -563,7 +564,7 @@ Check:
    - The last line: *Nothing was written to Home Assistant (this version only reports).* Exit code 0 (`echo $?`).
    - The phone ID isn't in the output: add `2>&1 | grep -c 123456789012` → `0`.
    - The request log (the one-liner in [1](#the-mock-cloud)): one `POST /` (the overview), then `/Home/MeasurementDetails`, all *browser*, at least 1 s apart.
-3. **Stops.** Each time `Stopped: … Nothing was written.` and exit code 1:
+4. **Stops.** Each time `Stopped: … Nothing was written.` and exit code 1; the last progress line shows the request that was refused:
    - `{"web": "busy"}` → *the website wants fewer requests (HTTP 429)*; `blocked` → *refused the request (HTTP 403)*; `down` → *answered HTTP 503*; `changed` → *the overview page has changed: no sensor list*. The request log ends at the refused request. Then `{"web": "ok"}`.
    - `{"mode": "http500"}` → *the API answered HTTP 500*. Then `{"mode": "ok"}`.
    - `MOBILE_ALERTS_PHONE_ID=999999999999` → *the website doesn't know this phone ID, or it has no sensors*.
@@ -627,7 +628,7 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
    python3 scripts/backfill_statistics.py --url http://<Home Assistant>:8123 --from <last month> --to <last month>
    ```
 
-   Type the phone ID when asked (it doesn't show). → About (2 + 2 per sensor) × 5 s, then the report:
+   Type the phone ID when asked (it doesn't show). → A progress line every 5–7 s (*Website 7/36: …*), about (2 + 2 per sensor) × 6 s in all, then the report:
    - each sensor with its name from the app and its columns;
    - per entity about 720–744 hours of last month: *same* where Home Assistant ran, *missing* where it didn't, *differs* small (e.g. under 0.5 °C) and explained by the cloud's measuring times;
    - nothing in the output is your phone ID.

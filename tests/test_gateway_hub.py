@@ -2396,8 +2396,10 @@ def _bad_checksum(block: bytes) -> bytes:
 def test_route_checks_messages() -> None:
     """Damaged messages are reported in order and go nowhere else.
 
-    Damaged: a wrong checksum, or a time more than a day back or more than
-    5 minutes ahead.
+    Damaged: a wrong checksum, or a time more than 5 minutes ahead. A time
+    more than a day back isn't used either (a damaged block may fit its
+    checksum by chance), but isn't damaged: after a long outage a gateway
+    may send messages that old.
     """
     readings: list = []
     heard: list = []
@@ -2418,7 +2420,7 @@ def test_route_checks_messages() -> None:
     )
     route.on_upload("00", bytes(15))
 
-    assert checked == [[True, False, False, False, True, True]]
+    assert checked == [[True, False, True, False, True, True]]
     assert [packet.tx_counter for packet in heard] == [1, 5, 6]
     assert [reading.device_id for reading in readings] == [SENSOR] + [NEIGHBOUR] * 2
 

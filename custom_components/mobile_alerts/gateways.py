@@ -39,10 +39,11 @@ _LOGGER: Final = logging.getLogger(__name__)
 DEFAULT_PROXY_PORT: Final = 8099
 # Seconds a gateway gets to answer (requests are repeated every second)
 ANSWER_SECONDS = 5.0
-# A message whose time is this far from its upload is damaged: a damaged
-# block passes the checksum by chance (1 in 128), and damage clears bits,
-# which usually moves its time days back. Old messages are normal: the
-# gateway keeps unconfirmed ones and sends them again.
+# A message older than its upload by this isn't used: a damaged block passes
+# the checksum by chance (1 in 128), and damage clears bits, which usually
+# moves its time days back. It doesn't count as damaged, though: the
+# gateway keeps unconfirmed messages, so after a long outage real ones may
+# be that old. A time ahead of the upload by this is impossible: damaged.
 MAX_MESSAGE_AGE: Final = timedelta(days=1)
 MAX_MESSAGE_AHEAD: Final = timedelta(minutes=5)
 
@@ -180,8 +181,8 @@ def gateway_route(
     on_heard gets every decoded sensor message, also of types without a
     known layout; on_answer gets who answered each upload and the HTTP
     status; on_checked gets, for each message of an upload in order, whether
-    it was valid (False: damaged, see _valid). Damaged messages go nowhere
-    else.
+    it was valid (False: damaged, see _damaged). Damaged messages go nowhere
+    else, nor do messages older than MAX_MESSAGE_AGE.
 
     Only an upload's new messages count. While its upload isn't confirmed
     (the data server failed), a gateway sends it again every second or two,
@@ -206,13 +207,15 @@ def gateway_route(
             )
             return
         now = dt_util.utcnow()
-        checked = [
-            packet if packet is not None and _valid(packet, now) else None
-            for packet in decode_blocks(b"".join(new))
+        decoded = decode_blocks(b"".join(new))
+        damaged = [_damaged(packet, now) for packet in decoded]
+        if on_checked is not None and decoded:
+            on_checked([not bad for bad in damaged])
+        packets = [
+            packet
+            for packet, bad in zip(decoded, damaged, strict=True)
+            if packet is not None and not bad and _recent(packet, now)
         ]
-        if on_checked is not None and checked:
-            on_checked([packet is not None for packet in checked])
-        packets = [packet for packet in checked if packet is not None]
         if on_heard is not None and packets:
             on_heard(packets)
         readings = [packet.to_reading() for packet in packets if packet.supported]
@@ -236,12 +239,26 @@ def _upload_parts(body: bytes) -> list[bytes]:
     ]
 
 
-def _valid(packet: GatewayPacket, now: datetime) -> bool:
-    """Whether a message's time fits its upload (see MAX_MESSAGE_AGE)."""
-    if now - MAX_MESSAGE_AGE <= packet.received_at <= now + MAX_MESSAGE_AHEAD:
+def _damaged(packet: GatewayPacket | None, now: datetime) -> bool:
+    """Whether a message fails its checksum, or its time is in the future."""
+    if packet is None:
+        return True
+    if packet.received_at <= now + MAX_MESSAGE_AHEAD:
+        return False
+    _LOGGER.debug(
+        "Skipping message of %s: its time %s is in the future (damaged)",
+        packet.device_id,
+        packet.received_at.isoformat(),
+    )
+    return True
+
+
+def _recent(packet: GatewayPacket, now: datetime) -> bool:
+    """Whether a message is recent enough to use (see MAX_MESSAGE_AGE)."""
+    if packet.received_at >= now - MAX_MESSAGE_AGE:
         return True
     _LOGGER.debug(
-        "Skipping message of %s: its time %s is too far from now (damaged)",
+        "Skipping message of %s: its time %s is more than a day back",
         packet.device_id,
         packet.received_at.isoformat(),
     )

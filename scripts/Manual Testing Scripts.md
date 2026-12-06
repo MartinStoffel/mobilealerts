@@ -1217,6 +1217,21 @@ Setup:
 
 4. `~/src/manew/block_data_server.sh` for 5 minutes, then again to unblock. → While blocked, *Last upload* moves 2–3 times a minute, not 35. Afterwards the app shows the gap filled.
 
+### Step 15g — The model from the sensor type, whichever way you add (3.1)
+
+Why: Step 15b used the sensor type only in *Choose from what my gateways hear*. The first two characters of a device ID are its sensor type, so the device ID and phone ID ways can use it too.
+
+New:
+- Adding by device ID or phone ID, and changing a device's model: models of another sensor type are left out, if one of the models the values match has the device's type. An 09… with t1, t2 and h is an MA10300, no longer also offered as MA10350 or MA10700; an 02… with t1 is an MA10100, not an MA10120. Models whose type isn't known stay (03…: MA10200 and two of them, still the model question).
+- IDs whose type matches none of the models (the mock's invented `107EEEB46F02`, `180005AC99E7`): the values decide alone, as before.
+- Manual: how the model is recognized. CHANGELOG.
+
+1. `python -m pytest tests` → all pass. New: `test_models_for_device` (`test_device_model_detection.py`), `test_model_from_sensor_type` (`test_config_flow.py`, `test_phone_flow.py`), `test_change_model_choices_by_sensor_type`.
+
+**With your phone ID (optional):**
+
+2. **Add device** → *Choose from my phone ID* → the list shows one model for your 09… sensors (MA10300) and 02… sensors (MA10100). Choose one you haven't added → no model question. Your 03… sensors still get it.
+
 ---
 
 ## Environment Variables

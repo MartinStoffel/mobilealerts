@@ -66,7 +66,7 @@ from .const import (
 from .coordinator import HeardSensor, async_keep_pending_readings
 from .device import (
     DEVICE_MODELS,
-    find_all_matching_models,
+    find_models_for_device,
     find_models_for_sensor_type,
     get_sensor_type_override,
 )
@@ -209,8 +209,11 @@ async def _async_detect_model(hass: HomeAssistant, device_id: str) -> _Detection
 
 
 def _matching_models(reading: Reading) -> ModelCandidates:
-    """The models matching a reading's values; none logs the values to report."""
-    candidates = find_all_matching_models(reading.measurement)
+    """The models matching a reading's values and its device's sensor type.
+
+    None logs the values to report.
+    """
+    candidates = find_models_for_device(reading.device_id, reading.measurement)
     if not candidates:
         _LOGGER.error(
             "Could not detect device model for device %s. Raw measurement data: %s. "
@@ -827,7 +830,9 @@ class DeviceSubentryFlow(_DeviceSteps, ConfigSubentryFlow):
                     cfg.device_id,
                 )
         candidates = (
-            dict(find_all_matching_models(reading.measurement)) if reading else {}
+            dict(find_models_for_device(cfg.device_id, reading.measurement))
+            if reading
+            else {}
         )
         if cfg.model_id in DEVICE_MODELS:
             candidates.setdefault(cfg.model_id, DEVICE_MODELS[cfg.model_id])

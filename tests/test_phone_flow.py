@@ -43,6 +43,7 @@ PRESSURE = "090005AC99E4"  # MA10238 "Büro & Werkstatt"
 WIND = "0B0005AC99E6"  # MA10660 "Dach Wind"
 VOLTAGE = "180005AC99E7"  # MA10101 or MA10870 "Kühltruhe Strom"
 WATER = "107EEEB46F02"  # MA10300 or MA10350 "Keller Wasser"
+THERMO_HYGRO = "090005AC99E2"  # MA10300 by its sensor type (09) "Küche"
 UNSUPPORTED = "0F0005AC99F1"  # "Neuer Sensor"
 SUPPORTED = [device_id for device_id in VIEWER_SENSORS if device_id in TEST_DEVICES]
 SUPPORTED.remove(UNSUPPORTED)
@@ -152,6 +153,22 @@ async def test_hub_from_phone_id(hass: HomeAssistant, mock_api):
     assert len(mock_api.state.requests) == 1  # the list's
     for unique_id in (f"{ROOM_CLIMATE}t1", f"{PRESSURE}ap", f"{WIND}ws"):
         assert hass.states.get(entity_id_for(hass, unique_id)).state != "unavailable"
+
+
+async def test_model_from_sensor_type(hass: HomeAssistant, mock_api):
+    """The device ID's sensor type rules out models of other types."""
+    result = await _hub_flow_phone_step(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PHONE_ID: VIEWER_PHONE_ID}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICES: [THERMO_HYGRO]}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (subentry,) = result["result"].subentries.values()
+    assert subentry.data[CONF_MODEL_ID] == "MA10300"
 
 
 async def test_ambiguous_models_asked_one_by_one(hass: HomeAssistant, mock_api):

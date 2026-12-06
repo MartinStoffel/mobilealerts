@@ -6,6 +6,7 @@ from custom_components.mobile_alerts.device import (
     DEVICE_MODELS,
     MODEL_SENSOR_TYPES,
     find_all_matching_models,
+    find_models_for_device,
     find_models_for_sensor_type,
 )
 
@@ -492,6 +493,40 @@ def test_models_for_sensor_type(
 ) -> None:
     """The sensor type narrows the models matching a gateway message's values."""
     found = find_models_for_sensor_type(sensor_type, {"ts": 1, **measurement})
+
+    assert [model_id for model_id, _ in found] == models
+    assert all(info is DEVICE_MODELS[model_id] for model_id, info in found)
+
+
+@pytest.mark.parametrize(
+    ("device_id", "measurement", "models"),
+    [
+        # 09...: not the MA10350 (04) or MA10700 (06) with the same values
+        ("090005AC99E2", {"t1": 20.0, "t2": 15.0, "h": 50.0}, ["MA10300"]),
+        # 02...: not the MA10120 (01)
+        ("020005AC99E2", {"t1": 20.0}, ["MA10100"]),
+        # Models whose type isn't known stay
+        (
+            "030005AC99E2",
+            {"t1": 20.0, "h": 50.0},
+            ["MA10200", "MA10241", "TFA_30.3303.02"],
+        ),
+        # No matching model is of the ID's type (18: MA10238): the values decide
+        ("180005AC99E7", {"t1": 4.0, "t2": 1}, ["MA10101", "MA10450", "MA10870"]),
+        # Not a sensor type: the values decide
+        (
+            "ZZ0005AC99E2",
+            {"t1": 20.0, "h": 50.0},
+            ["MA10200", "MA10241", "TFA_30.3303.02"],
+        ),
+        ("090005AC99E2", None, []),
+    ],
+)
+def test_models_for_device(
+    device_id: str, measurement: dict | None, models: list[str]
+) -> None:
+    """The device ID's sensor type narrows the models matching cloud values."""
+    found = find_models_for_device(device_id, measurement)
 
     assert [model_id for model_id, _ in found] == models
     assert all(info is DEVICE_MODELS[model_id] for model_id, info in found)

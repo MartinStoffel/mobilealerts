@@ -54,8 +54,8 @@ The device ID has 12 characters, for example `090005AC99E2`; the Mobile Alerts a
 
 1. Choose **Enter a device ID**.
 2. Enter the **device ID** and, optionally, a **name**. Without a name the device is named after its model.
-3. **Submit**. The integration reads the sensor once and recognizes its model from the values it reports.
-4. Some models report the same values, for example the MA10300 (cable temperature) and the MA10350 (water detector). Then you are asked which model you have. Choose carefully: the model decides what the values mean. You can correct it later ([Changing and deleting devices](#changing-and-deleting-devices)).
+3. **Submit**. The integration reads the sensor once and recognizes its model from the values it reports and from its sensor type: the first two characters of the device ID (09 for the MA10300, 04 for the MA10350, …).
+4. Some models report the same values and have the same type, or a type that isn't known, for example the MA10200 (type 03) and two models whose type isn't known. Then you are asked which model you have. Choose carefully: the model decides what the values mean. You can correct it later ([Changing and deleting devices](#changing-and-deleting-devices)).
 
 ![Adding a device](mobile_alerts%20add%20device.png)
 

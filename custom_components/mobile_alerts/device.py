@@ -331,6 +331,45 @@ def find_all_matching_models(
     return []
 
 
+def sensor_type_of(device_id: str) -> int | None:
+    """A device's sensor type: the first byte of its ID (None: not hex)."""
+    try:
+        return int(device_id[:2], 16)
+    except ValueError:
+        return None
+
+
+def _of_sensor_type(
+    candidates: list[tuple[str, dict[str, Any]]], sensor_type: int
+) -> list[tuple[str, dict[str, Any]]]:
+    """The candidates of this sensor type; models whose type isn't known stay."""
+    return [
+        (model_id, model_info)
+        for model_id, model_info in candidates
+        if MODEL_SENSOR_TYPES.get(model_id, sensor_type) == sensor_type
+    ]
+
+
+def find_models_for_device(
+    device_id: str, measurement: dict[str, Any] | None
+) -> list[tuple[str, dict[str, Any]]]:
+    """The models matching a device's values from the cloud, and its type.
+
+    The first byte of a device ID is its sensor type, as the gateways'
+    messages show: an 09... with t1, t2 and h is an MA10300, not an MA10350
+    or MA10700. Models whose type isn't known stay. Only if one of the
+    models the values match is of that type: otherwise (an ID that doesn't
+    follow this) the values decide alone.
+    """
+    candidates = find_all_matching_models(measurement)
+    sensor_type = sensor_type_of(device_id)
+    if sensor_type is None or not any(
+        MODEL_SENSOR_TYPES.get(model_id) == sensor_type for model_id, _ in candidates
+    ):
+        return candidates
+    return _of_sensor_type(candidates, sensor_type)
+
+
 def find_models_for_sensor_type(
     sensor_type: int, measurement: dict[str, Any]
 ) -> list[tuple[str, dict[str, Any]]]:
@@ -342,13 +381,9 @@ def find_models_for_sensor_type(
     MA10880's key press counts), the models of this type. Not logged: the
     gateways hear neighbours' sensors, too.
     """
-    matching = [
-        (model_id, model_info)
-        for model_id, model_info in find_all_matching_models(
-            measurement, log_unknown=False
-        )
-        if MODEL_SENSOR_TYPES.get(model_id, sensor_type) == sensor_type
-    ]
+    matching = _of_sensor_type(
+        find_all_matching_models(measurement, log_unknown=False), sensor_type
+    )
     return matching or [
         (model_id, DEVICE_MODELS[model_id])
         for model_id, model_type in MODEL_SENSOR_TYPES.items()

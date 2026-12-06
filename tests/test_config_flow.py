@@ -47,6 +47,7 @@ from tests.setup_helpers import (
 ROOM_CLIMATE = "090005AC99E3"  # MA10230, recognized without a question
 PRESSURE = "090005AC99E4"  # MA10238
 WATER = "107EEEB46F02"  # MA10300 or MA10350: the model question
+THERMO_HYGRO = "090005AC99E2"  # MA10300 by its values and sensor type (09)
 UNKNOWN = "FFFFFFFFFFFF"
 
 
@@ -352,6 +353,22 @@ async def test_add_device_only_on_the_hub(hass: HomeAssistant):
 
 # ---------------------------------------------------------------------------
 # Change a device
+async def test_model_from_sensor_type(hass: HomeAssistant, mock_api):
+    """The device ID's sensor type rules out models of other types.
+
+    MA10300, MA10350 and MA10700 send the same values; 09 is the MA10300's.
+    """
+    result = await _start_hub_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: THERMO_HYGRO}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (subentry,) = result["result"].subentries.values()
+    assert subentry.data[CONF_MODEL_ID] == "MA10300"
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -390,6 +407,15 @@ async def test_change_model_and_name(hass: HomeAssistant, mock_api):
     assert subentry.title == "Basement"
     assert subentry.data[CONF_MODEL_ID] == "MA10350"
     assert hass.states.get(entity_id_for(hass, f"{WATER}water")).state != "unavailable"
+
+
+async def test_change_model_choices_by_sensor_type(hass: HomeAssistant, mock_api):
+    """The model choices are narrowed by the sensor type, too."""
+    entry = await setup_hub(hass, (THERMO_HYGRO, "MA10300"))
+
+    result = await _start_reconfigure(hass, entry, THERMO_HYGRO)
+
+    assert _model_choices(result) == ["MA10300"]
 
 
 async def test_change_offline_device_without_model(hass: HomeAssistant, mock_api):

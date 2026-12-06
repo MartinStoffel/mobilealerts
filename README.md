@@ -41,7 +41,7 @@ One config entry, the hub, holds the devices and gateways as config subentries. 
 
 - Dev container: see [.devcontainer](.devcontainer/readme.md).
 - Tests: `python -m pytest tests`; CI also runs `ruff check`.
-- Manual tests against a mock API server, and the upgrade test procedure: [Manual Testing Scripts](scripts/Manual%20Testing%20Scripts.md).
+- Manual tests with the mock cloud and mock gateways, the upgrade test and tests with real hardware: [Manual testing guide](scripts/Manual%20Testing%20Scripts.md).
 
 ## License
 

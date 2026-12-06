@@ -172,6 +172,29 @@ async def test_compare_reports_each_change(
     assert capsys.readouterr().out.endswith("No differences.\n")
 
 
+def test_compare_expects_the_new_manufacturer(capsys):
+    """3.1's manufacturer "MOBILE-ALERTS" is expected; other changes aren't."""
+
+    def snapshot(manufacturer: str) -> dict:
+        return {
+            "devices": {"mobile_alerts:090005AC99E1": {"manufacturer": manufacturer}}
+        }
+
+    before = snapshot("Mobile Alerts")
+
+    assert registry_snapshot.compare(before, snapshot("MOBILE-ALERTS")) == []
+    assert (
+        registry_snapshot.renamed_manufacturers(before, snapshot("MOBILE-ALERTS")) == 1
+    )
+    assert registry_snapshot.compare(before, snapshot("Someone else")) == [
+        (
+            "devices: ~ mobile_alerts:090005AC99E1 manufacturer: "
+            "'Mobile Alerts' -> 'Someone else'"
+        )
+    ]
+    assert registry_snapshot.compare(snapshot("MOBILE-ALERTS"), before) != []
+
+
 async def test_compare_to_hub(hass: HomeAssistant, hass_storage, mock_api, tmp_path):
     """2.x before, 3.0 after: only the move into the hub; problems are named."""
     entries = [ui_entry(device_id, model) for device_id, _, model in DEVICES]

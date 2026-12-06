@@ -23,6 +23,10 @@ Which config entry and subentry an entity or device belongs to may then
 change; instead the compare checks that every device of a 2.x entry is a
 device of the hub, and that its entities and its device belong to that
 device's subentry. Everything else must stay the same.
+
+Since 3.1 the devices' manufacturer is "MOBILE-ALERTS" instead of "Mobile
+Alerts". That change is expected: it isn't counted as a difference, and the
+compare says how many devices got it.
 """
 
 from __future__ import annotations
@@ -86,6 +90,8 @@ MOVED_FIELDS = {
     "devices": {"config_entries", "config_entries_subentries"},
 }
 HUB_VERSION = 2
+# 3.1 renamed the manufacturer (expected, see the module docstring)
+RENAMED_MANUFACTURER = ("Mobile Alerts", "MOBILE-ALERTS")
 DEVICE_ID_LENGTH = 12
 
 
@@ -225,7 +231,7 @@ def compare(
         for key in sorted(old.keys() & new.keys()):
             for field in sorted((old[key].keys() | new[key].keys()) - ignored):
                 was, now = old[key].get(field), new[key].get(field)
-                if was != now:
+                if was != now and not _renamed(section, field, was, now):
                     label = _label(section, key, new[key])
                     lines.append(f"{section}: ~ {label} {field}: {was!r} -> {now!r}")
 
@@ -238,6 +244,28 @@ def compare(
     if to_hub:
         lines.extend(_check_hub(before, after))
     return lines
+
+
+def _renamed(section: str, field: str, was: Any, now: Any) -> bool:
+    return (
+        section == "devices"
+        and field == "manufacturer"
+        and ((was, now) == RENAMED_MANUFACTURER)
+    )
+
+
+def renamed_manufacturers(before: dict[str, Any], after: dict[str, Any]) -> int:
+    """How many devices got the manufacturer's new name."""
+    old, new = before.get("devices", {}), after.get("devices", {})
+    return sum(
+        _renamed(
+            "devices",
+            "manufacturer",
+            old[key].get("manufacturer"),
+            new[key].get("manufacturer"),
+        )
+        for key in old.keys() & new.keys()
+    )
 
 
 def _check_hub(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
@@ -320,6 +348,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"before: HA {before.get('ha_version')}, {_counts(before)}")
         print(f"after:  HA {after.get('ha_version')}, {_counts(after)}")
         differences = compare(before, after, to_hub=args.to_hub)
+        if renamed := renamed_manufacturers(before, after):
+            print(
+                f"({renamed} device(s) now have the manufacturer "
+                f"{RENAMED_MANUFACTURER[1]}, as expected since 3.1)"
+            )
         if differences:
             print("\n".join(differences))
         elif args.to_hub:

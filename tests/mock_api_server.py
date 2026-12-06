@@ -343,6 +343,8 @@ DRIFT_STEPS = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.4, 0.3, 0.2, 0.1)
 # Only keys that are always real measurements. t2 can be a flag (MA10350
 # water, MA10870 AC power) and must not drift.
 DRIFT_KEYS = ("t1", "h")
+# Values the real API sends as text, e.g. "ws": "0.6" (seen in its answers)
+TEXT_KEYS = ("ws", "wg")
 
 # Longer than the integration's 30 s request timeout.
 DEFAULT_TIMEOUT_DELAY = 35.0
@@ -545,6 +547,9 @@ class MockAPIServer:
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 measurement[key] = round(value + drift, 1)
         self.state.served[device_id] = copy.deepcopy(measurement)
+        for key in TEXT_KEYS:  # as the real API sends them
+            if key in measurement:
+                measurement[key] = str(measurement[key])
         return device_data
 
     async def handle_api(self, request: web.Request) -> web.Response:

@@ -652,8 +652,22 @@ class ColumnCheck:
     time_field: str  # the API field the page shows: "ts" (measured) or "c"
 
 
+def _number(value: Any) -> float | None:
+    """An API value as a number: the cloud sends wind speeds as text."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
 def _match_columns(
-    cells: list[str], measurement: dict[str, Any], keys: list[str]
+    cells: list[str], measurement: dict[str, float], keys: list[str]
 ) -> dict[int, str] | None:
     """The columns of a row holding these API values (None: not this reading)."""
     units = {api_unit(key) for key in keys}
@@ -686,14 +700,13 @@ def check_columns(table: Table, measurement: dict[str, Any]) -> ColumnCheck | No
     repeat, so rows at several offsets are possible: a single one at whole
     hours wins. None: no such row, or no single one.
     """
+    numbers = {
+        key: number
+        for key, value in measurement.items()
+        if api_unit(key) is not None and (number := _number(value)) is not None
+    }
     keys = sorted(
-        (
-            key
-            for key, value in measurement.items()
-            if api_unit(key) is not None
-            and isinstance(value, int | float)
-            and not isinstance(value, bool)
-        ),
+        numbers,
         key=lambda key: KEY_ORDER.index(key) if key in KEY_ORDER else len(KEY_ORDER),
     )
     for time_field in ("ts", "c"):
@@ -706,7 +719,7 @@ def check_columns(table: Table, measurement: dict[str, Any]) -> ColumnCheck | No
             delta = int((time - utc).total_seconds())
             if delta % 900 or abs(delta) > MAX_OFFSET:
                 continue
-            if (columns := _match_columns(cells, measurement, keys)) is not None:
+            if (columns := _match_columns(cells, numbers, keys)) is not None:
                 found.setdefault(delta, columns)
         if len(found) > 1:
             found = {delta: found[delta] for delta in found if delta % 3600 == 0}

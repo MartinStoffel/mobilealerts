@@ -222,6 +222,15 @@ def test_check_columns_cases():
     assert (
         backfill.check_columns(_table([("03.11.2026 14:04:20", row)]), contact) is None
     )
+    # The cloud sends wind speeds as text; other values are no numbers
+    wind = backfill.Table(
+        ["Windgeschwindigkeit", "Böe", "Windrichtung"],
+        [(backfill.page_time("03.11.2026 14:04:20"), ["0,6 m/s", "1,9 m/s", "NO"])],
+    )
+    sent = {"ts": TS, "ws": "0.6", "wg": "1.9", "wd": 2, "ap": "n/a"}
+    assert backfill.check_columns(wind, sent).columns == {0: "ws", 1: "wg"}
+    numbers = [backfill._number(value) for value in (3, 1.5, "0.6", "n/a", None, True)]
+    assert numbers == [3.0, 1.5, 0.6, None, None, None]
 
 
 def _at(minutes: float) -> datetime:
@@ -1055,7 +1064,8 @@ async def test_report(
         "090005AC99E4t1": "sensor.office_temperature",  # disabled
         f"{VIEWER_DEAD_DEVICE}t1": "sensor.old_temperature",  # no API reading
         "0E0005AC9900t1": "sensor.neighbour_temperature",  # not on the phone
-        "0B0005AC99E6ws": "sensor.roof_wind_speed",  # Beaufort in HA
+        "0B0005AC99E6ws": "sensor.roof_wind_speed",  # text from the API, km/h in HA
+        "0B0005AC99E6wg": "sensor.roof_wind_gust",  # Beaufort in HA
         "107EEEB46F00h": "sensor.pond_humidity",  # a sum in HA's statistics
         "107EEEB46F00t2": "sensor.pond_cable",  # no mean in HA's statistics
     }
@@ -1126,7 +1136,29 @@ async def test_report(
         )
     one = {"start": start - timedelta(days=3), "mean": 1, "min": 1, "max": 1}
     async_import_statistics(
-        hass, _metadata("sensor.roof_wind_speed", "Beaufort", None), [one]
+        hass, _metadata("sensor.roof_wind_gust", "Beaufort", None), [one]
+    )
+    # Wind speed in km/h, as Home Assistant shows it in the metric system
+    wind = backfill.hourly_statistics(
+        [
+            (datetime.fromtimestamp(stamp, UTC), values["ws"])
+            for stamp, values in mock_api.viewer_history(
+                "0B0005AC99E6", start.timestamp(), end.timestamp()
+            )
+        ],
+        timedelta(seconds=6 * 1200),
+    )[same]
+    async_import_statistics(
+        hass,
+        _metadata("sensor.roof_wind_speed", "km/h", "speed"),
+        [
+            {
+                "start": same,
+                "mean": wind.mean * 3.6,
+                "min": wind.min * 3.6,
+                "max": wind.max * 3.6,
+            }
+        ],
     )
     async_import_statistics(
         hass,
@@ -1178,6 +1210,7 @@ async def test_report(
     assert results == {
         "sensor.kitchen_temperature": (hours - 2, 1, 1, 0),
         "sensor.kitchen_humidity": (hours, 0, 0, 0),
+        "sensor.roof_wind_speed": (hours - 1, 1, 0, 0),
     }
     assert sorted(report.skipped) == [
         "sensor.garden_rain: rain totals are sums: a later version",
@@ -1188,26 +1221,29 @@ async def test_report(
         "sensor.pond_cable: not an arithmetic mean in HA",
         "sensor.pond_humidity: a sum in HA",
         (
-            "sensor.roof_wind_speed: unit Beaufort in HA, not convertible from the "
+            "sensor.roof_wind_gust: unit Beaufort in HA, not convertible from the "
             "cloud's m/s"
         ),
     ]
-    # Start page, overview, the device's page and its month
-    assert (report.requests, pauses) == (4, [2.0, 2.0, 2.0])
-    (kitchen,) = report.devices
+    # Start page, overview, each device's page and its month
+    assert (report.requests, pauses) == (6, [2.0] * 5)
+    kitchen, roof = report.devices
     assert messages == [
         "Home Assistant: reading entities and statistics",
-        "Home Assistant: 4 entities of 3 sensors to compare, 6 left out",
-        "API: last readings of 3 sensors",
+        "Home Assistant: 5 entities of 4 sensors to compare, 6 left out",
+        "API: last readings of 4 sensors",
         "Website 1/2: start page",
         "Website 2/2: sensor overview",
         "  Alte Station: left out, the API has no reading",
         "  sensor.neighbour_temperature: left out, not on this phone ID",
-        "Website: 1 sensor, 2 requests, one every 2 s (about 6 s)",
-        "Website 3/4: Küche, today's page",
-        f"Website 4/4: Küche, {month:%Y-%m}",
+        "Website: 2 sensors, 4 requests, one every 2 s (about 12 s)",
+        "Website 3/6: Küche, today's page",
+        f"Website 4/6: Küche, {month:%Y-%m}",
         f"  Küche: {len(kitchen.rows)} messages",
-        "Comparing 2 entities with Home Assistant's hours",
+        "Website 5/6: Dach Wind, today's page",
+        f"Website 6/6: Dach Wind, {month:%Y-%m}",
+        f"  Dach Wind: {len(roof.rows)} messages",
+        "Comparing 3 entities with Home Assistant's hours",
     ]
     assert report.offset == timedelta(hours=1)
     text = backfill.format_report(report)
@@ -1227,7 +1263,7 @@ async def test_report(
     )
     assert (
         "Compared in the cloud's units; converted from Home Assistant's: "
-        "sensor.kitchen_temperature (°F)." in text
+        "sensor.kitchen_temperature (°F), sensor.roof_wind_speed (km/h)." in text
     )
     assert VIEWER_PHONE_ID not in text
     assert VENDOR_ID not in text

@@ -161,13 +161,15 @@ def gateway_route(
     on_upload: Callable[[str], None] | None = None,
     on_contact: Callable[[str], None] | None = None,
     on_heard: Callable[[list[GatewayPacket]], None] | None = None,
+    on_answer: Callable[[str, int], None] | None = None,
 ) -> GatewayRoute:
     """What the proxy does with this gateway's uploads.
 
     on_readings gets the decoded sensor messages (types without a known
     layout left out); on_upload is told about every upload (its code);
     on_contact gets the address each upload came from; on_heard gets every
-    decoded sensor message, also of types without a known layout.
+    decoded sensor message, also of types without a known layout; on_answer
+    gets who answered each upload and the HTTP status.
     """
 
     def handle(code: str, body: bytes) -> None:
@@ -191,6 +193,7 @@ def gateway_route(
         upstream_proxy=settings.upstream_proxy,
         on_upload=handle,
         on_contact=on_contact,
+        on_answer=on_answer,
     )
 
 
@@ -217,8 +220,12 @@ async def async_start_gateway(
     on_readings: Callable[[list[Reading]], None],
     on_contact: Callable[[str], None] | None = None,
     on_heard: Callable[[list[GatewayPacket]], None] | None = None,
+    on_upload: Callable[[str], None] | None = None,
+    on_answer: Callable[[str, int], None] | None = None,
 ) -> CALLBACK_TYPE:
     """Take this gateway's uploads; returns the function to stop that.
+
+    The callbacks: see gateway_route.
 
     Raises:
         OSError: the proxy port can't be used
@@ -233,7 +240,14 @@ async def async_start_gateway(
             FORWARD_URL_ENV,
         )
     return server.async_add_gateway(
-        gateway_route(settings, on_readings, on_contact=on_contact, on_heard=on_heard)
+        gateway_route(
+            settings,
+            on_readings,
+            on_upload,
+            on_contact=on_contact,
+            on_heard=on_heard,
+            on_answer=on_answer,
+        )
     )
 
 

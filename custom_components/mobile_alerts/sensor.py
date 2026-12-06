@@ -28,7 +28,9 @@ from .coordinator import (
     async_get_coordinator,
 )
 from .device import DEVICE_MODELS, get_sensor_type_override
-from .entries import device_subentries, ui_device_ids
+from .entries import device_subentries, gateway_subentries, ui_device_ids
+from .gateway_sensor import gateway_entities
+from .gateways import GatewaySettings
 from .models import DeviceConfig
 from .sensor_classes import (
     MobileAlertsACPowerSensor,
@@ -298,3 +300,21 @@ async def async_setup_entry(
     config_entry.runtime_data.add_device_entities = add_device_entities
     for subentry in device_subentries(config_entry):
         add_device_entities(subentry)
+
+    @callback
+    def add_gateway_entities(subentry: ConfigSubentry) -> None:
+        runtime = config_entry.runtime_data
+        settings = GatewaySettings.from_data(subentry.data)
+        add_entities(
+            gateway_entities(
+                settings,
+                subentry.title,
+                runtime.status_of(settings.gateway_id),
+                runtime.heard,
+            ),
+            config_subentry_id=subentry.subentry_id,
+        )
+
+    config_entry.runtime_data.add_gateway_entities = add_gateway_entities
+    for subentry in gateway_subentries(config_entry):
+        add_gateway_entities(subentry)

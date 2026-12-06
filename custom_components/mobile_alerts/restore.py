@@ -72,6 +72,14 @@ class GatewayRestorer:
         self._failed: set[str] = set()
         self._unsub_retry: CALLBACK_TYPE | None = None
 
+    def summary(self) -> dict[str, int]:
+        """How many gateways are listed, being restored, not reached yet."""
+        return {
+            "listed": len(self._gateways),
+            "being_restored": len(self._removed),
+            "not_reached": len(self._failed),
+        }
+
     async def async_load(self) -> None:
         """Read the list."""
         data = await self._store.async_load() or {}

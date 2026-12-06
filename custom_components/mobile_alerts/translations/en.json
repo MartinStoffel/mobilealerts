@@ -208,7 +208,8 @@
         "no_upload": "The gateway took the setting but sent nothing to Home Assistant. Check the address and the port, and that the gateway can reach Home Assistant there: firewall, the router between two networks, Docker (host networking or port forwarding). Its original setting was written back.",
         "put_back_failed": "Setting up the gateway failed, and writing its original setting back failed too (details in the log). Until it has a working setting again, its data reaches neither Home Assistant nor the cloud. Try again.",
         "hub_not_loaded": "Mobile Alerts isn't running (disabled or failed to start).",
-        "unknown_error": "An unexpected error occurred (details in the log)."
+        "unknown_error": "An unexpected error occurred (details in the log).",
+        "other_network": "Home Assistant's address isn't in the gateway's network ({network}). The gateway reaches it only if a router passes its data on (see the manual: gateways in another network). Select Submit again to use this address anyway."
       },
       "abort": {
         "hub_not_loaded": "Mobile Alerts isn't running (disabled or failed to start). Gateways can be added while it runs.",
@@ -310,6 +311,20 @@
       },
       "kp4_count": {
         "name": "Key Press 4 Counter"
+      },
+      "gateway_last_upload": {
+        "name": "Last upload"
+      },
+      "gateway_data_server": {
+        "name": "Data server",
+        "state": {
+          "ok": "Takes the data",
+          "failing": "Not reached or error",
+          "off": "Not passed on"
+        }
+      },
+      "gateway_sensors_heard": {
+        "name": "Sensors heard (last hour)"
       }
     },
     "binary_sensor": {

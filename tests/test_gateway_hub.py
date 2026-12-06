@@ -6,6 +6,7 @@ tests/mock_api_server.py (polling and forwarded uploads).
 """
 
 import asyncio
+import json
 import logging
 import socket
 import struct
@@ -19,16 +20,23 @@ from unittest.mock import AsyncMock
 import pytest
 from homeassistant.config_entries import (
     SOURCE_USER,
+    ConfigEntry,
     ConfigEntryDisabler,
     ConfigEntryState,
     ConfigSubentry,
 )
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult, FlowResultType, InvalidData
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from pytest_homeassistant_custom_component.components.diagnostics import (
+    get_diagnostics_for_config_entry,
+)
 
 from custom_components import mobile_alerts
 from custom_components.mobile_alerts import (
@@ -76,6 +84,7 @@ from tests.mock_gateway import (
     temperature_word,
     type09_block,
 )
+from tests.registry_helpers import device_subentries, get_device
 from tests.setup_helpers import entity_id_for, hub_entry, poll, setup_hub, ui_entry
 
 GW1 = "0A1B2C3D4E01"
@@ -120,9 +129,12 @@ async def lan(
 ) -> AsyncIterator[MockGateways]:
     """Two gateways; the integration talks to them and forwards to the mock."""
     mock = MockGateways.with_gateways(
-        build_config(GW1),
+        # In Home Assistant's network: no warning in "Add gateway"
+        build_config(GW1, ip=LOCAL, netmask="255.0.0.0"),
         build_config(
             GW2,
+            ip="127.0.0.2",
+            netmask="255.0.0.0",
             name="Garage",
             use_proxy=True,
             proxy_host="192.168.1.10",
@@ -249,6 +261,7 @@ async def test_settings_defaults(hass: HomeAssistant, lan: MockGateways) -> None
         "gateway": f"Garage · 803D4E02 · {LOCAL}",
         "proxy": "on, 192.168.1.10:8080",
         "original": "off, 192.168.1.1:8080",
+        "network": "127.0.0.0/8",
     }
 
 
@@ -539,10 +552,70 @@ async def test_hub_not_loaded(hass: HomeAssistant, lan: MockGateways) -> None:
     assert result["reason"] == "hub_not_loaded"
 
 
+async def test_other_network_warned_once(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Home Assistant's address outside the gateway's network: warned once.
+
+    The gateway reaches it only through a router; another address is warned
+    about again.
+    """
+    lan.gateway(GW1).config[:] = build_config(GW1)  # 192.168.1.50/24
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    result = await start_add_gateway(hass, entry)
+    result = await configure(hass, result, {"next_step_id": "discover"})
+    result = await configure(hass, result, {"gateway": GW1})
+    assert result["description_placeholders"]["network"] == "192.168.1.0/24"
+    port = free_port()
+
+    for host in (LOCAL, "10.0.0.9", LOCAL):
+        result = await configure(
+            hass, result, {"proxy_host": host, "proxy_port": port, "forward": True}
+        )
+        assert result["step_id"] == "settings", result
+        assert result["errors"] == {"base": "other_network"}
+
+    result = await submit_settings(hass, result, port)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+
+
+@pytest.mark.parametrize(
+    ("config", "host", "outside"),
+    [
+        (build_config(GW1), "192.168.1.20", False),
+        (build_config(GW1), "192.168.2.20", True),
+        (build_config(GW1), "homeassistant.local", False),
+        (build_config(GW1), "fe80::1", False),
+        (
+            build_config(
+                GW1, use_dhcp=False, fixed_ip="10.1.2.3", netmask="255.255.0.0"
+            ),
+            "10.1.9.9",
+            False,
+        ),
+        (
+            build_config(
+                GW1, use_dhcp=False, fixed_ip="10.1.2.3", netmask="255.255.0.0"
+            ),
+            "192.168.1.20",
+            True,
+        ),
+        # A netmask that isn't one: no network, no warning
+        (build_config(GW1, netmask="255.0.255.0"), "10.0.0.1", False),
+    ],
+)
+def test_outside_gateway_network(config: bytes, host: str, outside: bool) -> None:
+    """Addresses (not names) outside the gateway's own address and netmask."""
+    assert gateway_flow._outside(GatewayConfig.from_bytes(config), host) is outside
+
+
 # --- The hub with gateways -------------------------------------------------
 
 
-def stored_settings(port: int, host: str = LOCAL) -> GatewaySettings:
+def stored_settings(
+    port: int, host: str = LOCAL, *, forward: bool = True
+) -> GatewaySettings:
     """GW1 as "Add gateway" stores it, pointing at port."""
     return GatewaySettings(
         gateway_id=GW1,
@@ -550,7 +623,7 @@ def stored_settings(port: int, host: str = LOCAL) -> GatewaySettings:
         server="www.data199.com",
         proxy_host=LOCAL,
         proxy_port=port,
-        forward=True,
+        forward=forward,
         original=OFF,
     )
 
@@ -574,7 +647,13 @@ def point_at(lan: MockGateways, port: int) -> None:
 
 
 async def _setup_hub_with_gateway(
-    hass: HomeAssistant, lan: MockGateways, port: int, options=None, host=LOCAL
+    hass: HomeAssistant,
+    lan: MockGateways,
+    port: int,
+    options=None,
+    host=LOCAL,
+    *,
+    forward: bool = True,
 ):
     """A hub stored with a gateway subentry, the gateway pointing at port.
 
@@ -584,7 +663,7 @@ async def _setup_hub_with_gateway(
     entry.add_to_hass(hass)
     hass.config_entries.async_update_entry(entry, options=options or {})
     hass.config_entries.async_add_subentry(
-        entry, _gateway_subentry(stored_settings(port, host))
+        entry, _gateway_subentry(stored_settings(port, host, forward=forward))
     )
     point_at(lan, port)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -1740,3 +1819,226 @@ def test_heard_values(measurement: dict, models: list[str], text: str) -> None:
     candidates = [(model_id, DEVICE_MODELS[model_id]) for model_id in models]
 
     assert config_flow._heard_values(measurement, candidates) == text
+
+
+# --- The gateway's device, diagnostics (15c) ---------------------------------
+
+
+def gateway_entity(hass: HomeAssistant, key: str) -> str:
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"gateway_{GW1}_{key}"
+    )
+    assert entity_id is not None, key
+    return entity_id
+
+
+def gateway_device(hass: HomeAssistant, entry: ConfigEntry) -> dr.DeviceEntry | None:
+    return get_device(hass, f"gateway_{GW1}", entry.entry_id)
+
+
+async def test_gateway_device(hass: HomeAssistant, lan: MockGateways, mock_api) -> None:
+    """A gateway is a device with diagnostic sensors, updated with each upload."""
+    port = free_port()
+    entry = await _setup_hub_with_gateway(hass, lan, port)
+    device = gateway_device(hass, entry)
+    assert device.model == "MA10000"
+    assert device.manufacturer == "Mobile Alerts"
+    assert device.name == "Gateway 803D4E01"
+    assert device.serial_number == "803D4E01"
+    assert device.configuration_url == f"http://{LOCAL}/"
+    subentry_id = gateway_subentry(entry).subentry_id
+    assert device_subentries(device, entry.entry_id) == {subentry_id}
+    registry = er.async_get(hass)
+    for key in ("last_upload", "data_server", "sensors_heard"):
+        entity = registry.async_get(gateway_entity(hass, key))
+        assert entity.entity_category is EntityCategory.DIAGNOSTIC
+        assert entity.device_id == device.id
+        assert entity.config_subentry_id == subentry_id
+        assert (
+            hass.states.get(entity.entity_id).state == "unknown"
+            or key == "sensors_heard"
+        )
+    assert hass.states.get(gateway_entity(hass, "sensors_heard")).state == "0"
+
+    before = dt_util.utcnow().replace(microsecond=0)
+    now = int(time.time())
+    await hear(
+        lan,
+        type09_block(SENSOR, now, 1, 22.0, 18.0, 45),
+        type09_block(NEIGHBOUR, now, 1, 21.4, 19.0, 40),
+    )
+    await hass.async_block_till_done()
+
+    last_upload = dt_util.parse_datetime(
+        hass.states.get(gateway_entity(hass, "last_upload")).state
+    )
+    assert last_upload >= before
+    assert hass.states.get(gateway_entity(hass, "data_server")).state == "ok"
+    assert hass.states.get(gateway_entity(hass, "sensors_heard")).state == "2"
+    # The cloud fails: the gateway keeps its data
+    mock_api.state.gateway = "http500"
+    assert not await lan.upload(GW1, type09_block(SENSOR, now + 1, 2, 22.5, 18.0, 45))
+    await hass.async_block_till_done()
+    assert hass.states.get(gateway_entity(hass, "data_server")).state == "failing"
+
+    hass.config_entries.async_remove_subentry(entry, subentry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert gateway_device(hass, entry) is None
+    assert (
+        registry.async_get_entity_id("sensor", DOMAIN, f"gateway_{GW1}_last_upload")
+        is None
+    )
+
+
+async def test_gateway_device_forward_off(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Forwarding off: Home Assistant confirms, the data server isn't asked."""
+    await _setup_hub_with_gateway(hass, lan, free_port(), forward=False)
+
+    assert await upload(lan, 1.5)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(gateway_entity(hass, "data_server")).state == "off"
+
+
+async def test_gateway_changed_keeps_entities(
+    hass: HomeAssistant, lan: MockGateways, mock_api, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Its settings changed: the same entities go on, none is added twice."""
+    port = free_port()
+    entry = await _setup_hub_with_gateway(hass, lan, port)
+    assert await upload(lan, 1.5)
+    await hass.async_block_till_done()
+    assert hass.states.get(gateway_entity(hass, "data_server")).state == "ok"
+
+    hass.config_entries.async_update_subentry(
+        entry,
+        gateway_subentry(entry),
+        data=stored_settings(port, forward=False).as_data(),
+    )
+    await hass.async_block_till_done()
+    assert await upload(lan, 1.6)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(gateway_entity(hass, "data_server")).state == "off"
+    assert "does not generate unique IDs" not in caplog.text
+
+
+async def test_gateway_added_gets_device(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """A gateway added to a running hub gets its device and sensors at once."""
+    entry = await setup_hub(hass, (SENSOR, "MA10300"))
+    port = free_port()
+    point_at(lan, port)
+
+    hass.config_entries.async_add_subentry(
+        entry, _gateway_subentry(stored_settings(port))
+    )
+    await hass.async_block_till_done()
+
+    assert gateway_device(hass, entry) is not None
+    assert await upload(lan, 1.5)
+    await hass.async_block_till_done()
+    assert hass.states.get(gateway_entity(hass, "data_server")).state == "ok"
+
+
+async def test_gateway_device_after_reload(
+    hass: HomeAssistant, lan: MockGateways, mock_api
+) -> None:
+    """Reloaded: the same device and entities, the status starts again."""
+    entry = await _setup_hub_with_gateway(hass, lan, free_port())
+    device_id = gateway_device(hass, entry).id
+    entity_id = gateway_entity(hass, "data_server")
+
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert gateway_device(hass, entry).id == device_id
+    assert gateway_entity(hass, "data_server") == entity_id
+    assert hass.states.get(entity_id).state == "unknown"
+
+
+def test_heard_count() -> None:
+    """Sensors one gateway heard since a time."""
+    heard = HeardSensors()
+    heard.add(GW1, [_packet(SENSOR, 100), _packet(NEIGHBOUR, 200)])
+    heard.add(GW2, [_packet(SENSOR, 300)])
+    now = dt_util.utcnow()
+
+    assert heard.count(GW1, now - timedelta(hours=1)) == 2
+    assert heard.count(GW2, now - timedelta(hours=1)) == 1
+    assert heard.count(GW1, now + timedelta(seconds=1)) == 0
+
+
+@pytest.mark.parametrize(
+    ("answered_by", "status", "state"),
+    [
+        ("data_server", 200, "ok"),
+        ("data_server", 500, "failing"),
+        ("nobody", 502, "failing"),
+        ("home_assistant", 200, "off"),
+    ],
+)
+def test_gateway_status(answered_by: str, status: int, state: str) -> None:
+    """The data server's state from who answered an upload."""
+    gateway_status = coordinator.GatewayStatus()
+    calls: list[None] = []
+    remove = gateway_status.async_add_listener(lambda: calls.append(None))
+
+    gateway_status.uploaded("C0")
+    assert calls == []  # written once the answer is known
+    gateway_status.answered(answered_by, status)
+
+    assert gateway_status.data_server == state
+    assert gateway_status.last_upload is not None
+    assert len(calls) == 1
+    remove()
+    gateway_status.answered(answered_by, status)
+    assert len(calls) == 1
+
+
+async def test_diagnostics(
+    hass: HomeAssistant, lan: MockGateways, mock_api, hass_client
+) -> None:
+    """Diagnostics without gateway IDs, addresses or device IDs."""
+    port = free_port()
+    entry = await _setup_hub_with_gateway(hass, lan, port)
+    later = int(time.time()) + 10  # newer than the cloud's reading
+    await hear(lan, type09_block(SENSOR, later, 1, 22.0, 18.0, 45))
+    await hass.async_block_till_done()
+
+    result = await get_diagnostics_for_config_entry(hass, hass_client, entry)
+
+    text = json.dumps(result)
+    for private in (GW1, "803D4E01", "3D4E01", SENSOR, LOCAL, "192.168.1.1"):
+        assert private not in text, private
+    assert result["devices"] == [{"device": "09-1", "model_id": "MA10300"}]
+    (gateway_info,) = result["gateways"]
+    assert gateway_info == {
+        "gateway": "gateway-1",
+        "host": "**REDACTED**",
+        "server": "www.data199.com",
+        "proxy_host": "**REDACTED**",
+        "proxy_port": port,
+        "forward": True,
+        "original": {"enabled": False, "host": "**REDACTED**", "port": 8080},
+        "running": True,
+        "last_upload": gateway_info["last_upload"],
+        "data_server": "ok",
+        "sensors_heard_last_hour": 1,
+    }
+    assert gateway_info["last_upload"]
+    assert result["gateway_restore"] == {
+        "listed": 1,
+        "being_restored": 0,
+        "not_reached": 0,
+    }
+    (reading,) = result["readings"]
+    assert reading["device"] == "09-1"
+    assert reading["source"] == "gateway"
+    assert reading["measurement"]["t1"] == 22.0
+    assert result["coordinator"]["polling"] is True
+    assert result["sensors_heard"] == 1

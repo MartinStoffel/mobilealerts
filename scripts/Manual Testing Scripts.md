@@ -1093,6 +1093,45 @@ Setup:
 
 9. **Your neighbours.** **Add device** → *Choose from what my gateways hear*. → The sensors around you that aren't set up, with values you can compare with their displays. Your own sensors are not listed (all set up). Close the dialog without adding anything.
 
+### Step 15c — The gateway as a device, diagnostics, network warning (3.1)
+
+New:
+- **Each gateway is a device** (model MA10000) under Mobile Alerts, with three diagnostic sensors:
+  - *Last upload*: when its last upload came.
+  - *Data server*: *Takes the data*, *Not reached or error* (the gateway keeps its data and sends it again), or *Not passed on* (forwarding off). Unknown until the first upload.
+  - *Sensors heard (last hour)*: all sensors it heard, also the neighbours'.
+  - Its **Visit** link opens the gateway's own web page (status, firmware).
+  - Deleting the gateway removes its device.
+- **Diagnostics download** (Mobile Alerts → ⋮ → **Download diagnostics**): options, devices with their models, gateways with their settings and status, the latest readings, the gateway list (counts). Left out: gateway IDs, IP addresses, device IDs (only the type stays: `09-1`) and names.
+- **Network warning in "Add gateway":** if Home Assistant's address isn't in the gateway's network (its own address and netmask), the settings step warns once. Submitting again uses the address anyway (gateways behind a router, like yours).
+
+Setup:
+- Start with `bash scripts/start-ha.sh` → **Mock API**, poll interval 30 s.
+- Run the mock gateways in terminal 2: `python3 tests/mock_gateway.py --host 0.0.0.0 --upload-every 30 --neighbours`.
+- The hub needs device `090005AC99E2` and gateway **803D4E01** (Step 14a, step 3).
+- Restart Home Assistant.
+
+1. `python -m pytest tests` → all pass.
+   - New in `test_gateway_hub.py`: *The gateway's device, diagnostics*, `test_other_network_warned_once`, `test_outside_gateway_network`.
+   - New: `test_gateway_entity_names` in `test_translations.py`.
+2. **The device.** Settings → Devices & services → Mobile Alerts → device **Gateway 803D4E01**.
+   - Model *MA10000*, serial number *803D4E01*.
+   - Diagnostic: *Last upload* within the last 30 seconds, *Data server: Takes the data*, *Sensors heard (last hour): 4* (`090005AC99E2` and the three neighbours).
+3. **Cloud failing.** `curl -s -X POST localhost:8888/control -d '{"gateway": "http500"}'`, wait for an upload. → *Data server: Not reached or error*. `curl -s -X POST localhost:8888/control -d '{"gateway": "ok"}'` → back to *Takes the data* with the next upload.
+4. **Diagnostics.** Mobile Alerts → ⋮ → **Download diagnostics**. Open the file:
+   - `gateways`: `"gateway": "gateway-1"`, `host` and `proxy_host` `**REDACTED**`, `data_server: "ok"`, `sensors_heard_last_hour`.
+   - `devices` and `readings` use `09-1` etc.
+   - Search the file for `0A1B2C3D4E01`, `803D4E01`, `090005AC99E2` and `192.168`. → None of them is in it.
+5. **Network warning.** Delete the gateway and wait until the log says it has its setting back. **Add gateway** → **Search the network** → `803D4E01`. The mock gateway's own address is `192.168.1.50`, netmask `255.255.255.0`.
+   - Change the address to `10.0.0.1` and submit. → The step shows again: *Home Assistant's address isn't in the gateway's network (192.168.1.0/24) …*
+   - Put this machine's address back and submit. → If that address is in 192.168.1.0/24, the gateway is set up. If not, the warning shows once more (a different address); submit again → set up as before.
+6. **Deleted.** Delete the gateway again. → Its device is gone from the device list.
+
+**With your gateway (optional):**
+
+7. **Your device.** Its *Data server* shows *Takes the data*, *Sensors heard* your sensors plus the neighbours'. **Visit** opens its web page.
+8. **The warning.** Your gateway is in another network than Home Assistant, so adding it again would show the warning once. You don't need to re-add it for this.
+
 ---
 
 ## Environment Variables

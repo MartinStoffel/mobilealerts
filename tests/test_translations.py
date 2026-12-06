@@ -18,6 +18,7 @@ from custom_components.mobile_alerts import (
     ISSUE_PORT_IN_USE,
 )
 from custom_components.mobile_alerts.config_flow import HubOptionsFlow
+from custom_components.mobile_alerts.coordinator import DATA_SERVER_STATES
 
 PACKAGE = Path(__file__).parent.parent / "custom_components" / "mobile_alerts"
 LANGUAGE_FILES = [
@@ -182,9 +183,13 @@ GATEWAY_ABORTS = set(re.findall(r'async_abort\(reason="(\w+)"\)', GATEWAY_FLOW))
 
 def test_gateway_reasons_found():
     """The regexes still find the reasons in gateway_flow.py."""
-    assert {"no_answer", "no_upload", "port_in_use", "put_back_failed"} <= (
-        GATEWAY_ERRORS
-    )
+    assert {
+        "no_answer",
+        "no_upload",
+        "port_in_use",
+        "put_back_failed",
+        "other_network",
+    } <= GATEWAY_ERRORS
     assert {"already_configured", "hub_not_loaded"} <= GATEWAY_ABORTS
 
 
@@ -228,3 +233,22 @@ def test_add_gateway_messages(path: Path):
     ):
         assert set(re.findall(r"{(\w+)}", text)) <= {"host", "port"}
     assert "{port}" in texts["error"]["no_answer"]
+    # The settings step offers the gateway's network to the warning
+    assert re.findall(r"{(\w+)}", texts["error"]["other_network"]) == ["network"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        PACKAGE / "strings.json",
+        PACKAGE / "translations" / "en.json",
+        PACKAGE / "translations" / "de.json",
+    ],
+    ids=lambda path: path.name,
+)
+def test_gateway_entity_names(path: Path):
+    """The gateway's diagnostic sensors (3.1; other languages fall back to English)."""
+    sensors = _load(path)["entity"]["sensor"]
+    for key in ("last_upload", "data_server", "sensors_heard"):
+        assert sensors[f"gateway_{key}"]["name"], key
+    assert set(sensors["gateway_data_server"]["state"]) == set(DATA_SERVER_STATES)

@@ -84,6 +84,11 @@ _NOT_FORWARDED: Final = frozenset(
 )
 
 PROXY_SERVERS: Final = "proxy_servers"
+# Who answered an upload: the data server (its answer relayed), Home Assistant
+# (forwarding off), nobody (the data server wasn't reached)
+ANSWERED_BY_DATA_SERVER: Final = "data_server"
+ANSWERED_BY_HOME_ASSISTANT: Final = "home_assistant"
+ANSWERED_BY_NOBODY: Final = "nobody"
 
 
 def local_reply(now: float | None = None) -> bytes:
@@ -106,6 +111,7 @@ class GatewayRoute:
     used for forwarding.
     on_upload: gets the code (CODE_BOOT, CODE_SENSORS, ...) and the body.
     on_contact: gets the address each upload came from.
+    on_answer: gets who answered the upload (ANSWERED_BY_*) and the status.
     """
 
     gateway_id: str
@@ -113,6 +119,7 @@ class GatewayRoute:
     upstream_proxy: str | None
     on_upload: Callable[[str, bytes], None]
     on_contact: Callable[[str], None] | None = None
+    on_answer: Callable[[str, int], None] | None = None
 
 
 class ProxyServer:
@@ -256,13 +263,18 @@ class ProxyServer:
             response = web.Response(
                 body=local_reply(), content_type="application/octet-stream"
             )
-            answered_by = "home_assistant"
+            answered_by = ANSWERED_BY_HOME_ASSISTANT
         elif (forwarded := await self._async_forward(route, request, body)) is None:
             response = web.Response(status=502)
-            answered_by = "nobody"
+            answered_by = ANSWERED_BY_NOBODY
         else:
             response = forwarded
-            answered_by = "data_server"
+            answered_by = ANSWERED_BY_DATA_SERVER
+        if route.on_answer is not None:
+            try:
+                route.on_answer(answered_by, response.status)
+            except Exception:
+                _LOGGER.exception("Error handling the answer to gateway %s", gateway_id)
         if _CAPTURE.isEnabledFor(logging.DEBUG):
             _log_capture(gateway_id, code, request, body, response, answered_by)
         return response

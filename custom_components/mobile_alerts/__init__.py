@@ -200,11 +200,14 @@ async def _async_start_gateway(
 ) -> None:
     """Take a gateway's uploads; cloud polling goes on if that fails."""
     restorer = await async_get_restorer(hass)
+    status = runtime.status_of(settings.gateway_id)
     try:
         stop = await async_start_gateway(
             hass,
             settings,
             runtime.coordinator.add_gateway_readings,
+            on_upload=status.uploaded,
+            on_answer=status.answered,
             on_contact=lambda address: restorer.async_seen(
                 settings.gateway_id, address
             ),
@@ -289,6 +292,9 @@ async def _async_gateways_changed(
             _LOGGER.debug("Gateway %s added to the hub", settings.gateway_id)
             restorer.async_track(settings)
             await _async_start_gateway(hass, runtime, subentry_id, settings)
+            subentry = entry.subentries.get(subentry_id)  # gone meanwhile: None
+            if subentry_id not in before and subentry and runtime.add_gateway_entities:
+                runtime.add_gateway_entities(subentry)
 
 
 async def _async_apply_polling(

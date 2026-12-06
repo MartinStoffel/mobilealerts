@@ -208,7 +208,8 @@
         "no_upload": "Das Gateway hat die Einstellung übernommen, aber nichts an Home Assistant gesendet. Prüfen Sie Adresse und Port und ob das Gateway Home Assistant dort erreicht: Firewall, der Router zwischen zwei Netzwerken, Docker (Host-Netzwerk oder Portweiterleitung). Seine ursprüngliche Einstellung wurde zurückgeschrieben.",
         "put_back_failed": "Das Einrichten des Gateways ist fehlgeschlagen, und auch das Zurückschreiben seiner ursprünglichen Einstellung (Details im Protokoll). Bis es wieder eine funktionierende Einstellung hat, erreichen seine Daten weder Home Assistant noch die Cloud. Versuchen Sie es erneut.",
         "hub_not_loaded": "Mobile Alerts läuft nicht (deaktiviert oder nicht gestartet).",
-        "unknown_error": "Ein unerwarteter Fehler ist aufgetreten (Details im Protokoll)."
+        "unknown_error": "Ein unerwarteter Fehler ist aufgetreten (Details im Protokoll).",
+        "other_network": "Die Adresse von Home Assistant liegt nicht im Netzwerk des Gateways ({network}). Das Gateway erreicht sie nur, wenn ein Router seine Daten weiterleitet (siehe Anleitung: Gateways in einem anderen Netzwerk). Wählen Sie erneut Absenden, um diese Adresse trotzdem zu verwenden."
       },
       "abort": {
         "hub_not_loaded": "Mobile Alerts läuft nicht (deaktiviert oder nicht gestartet). Gateways können hinzugefügt werden, während es läuft.",
@@ -310,6 +311,20 @@
       },
       "kp4_count": {
         "name": "Taste 4 Zähler"
+      },
+      "gateway_last_upload": {
+        "name": "Letzte Übertragung"
+      },
+      "gateway_data_server": {
+        "name": "Datenserver",
+        "state": {
+          "ok": "Nimmt die Daten an",
+          "failing": "Nicht erreicht oder Fehler",
+          "off": "Nicht weitergegeben"
+        }
+      },
+      "gateway_sensors_heard": {
+        "name": "Empfangene Sensoren (letzte Stunde)"
       }
     },
     "binary_sensor": {

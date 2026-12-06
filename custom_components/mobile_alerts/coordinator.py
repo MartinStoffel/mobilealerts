@@ -5,6 +5,7 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Final
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
@@ -24,6 +25,7 @@ from .const import (
     scan_interval_seconds,
 )
 from .local.decoder import GatewayPacket, transmit_period
+from .local.proxy import ANSWERED_BY_DATA_SERVER, ANSWERED_BY_HOME_ASSISTANT
 from .models import SOURCE_GATEWAY, DeviceConfig, Reading
 
 if TYPE_CHECKING:
@@ -352,6 +354,14 @@ class HeardSensors:
         while len(self._heard) > MAX_HEARD:
             del self._heard[next(iter(self._heard))]
 
+    def count(self, gateway_id: str, since: datetime) -> int:
+        """How many sensors this gateway heard since then."""
+        return sum(
+            1
+            for (heard_by, _), sensor in self._heard.items()
+            if heard_by == gateway_id and sensor.heard_at >= since
+        )
+
     def newest_first(self) -> list[HeardSensor]:
         """Each sensor once, with its newest message; newest first."""
         newest: dict[str, HeardSensor] = {}
@@ -362,6 +372,45 @@ class HeardSensors:
         return sorted(
             newest.values(), key=lambda sensor: sensor.packet.received_at, reverse=True
         )
+
+
+# A gateway's data server, as its diagnostic entity shows it
+DATA_SERVER_OK: Final = "ok"  # took the last upload
+DATA_SERVER_FAILING: Final = "failing"  # not reached, or an HTTP error
+DATA_SERVER_OFF: Final = "off"  # forwarding off: Home Assistant answers
+DATA_SERVER_STATES: Final = (DATA_SERVER_OK, DATA_SERVER_FAILING, DATA_SERVER_OFF)
+
+
+class GatewayStatus:
+    """What a gateway's diagnostic entities show; updated with each upload."""
+
+    def __init__(self) -> None:
+        self.last_upload: datetime | None = None
+        self.data_server: str | None = None  # DATA_SERVER_*, None: no upload yet
+        self._listeners: list[CALLBACK_TYPE] = []
+
+    @callback
+    def async_add_listener(self, update: CALLBACK_TYPE) -> CALLBACK_TYPE:
+        """Call update after each upload; returns the function to stop that."""
+        self._listeners.append(update)
+        return lambda: self._listeners.remove(update)
+
+    @callback
+    def uploaded(self, code: str) -> None:
+        """An upload came (its answer follows)."""
+        self.last_upload = dt_util.utcnow()
+
+    @callback
+    def answered(self, answered_by: str, status: int) -> None:
+        """The upload was answered: by whom (ANSWERED_BY_*), with which status."""
+        if answered_by == ANSWERED_BY_HOME_ASSISTANT:
+            self.data_server = DATA_SERVER_OFF
+        elif answered_by == ANSWERED_BY_DATA_SERVER and status == HTTPStatus.OK:
+            self.data_server = DATA_SERVER_OK
+        else:
+            self.data_server = DATA_SERVER_FAILING
+        for update in list(self._listeners):
+            update()
 
 
 @dataclass
@@ -375,7 +424,9 @@ class RuntimeData:
     gateways: the gateways set up (their settings, see gateways.py), by
     subentry id. gateway_stops: by subentry id, the functions that stop
     taking a gateway's uploads. heard: the sensors the gateways hear, for
-    "Add device" (also sensors not in the hub).
+    "Add device" (also sensors not in the hub). gateway_status: by gateway
+    ID, what its diagnostic entities show. add_gateway_entities: set by the
+    sensor platform; adds the entities of a gateway added to the hub.
     """
 
     coordinator: MobileAlertsCoordinator
@@ -384,6 +435,12 @@ class RuntimeData:
     gateways: "dict[str, GatewaySettings]" = field(default_factory=dict)
     gateway_stops: dict[str, CALLBACK_TYPE] = field(default_factory=dict)
     heard: HeardSensors = field(default_factory=lambda: HeardSensors())
+    gateway_status: dict[str, GatewayStatus] = field(default_factory=dict)
+    add_gateway_entities: Callable[[ConfigSubentry], None] | None = None
+
+    def status_of(self, gateway_id: str) -> GatewayStatus:
+        """The gateway's status, kept while the hub is loaded."""
+        return self.gateway_status.setdefault(gateway_id, GatewayStatus())
 
 
 type MobileAlertsConfigEntry = ConfigEntry[RuntimeData]

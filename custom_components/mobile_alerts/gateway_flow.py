@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+from ipaddress import IPv4Address, IPv4Network, ip_interface
 from typing import Any, Final
 
 import voluptuous as vol
@@ -91,6 +92,24 @@ def _valid_proxy_host(host: str) -> bool:
     return 0 < len(host) <= 64 and host.isascii() and " " not in host
 
 
+def _gateway_network(config: GatewayConfig) -> IPv4Network | None:
+    """The gateway's network, from its own address and netmask."""
+    try:
+        return ip_interface(f"{config.ip_address}/{config.netmask}").network
+    except ValueError:
+        return None
+
+
+def _outside(config: GatewayConfig, proxy_host: str) -> bool:
+    """Whether an address (not a name) is outside the gateway's network."""
+    try:
+        address = IPv4Address(proxy_host)
+    except ValueError:
+        return False  # a name, or IPv6 (gateways speak IPv4)
+    network = _gateway_network(config)
+    return network is not None and address not in network
+
+
 class GatewaySubentryFlow(ConfigSubentryFlow):
     """Add a gateway to the hub."""
 
@@ -100,6 +119,9 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
         self._settings: GatewaySettings | None = None
         self._task: asyncio.Task[None] | None = None
         self._error: str | None = None
+        # Accepted after the warning: Home Assistant's address outside the
+        # gateway's network
+        self._other_network: str | None = None
         self._none_found = False
 
     def _hub(self) -> ConfigEntry:
@@ -224,6 +246,10 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
             # The port field takes only 1-65535
             if not _valid_proxy_host(proxy_host):
                 errors[CONF_PROXY_HOST] = "invalid_proxy_host"
+            elif proxy_host != self._other_network and _outside(config, proxy_host):
+                # Works only through a router: say so once, then accept it
+                self._other_network = proxy_host
+                errors["base"] = "other_network"
             else:
                 self._settings = GatewaySettings(
                     gateway_id=config.gateway_id,
@@ -270,6 +296,7 @@ class GatewaySubentryFlow(ConfigSubentryFlow):
                 "gateway": _gateway_label(config),
                 "proxy": str(config.proxy),
                 "original": str(config.saved_proxy or config.proxy),
+                "network": str(_gateway_network(config) or "–"),
             },
         )
 

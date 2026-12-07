@@ -20,6 +20,7 @@ import re
 import socket
 import struct
 from collections import defaultdict
+from datetime import timedelta
 from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
@@ -331,6 +332,12 @@ async def test_replay_updates_entities(
     hass: HomeAssistant, mock_api, monkeypatch: pytest.MonkeyPatch, unload_all
 ) -> None:
     """The real uploads, sent again: forwarded unchanged, entities updated."""
+    # The capture is from 5 December 2026: without this, its messages are more
+    # than a day old from the 7th on and not used (the limit has its own tests)
+    monkeypatch.setattr(
+        "custom_components.mobile_alerts.gateways.MAX_MESSAGE_AGE",
+        timedelta(days=36500),
+    )
     monkeypatch.setenv(
         FORWARD_URL_ENV,
         MobileAlertsApi.API_URL.replace(

@@ -29,6 +29,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import (
+    DistanceConverter,
     PressureConverter,
     SpeedConverter,
     TemperatureConverter,
@@ -40,6 +41,7 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
 
 from custom_components.mobile_alerts import web_viewer
 from custom_components.mobile_alerts.api import MobileAlertsApi
+from tests import mock_api_server
 from tests.mock_api_server import (
     VIEWER_DEAD_DEVICE,
     VIEWER_PHONE_ID,
@@ -498,6 +500,213 @@ async def test_circular_hours_as_home_assistant_computes_them(
         )
 
 
+def test_total_chain():
+    """Rises add up; a dip lowers the sum; below 90 % a new cycle adds itself."""
+    chain = backfill.total_chain(
+        [
+            (_at(20), 105),
+            (_at(0), 100),
+            (_at(40), 102),  # a dip: the total read lower
+            (_at(60), 110),
+            (_at(70), 99),  # exactly 90 %: still a dip
+            (_at(80), 20),  # the counter restarted
+            (_at(90), 25),
+        ]
+    )
+
+    assert chain == [
+        (_at(0), 100, 0),
+        (_at(20), 105, 5),
+        (_at(40), 102, 2),
+        (_at(60), 110, 10),
+        (_at(70), 99, -1),
+        (_at(80), 20, 19),
+        (_at(90), 25, 24),
+    ]
+    assert backfill.total_chain([]) == []
+
+
+def test_hourly_totals():
+    """Each hour's total and sum at its end; held through hours without messages."""
+    chain = backfill.total_chain([(_at(10), 5), (_at(70), 6), (_at(200), 7)])
+
+    assert backfill.hourly_totals(chain, _at(240)) == {
+        _at(0): (5, 0),
+        _at(60): (6, 1),
+        _at(120): (6, 1),
+        _at(180): (7, 2),
+    }
+    # A message on the hour counts for the hour it starts
+    chain = backfill.total_chain([(_at(0), 1), (_at(60), 2)])
+    assert backfill.hourly_totals(chain, _at(120)) == {_at(0): (1, 0), _at(60): (2, 1)}
+    assert backfill.hourly_totals([], _at(60)) == {}
+
+
+def _rain(
+    ha_totals: dict[datetime, tuple[float, float]],
+    missing: list[datetime],
+    differing: tuple[datetime, ...] = (),
+) -> "backfill.Entity":
+    """A rain entity: the cloud's total rises by 1 an hour, 10 at 10:30 to 14 at 14:30."""
+    entity = backfill.Entity("sensor.rain", "150005AC99E5", "r", "mm")
+    entity.chain = backfill.total_chain(
+        [(_at(30 + 60 * n), 10.0 + n) for n in range(5)]
+    )
+    entity.covered = _at(300)
+    entity.ha_totals = ha_totals
+    hours = backfill.hourly_totals(entity.chain, entity.covered)
+    entity.missing_hours = {hour: Stat(*[hours[hour][0]] * 3) for hour in missing}
+    entity.differences = [
+        (hour, Stat(*[hours[hour][0]] * 3), Stat(*[ha_totals[hour][0]] * 3))
+        for hour in differing
+    ]
+    return entity
+
+
+def _hour(n: int) -> datetime:
+    return _at(60 * (n - 10))
+
+
+def test_sum_rows():
+    """Imported sums continue Home Assistant's: the rain per hour stays right."""
+    # The last hour of Home Assistant's before, else its first after
+    entity = _rain({_hour(12): (12.0, 100.0)}, [_hour(n) for n in (10, 11, 13, 14)])
+    assert backfill.sum_rows(entity) == {
+        _hour(10): (10.0, 98.0),
+        _hour(11): (11.0, 99.0),
+        _hour(13): (13.0, 101.0),
+        _hour(14): (14.0, 102.0),
+    }
+    # An hour that differs isn't one to continue from; overwritten, it continues
+    entity = _rain(
+        {_hour(12): (12.0, 100.0), _hour(13): (20.0, 500.0)},
+        [_hour(n) for n in (10, 11, 14)],
+        differing=(_hour(13),),
+    )
+    assert backfill.sum_rows(entity)[_hour(14)] == (14.0, 102.0)
+    assert backfill.sum_rows(entity, overwrite=True) == {
+        _hour(10): (10.0, 98.0),
+        _hour(11): (11.0, 99.0),
+        _hour(13): (13.0, 101.0),
+        _hour(14): (14.0, 102.0),
+    }
+    # Only hours that differ: those then, as they stay
+    entity = _rain(
+        {_hour(12): (20.0, 300.0), _hour(13): (20.0, 500.0)},
+        [_hour(n) for n in (10, 11, 14)],
+        differing=(_hour(12), _hour(13)),
+    )
+    assert backfill.sum_rows(entity) == {
+        _hour(10): (10.0, 298.0),
+        _hour(11): (11.0, 299.0),
+        _hour(14): (14.0, 501.0),
+    }
+    # All overwritten: the last, which Home Assistant's later hours continue
+    assert backfill.sum_rows(entity, overwrite=True) == {
+        _hour(10): (10.0, 497.0),
+        _hour(11): (11.0, 498.0),
+        _hour(12): (12.0, 499.0),
+        _hour(13): (13.0, 500.0),
+        _hour(14): (14.0, 501.0),
+    }
+    # Home Assistant's rain between its hours differs (98 mm in hour 13):
+    # each hour continues the one before, so that stays in Home Assistant's
+    entity = _rain(
+        {_hour(10): (10.0, 100.0), _hour(13): (13.0, 200.0)},
+        [_hour(n) for n in (11, 12, 14)],
+    )
+    assert backfill.sum_rows(entity) == {
+        _hour(11): (11.0, 101.0),
+        _hour(12): (12.0, 102.0),
+        _hour(14): (14.0, 201.0),
+    }
+    # Home Assistant's total within the tolerance: the cloud's rain counts
+    entity = _rain({_hour(14): (14.1, 200.0)}, [_hour(13)])
+    assert backfill.sum_rows(entity) == {_hour(13): (13.0, 199.0)}
+
+
+def test_sum_rows_outside_the_clouds_totals():
+    """Home Assistant's hours before the cloud's first total or after the last read."""
+    # 9.0 at 9:00, 10.0 at 10:30: 1 mm of rain in between
+    entity = _rain({_hour(8): (9.0, 50.0)}, [_hour(10), _hour(11)])
+    assert backfill.sum_rows(entity) == {
+        _hour(10): (10.0, 51.0),
+        _hour(11): (11.0, 52.0),
+    }
+    # A counter restart in between: the new cycle's whole total
+    entity = _rain({_hour(8): (100.0, 50.0)}, [_hour(10)])
+    assert backfill.sum_rows(entity) == {_hour(10): (10.0, 60.0)}
+    # After the range: 14.0 at 14:30, 14.5 at 16:00
+    entity = _rain({_hour(15): (14.5, 300.0)}, [_hour(10), _hour(14)])
+    assert backfill.sum_rows(entity) == {
+        _hour(10): (10.0, 295.5),
+        _hour(14): (14.0, 299.5),
+    }
+    # ... and the counter restarted
+    entity = _rain({_hour(15): (2.0, 300.0)}, [_hour(14)])
+    assert backfill.sum_rows(entity) == {_hour(14): (14.0, 298.0)}
+
+
+def test_import_rows_of_sums():
+    """Totals and sums in Home Assistant's unit; a sum has no offset."""
+    entity = _rain({_hour(12): (12.0, 100.0)}, [_hour(13)])
+    entity.conversion = (0.1, 5.0)  # invented: an offset to show it isn't added
+
+    assert backfill.import_rows(entity) == [
+        {"start": _hour(13).isoformat(), "state": 13.0 * 0.1 + 5.0, "sum": 101.0 * 0.1}
+    ]
+
+
+async def test_sums_as_home_assistant_computes_them(
+    recorder_mock, hass: HomeAssistant, freezer
+):
+    """Home Assistant's own compiler gives the same totals and sums per hour."""
+    assert await async_setup_component(hass, "sensor", {})
+    attributes = {
+        "state_class": "total_increasing",
+        "unit_of_measurement": "mm",
+        "device_class": "precipitation",
+    }
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    # A total before the first hour, rain, a dip, a restarted counter, and
+    # an hour without messages
+    seconds = (-587, 125, 900, 1410, 2941, 3600, 4082, 6030, 6909)
+    values = (10.0, 10.258, 10.516, 10.258, 10.774, 11.032, 0.258, 0.516, 0.774)
+    samples = []
+    for second, value in zip(seconds, values, strict=True):
+        moment = hour + timedelta(seconds=second)
+        freezer.move_to(moment)
+        hass.states.async_set("sensor.rain", str(value), attributes)
+        await hass.async_block_till_done()
+        samples.append((moment, value))
+    await async_wait_recording_done(hass)
+    freezer.move_to(hour + timedelta(hours=3, minutes=1))
+    for window in range(36):
+        do_adhoc_statistics(hass, start=hour + window * backfill.WINDOW)
+    await async_wait_recording_done(hass)
+
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        hour + timedelta(hours=3),
+        {"sensor.rain"},
+        "hour",
+        None,
+        {"state", "sum"},
+    )
+    ours = backfill.hourly_totals(
+        backfill.total_chain(samples), hour + timedelta(hours=3)
+    )
+
+    assert len(rows["sensor.rain"]) == 3
+    for row in rows["sensor.rain"]:
+        total, running = ours[datetime.fromtimestamp(row["start"], UTC)]
+        assert (total, running) == pytest.approx((row["state"], row["sum"]))
+
+
 def test_months():
     """What the cloud keeps: 90 days, 18 months for Pro sensors."""
     now = datetime(2026, 12, 6, 15, tzinfo=UTC)
@@ -654,8 +863,8 @@ def test_offset_most_devices_agree():
 class _HomeAssistant:
     """Answers statistics queries from a list of hourly rows, as HA filters them."""
 
-    def __init__(self, rows: list[dict]) -> None:
-        self.rows = rows
+    def __init__(self, rows: list[dict] | dict[str, list[dict]]) -> None:
+        self.rows = rows  # the same for every entity, or by entity
         self.queries: list[dict] = []
 
     async def async_command(self, command: str, **fields):
@@ -663,10 +872,16 @@ class _HomeAssistant:
         start, end = (
             datetime.fromisoformat(fields[name]) for name in ("start_time", "end_time")
         )
+        (statistic_id,) = fields["statistic_ids"]
+        rows = (
+            self.rows.get(statistic_id, [])
+            if isinstance(self.rows, dict)
+            else self.rows
+        )
         return {
-            fields["statistic_ids"][0]: [
+            statistic_id: [
                 row
-                for row in self.rows
+                for row in rows
                 if start <= datetime.fromtimestamp(row["start"] / 1000, UTC) < end
             ]
         }
@@ -755,6 +970,98 @@ async def test_compare_within_what_the_cloud_keeps():
         '("---" 5, "Sensorfehler (Kabel " 4, "OFL" 3, "" 2, "50,0%" 1, …)'
     ) in backfill.format_report(report)
     assert "sensor.attic_humidity: no column on the page has its values" in text
+
+
+async def test_compare_rain():
+    """Rain: totals exact from the flips, from the hours the cloud keeps."""
+    now = datetime(2026, 12, 6, 15, 20, tzinfo=UTC)
+    rain = backfill.Entity(
+        "sensor.rain", "1500CAFE0001", "r", "mm", unit_class="distance"
+    )
+    flips = backfill.Entity("sensor.rain_flips", "1500CAFE0001", "rf", "flips")
+    broken = backfill.Entity("sensor.broken_rain", "1500CAFE0002", "r", "mm")
+    broken_flips = backfill.Entity(
+        "sensor.broken_rain_flips", "1500CAFE0002", "rf", "flips"
+    )
+    page = datetime(2026, 9, 7, 16, 50, tzinfo=UTC)  # the page's clock: UTC+1
+    devices = {
+        "1500CAFE0001": backfill.Device(
+            "1500CAFE0001",
+            "Garden",
+            [rain, flips],
+            months=[date(2026, 9, 1)],
+            rows={
+                page + timedelta(minutes=minutes): [cell]
+                for minutes, cell in (
+                    (0, "10,1 mm"),  # before 16:00, from when the cloud keeps
+                    (40, "10,3 mm"),
+                    (100, "10,6 mm"),
+                    (35000, "11,1 mm"),  # October (e.g. today's page): not read
+                )
+            },
+            columns=["Regen"],
+            check=backfill.ColumnCheck({0: "r"}, timedelta(hours=1), "ts"),
+            flips_from_rain=True,
+        ),
+        "1500CAFE0002": backfill.Device(  # every total unreadable
+            "1500CAFE0002",
+            "Broken",
+            [broken, broken_flips],
+            months=[date(2026, 9, 1)],
+            rows={page: ["---"]},
+            columns=["Regen"],
+            check=backfill.ColumnCheck({0: "r"}, timedelta(hours=1), "ts"),
+            flips_from_rain=True,
+        ),
+    }
+    report = backfill.Report(UTC, now.replace(minute=0) - timedelta(hours=2), {})
+    report.tolerances = {"mm": 0.3, "flips": 1.0}
+    report.offset = timedelta(hours=1)
+    report.entities = [rain, flips, broken, broken_flips]
+    start, end = (
+        datetime(2026, 9, 7, 16, tzinfo=UTC),
+        datetime(2026, 9, 30, 23, tzinfo=UTC),
+    )
+    own = {
+        "start": datetime(2026, 9, 7, 17, tzinfo=UTC).timestamp() * 1000,
+        "state": 10.578,
+        "sum": 5.0,
+    }
+    later = {  # after the range: to continue from, not compared
+        "start": datetime(2026, 10, 2, 10, tzinfo=UTC).timestamp() * 1000,
+        "state": 11.094,
+        "sum": 6.0,
+    }
+    hass = _HomeAssistant({"sensor.rain": [own, later], "sensor.broken_rain": [own]})
+
+    await backfill._async_compare(hass, report, devices, now)
+
+    assert report.entities == [rain, broken]
+    assert report.skipped == [
+        "sensor.rain_flips: no hours in HA to continue its sum from",
+        "sensor.broken_rain_flips: no column on the page has its values",
+    ]
+    # 10,1 mm on the page: 39 flips of 0.258 mm
+    assert rain.chain == [
+        (page - timedelta(hours=1), 10.062, 0.0),
+        (page - timedelta(minutes=20), 10.32, pytest.approx(0.258)),
+        (page + timedelta(minutes=40), 10.578, pytest.approx(0.516)),
+    ]
+    assert rain.covered == end
+    assert len(rain.ha_totals) == 2
+    hours = int((end - start).total_seconds() // 3600)
+    assert (rain.missing, rain.same, rain.differs, rain.ha_only) == (hours - 1, 1, 0, 0)
+    assert min(rain.missing_hours) == start
+    assert (broken.missing, broken.same, broken.ha_only) == (0, 0, 1)
+    assert hass.queries[0] == {
+        "type": "recorder/statistics_during_period",
+        "start_time": "2026-09-07T16:00:00+00:00",
+        "end_time": "2026-12-06T13:00:00+00:00",  # Home Assistant's later hours too
+        "statistic_ids": ["sensor.rain"],
+        "period": "hour",
+        "types": ["state", "sum"],
+        "units": {"distance": "mm"},
+    }
 
 
 async def test_hours_compared():
@@ -1280,7 +1587,8 @@ async def test_report(
         "090005AC99E2t1": "sensor.kitchen_temperature",
         "090005AC99E2h": "sensor.kitchen_humidity",
         "090005AC99E2t2": "sensor.kitchen_cable",  # no statistics yet
-        "150005AC99E5r": "sensor.garden_rain",
+        "150005AC99E5r": "sensor.garden_rain",  # no sum in HA's statistics
+        "150005AC99E5rf": "sensor.garden_rain_flips",  # a sum and a mean in HA
         "090005AC99E4t1": "sensor.office_temperature",  # disabled
         f"{VIEWER_DEAD_DEVICE}t1": "sensor.old_temperature",  # no API reading
         "0E0005AC9900t1": "sensor.neighbour_temperature",  # not on the phone
@@ -1397,6 +1705,16 @@ async def test_report(
         _metadata("sensor.pond_cable", "°C", "temperature", mean=False),
         [{"start": one["start"], "state": 1.0}],
     )
+    async_import_statistics(
+        hass,
+        _metadata("sensor.garden_rain", "mm", "distance", mean=False),
+        [{"start": one["start"], "state": 1.0}],
+    )
+    async_import_statistics(
+        hass,
+        _metadata("sensor.garden_rain_flips", None, None, has_sum=True),
+        [{**one, "sum": 1.0, "state": 1.0}],
+    )
     await async_wait_recording_done(hass)
     client = await hass_client_no_auth()
     pauses = []
@@ -1441,7 +1759,8 @@ async def test_report(
         "sensor.roof_wind_direction": (hours - 1, 1, 0, 0),
     }
     assert sorted(report.skipped) == [
-        "sensor.garden_rain: rain totals are sums: a later version",
+        "sensor.garden_rain: not a sum in HA",
+        "sensor.garden_rain_flips: not a sum in HA",
         "sensor.kitchen_cable: no statistics in HA yet",
         "sensor.neighbour_temperature: not on this phone ID",
         "sensor.office_temperature: disabled",
@@ -1458,7 +1777,7 @@ async def test_report(
     kitchen, roof = report.devices
     assert messages == [
         "Home Assistant: reading entities and statistics",
-        "Home Assistant: 6 entities of 4 sensors to compare, 6 left out",
+        "Home Assistant: 6 entities of 4 sensors to compare, 7 left out",
         "API: last readings of 4 sensors",
         "Website 1/2: start page",
         "Website 2/2: sensor overview",
@@ -1488,8 +1807,8 @@ async def test_report(
         f" ({report.time_zone}):" in text
     )
     assert (
-        "Same: mean, min and max within °C 0.2, % 1, hPa 0.3, ppm 10, m/s 0.3, ° 10."
-        in text
+        "Same: mean, min and max within °C 0.2, % 1, hPa 0.3, ppm 10, m/s 0.3, ° 10,"
+        " mm 0.3, flips 1." in text
     )
     assert (
         f"sensor.kitchen_temperature {differs.astimezone(report.time_zone):%Y-%m-%d %H:%M}"
@@ -1665,6 +1984,212 @@ async def test_report(
     assert len(connections) == 1
 
 
+async def test_rain(
+    recorder_mock,
+    hass: HomeAssistant,
+    mock_api,
+    hass_client_no_auth,
+    hass_access_token,
+    monkeypatch,
+):
+    """Rain: totals compared at the hour's end; imported sums continue HA's."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    assert await async_setup_component(hass, "config", {})
+    mock_api.history_period = 1200
+    registry = er.async_get(hass)
+    for unique_id, entity_id in (
+        ("150005AC99E5r", "sensor.garden_rain"),
+        ("150005AC99E5rf", "sensor.garden_rain_flips"),
+    ):
+        registry.async_get_or_create(
+            "sensor", "mobile_alerts", unique_id, suggested_object_id=entity_id[7:]
+        )
+    now = dt_util.utcnow()
+    this_month = now.date().replace(day=1)
+    month = (this_month - timedelta(days=1)).replace(day=1)
+    start = datetime(month.year, month.month, 1, tzinfo=UTC) - timedelta(hours=1)
+    end = min(
+        datetime(this_month.year, this_month.month, 1, tzinfo=UTC) - timedelta(hours=1),
+        now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=2),
+    )
+    hours = int((end - start).total_seconds() // 3600)
+
+    def cloud_flips():
+        """The cloud's flips: each hour's count at its end, and their sum."""
+        history = mock_api.viewer_history(
+            "150005AC99E5", start.timestamp(), end.timestamp()
+        )
+        chain = backfill.total_chain(
+            [
+                (datetime.fromtimestamp(stamp, UTC), values["rf"])
+                for stamp, values in history
+            ]
+        )
+        return chain[0][1], backfill.hourly_totals(chain, end)
+
+    def inches(mm):
+        return mm / 25.4
+
+    _, flips = cloud_flips()
+    assert len(flips) == hours
+    same, differs = start + timedelta(hours=10), start + timedelta(hours=20)
+    rain = {
+        hour: (count * 0.258, running * 0.258)
+        for hour, (count, running) in flips.items()
+    }
+    # Home Assistant's own hours in inches: two as the cloud has them, one
+    # that differs, all with its own sums
+    own = {
+        same: (rain[same][0], 100.0),
+        same + backfill.HOUR: (
+            rain[same + backfill.HOUR][0],
+            100.0 + rain[same + backfill.HOUR][1] - rain[same][1],
+        ),
+        differs: (rain[differs][0] + 5.0, 500.0),
+    }
+    async_import_statistics(
+        hass,
+        _metadata("sensor.garden_rain", "in", "distance", mean=False, has_sum=True),
+        [
+            {"start": hour, "state": inches(total), "sum": inches(running)}
+            for hour, (total, running) in own.items()
+        ],
+    )
+    # The flips: only an hour older than the cloud keeps
+    flips_metadata = _metadata(
+        "sensor.garden_rain_flips", None, None, mean=False, has_sum=True
+    )
+    async_import_statistics(
+        hass,
+        flips_metadata,
+        [{"start": start - timedelta(days=200), "state": 1.0, "sum": 1.0}],
+    )
+    await async_wait_recording_done(hass)
+    client = await hass_client_no_auth()
+
+    async def sleep(_seconds):
+        pass
+
+    options = backfill.Options(
+        ha_url=str(client.make_url("/")),
+        token=hass_access_token,
+        phone_id=VIEWER_PHONE_ID,
+        web_url=web_viewer.WEB_URL,
+        api_url=MobileAlertsApi.API_URL,
+        first_month=month,
+        last_month=month,
+        devices=frozenset({"150005AC99E5"}),
+    )
+
+    def results(report):
+        return {
+            entity.entity_id: (entity.missing, entity.same, entity.differs)
+            for entity in report.entities
+            if not entity.ha_only  # Home Assistant's hours outside the range
+        }
+
+    report = await backfill.async_report(options, now=now, sleep=sleep)
+    assert results(report) == {"sensor.garden_rain": (hours - 3, 2, 1)}
+    assert report.skipped == [
+        "sensor.garden_rain_flips: no hours in HA to continue its sum from"
+    ]
+
+    # Its last hour before the range, one flip below the cloud's first
+    first, _ = cloud_flips()
+    own_first = first - 1
+    before = start - timedelta(hours=2)
+    async_import_statistics(
+        hass, flips_metadata, [{"start": before, "state": own_first, "sum": 40.0}]
+    )
+    await async_wait_recording_done(hass)
+    report = await backfill.async_report(options, now=now, sleep=sleep)
+    assert results(report) == {
+        "sensor.garden_rain": (hours - 3, 2, 1),
+        "sensor.garden_rain_flips": (hours, 0, 0),
+    }
+    text = backfill.format_report(report)
+    assert "    Regen -> sensor.garden_rain, sensor.garden_rain_flips" in text
+    ((hour, cloud, ha),) = report.entities[0].differences
+    assert (hour, ha.mean) == (differs, pytest.approx(cloud.mean + 5.0))
+    local = differs.astimezone(report.time_zone)
+    assert (
+        f"  sensor.garden_rain {local:%Y-%m-%d %H:%M}:"
+        f" cloud {cloud.mean:g}, HA {ha.mean:g} (total)"
+    ) in text
+    assert "  Rain: the total at the hour's end. Imported hours continue" in text
+    assert "sensor.garden_rain (in)" in text
+    assert text.endswith(
+        f"To import: {2 * hours - 3} missing hours of 2 entities."
+        " Hours that differ stay as they are (--overwrite replaces them)."
+    )
+
+    assert await backfill.async_import(options, report) == 2 * hours - 3
+    await async_wait_recording_done(hass)
+
+    async def stored():
+        rows = await get_instance(hass).async_add_executor_job(
+            statistics_during_period,
+            hass,
+            before,
+            end,
+            {"sensor.garden_rain", "sensor.garden_rain_flips"},
+            "hour",
+            None,
+            {"state", "sum"},
+        )
+        return {
+            entity_id: {
+                datetime.fromtimestamp(row["start"], UTC): (row["state"], row["sum"])
+                for row in entity_rows
+            }
+            for entity_id, entity_rows in rows.items()
+        }
+
+    # Every hour's rain is the cloud's: the sums continue Home Assistant's
+    # hour before the range and its hour 10, which stay as they were
+    first, flips = cloud_flips()
+    rows = await stored()
+    base = 100.0 - flips[same][1] * 0.258
+    assert len(rows["sensor.garden_rain"]) == hours
+    for hour, (count, running) in flips.items():
+        total, running_mm = own.get(hour, (count * 0.258, base + running * 0.258))
+        assert rows["sensor.garden_rain"][hour] == pytest.approx(
+            (inches(total), inches(running_mm))
+        ), hour
+        assert rows["sensor.garden_rain_flips"][hour] == pytest.approx(
+            (count, 40.0 + first - own_first + running)
+        ), hour
+    assert rows["sensor.garden_rain_flips"][before] == (own_first, 40.0)
+
+    # A second run: nothing missing; overwritten, the hour that differs
+    # continues the hour before it
+    report = await backfill.async_report(options, now=now, sleep=sleep)
+    assert results(report) == {
+        "sensor.garden_rain": (0, hours - 1, 1),
+        "sensor.garden_rain_flips": (0, hours, 0),
+    }
+    assert await backfill.async_import(options, report, overwrite=True) == 1
+    await async_wait_recording_done(hass)
+    _, flips = cloud_flips()
+    count, running = flips[differs]
+    assert (await stored())["sensor.garden_rain"][differs] == pytest.approx(
+        (inches(count * 0.258), inches(base + running * 0.258))
+    )
+    report = await backfill.async_report(options, now=now, sleep=sleep)
+    assert results(report) == {
+        "sensor.garden_rain": (0, hours, 0),
+        "sensor.garden_rain_flips": (0, hours, 0),
+    }
+
+    # The API's flips aren't its total / 0.258: none from the page's totals
+    monkeypatch.setattr(mock_api_server, "RAIN_PER_FLIP", 0.3)
+    report = await backfill.async_report(options, now=now, sleep=sleep)
+    assert [entity.entity_id for entity in report.entities] == ["sensor.garden_rain"]
+    assert report.skipped == [
+        "sensor.garden_rain_flips: no column on the page has its values"
+    ]
+
+
 def test_arguments():
     """Months, devices, tolerances and the pause from the command line."""
     arguments = backfill.parse_arguments(
@@ -1804,9 +2329,17 @@ def test_conversions_are_home_assistants():
     """The import converts as Home Assistant converts its statistics."""
     converters = {
         converter.UNIT_CLASS: converter
-        for converter in (PressureConverter, SpeedConverter, TemperatureConverter)
+        for converter in (
+            DistanceConverter,
+            PressureConverter,
+            SpeedConverter,
+            TemperatureConverter,
+        )
     }
     for cloud_unit, (unit_class, units) in backfill.CONVERTIBLE.items():
+        if unit_class is None:  # the rain's flip count: no unit
+            assert units == {None: (1.0, 0.0)}
+            continue
         converter = converters[unit_class]
         assert cloud_unit in units
         for unit, (factor, offset) in units.items():

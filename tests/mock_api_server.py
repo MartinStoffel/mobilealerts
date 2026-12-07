@@ -240,7 +240,7 @@ TEST_DEVICES: dict[str, dict[str, Any]] = {
             "lb": False,  # Low battery
             "sc": True,  # Status change
             "t1": 4.1,  # Temperature in celsius
-            "r": 254.646,  # Total rainfall in mm (never resets)
+            "r": 254.646,  # Total rainfall in mm (never resets), at RAIN_EPOCH
             "rf": 987,  # Rain flip counter (never resets) - 1 flip = 0.258mm
             "rr": 0.258,  # Rain rate in mm (this update interval)
         },
@@ -300,6 +300,11 @@ WEB_MODES = ("ok", "blocked", "busy", "down", "changed")
 # history, one message every HISTORY_PERIOD seconds on a daily wave.
 VIEWER_UTC_OFFSET = timedelta(hours=1)
 HISTORY_PERIOD = 420
+# Rain: one flip every 3 hours, on the hour (UTC 0:00, 3:00, …), in the API's
+# readings and the history alike; the listed flips are those of RAIN_EPOCH
+RAIN_FLIP_SECONDS = 3 * 3600
+RAIN_EPOCH = 1_767_225_600  # 2026-01-01 00:00 UTC
+RAIN_PER_FLIP = 0.258  # mm
 VIEWER_PRO_TYPES = frozenset({0x01, 0x08, 0x09, 0x0B, 0x0E})
 VIEWER_STANDARD_DAYS = 90
 VIEWER_PRO_DAYS = 548  # 18 months
@@ -318,9 +323,11 @@ VIEWER_COLUMNS: dict[str, tuple[str, str, float]] = {  # label, unit, wave
     "wg": ("Böe", " km/h", 1.5),
     "wd": ("Windrichtung", "", 0.0),
     "r": ("Regen", " mm", 0.0),
-    "rf": ("Wippenschläge", "", 0.0),
+    "rf": ("", "", 0.0),  # in the history only
     "w": ("Kontakt", "", 0.0),
 }
+# Not on the pages: the real site shows a rain gauge's total, not its flips
+VIEWER_NOT_SHOWN = frozenset({"rf"})
 # Wind directions: "Norden" as on the real site; east, south and west by analogy
 VIEWER_DIRECTIONS = (
     "Norden",
@@ -451,6 +458,12 @@ def _viewer_overview(phone_id: str) -> str:
     return _viewer_page(sensors, menu)
 
 
+def _rain(values: dict[str, Any], moment: float) -> None:
+    """A rain gauge's flips and total at a moment."""
+    values["rf"] += int((moment - RAIN_EPOCH) // RAIN_FLIP_SECONDS)
+    values["r"] = round(values["rf"] * RAIN_PER_FLIP, 3)
+
+
 def _viewer_cell(model: str | None, key: str, value: Any) -> str:
     """A value as the device page shows it: "21,3 C", "45,0%", text for flags."""
     if (model, key) in VIEWER_TEXT_VALUES:
@@ -460,8 +473,6 @@ def _viewer_cell(model: str | None, key: str, value: Any) -> str:
     if key == "wd":  # 0-15 from north, as words (the page is German)
         return VIEWER_DIRECTIONS[int(value) % 16]
     unit = VIEWER_COLUMNS[key][1]
-    if key == "rf":
-        return f"{int(value)}{unit}"
     if unit == " km/h":  # wind speeds: the API sends m/s
         value *= 3.6
     return f"{value:.1f}".replace(".", ",") + unit
@@ -561,6 +572,8 @@ class MockAPIServer:
         measurement["idx"] = measurement.get("idx", 0) + self.state.poll_count
         measurement["ts"] = now - 5  # measured shortly before ...
         measurement["c"] = now  # ... it was received by the server
+        if "rf" in measurement:
+            _rain(measurement, measurement["ts"])
         measurement["lb"] = low_battery
         drift = DRIFT_STEPS[self.state.poll_count % len(DRIFT_STEPS)]
         for key in DRIFT_KEYS:
@@ -800,8 +813,9 @@ class MockAPIServer:
         """A device's messages from start to end (UTC seconds), oldest first.
 
         Invented: one every history_period seconds on a daily wave around the
-        device's values, within what the cloud keeps. Ends with the device's
-        last reading from the API, if it was asked for.
+        device's values, within what the cloud keeps; rain as the API's,
+        a flip every RAIN_FLIP_SECONDS. Ends with the device's last reading
+        from the API, if it was asked for.
         """
         device = TEST_DEVICES[device_id]
         now = time.time()
@@ -826,6 +840,8 @@ class MockAPIServer:
                 for key, value in device["measurement"].items()
                 if key in VIEWER_COLUMNS
             }
+            if "rf" in values:
+                _rain(values, stamp)
             history.append((float(stamp), values))
             stamp += period
         if served and start <= served["ts"] < end:
@@ -866,6 +882,7 @@ class MockAPIServer:
             key
             for key in VIEWER_COLUMNS
             if key in (TEST_DEVICES.get(device_id) or {}).get("measurement", {})
+            and key not in VIEWER_NOT_SHOWN
         ]
         rows = []
         if device_id in TEST_DEVICES:

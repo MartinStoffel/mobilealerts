@@ -15,9 +15,9 @@ It shows a report first: which hours Home Assistant is missing and which differ.
   - CO2;
   - wind speed and gusts;
   - wind direction in degrees, averaged as angles (see below).
+- **Rain:** *Rain Quantity Total* (mm) and *Rain Counter Total* (flips). Their hourly statistics are the total at the hour's end and a running sum, from which Home Assistant shows the rain per hour, day or month (see [Rain](#rain)).
 - **Not filled:**
   - **The detailed history** (every single value). Home Assistant has no way to add it afterwards, and deletes it after 10 days anyway.
-  - **Rain** (its statistics are running totals): not yet.
   - **Battery, last seen, contacts, water and power:** these have no statistics.
 - **How far back:** as far as the cloud keeps data, which the MOBILE-ALERTS website states:
   - 90 days;
@@ -57,7 +57,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 | `--from 2026-09`, `--to 2026-11` | Only these months (default: everything the cloud keeps) |
 | `--device 0300…` | Only this sensor; repeat it for several |
 | `--pause 5` | Seconds between two requests to the website (default 1, at least 1) |
-| `--tolerance C=0.3` | When an hour counts as the same: units `C`, `%`, `hPa`, `ppm`, `m/s`, `deg` (defaults 0.2, 1, 0.3, 10, 0.3, 10) |
+| `--tolerance C=0.3` | When an hour counts as the same: units `C`, `%`, `hPa`, `ppm`, `m/s`, `deg`, `mm`, `flips` (defaults 0.2, 1, 0.3, 10, 0.3, 10, 0.3, 1) |
 | `--overwrite` | Also replace the hours that differ with the cloud's |
 | `--yes` | Import without asking |
 
@@ -76,7 +76,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 
    One request every 1–2 seconds: 3–5 minutes for 17 sensors with everything the cloud keeps, 1–2 minutes for one month.
 4. **Checks each sensor's page:** it looks for the API's last reading among the rows. That shows which column holds which value, and the time offset the website uses for its times. A sensor whose last reading isn't found is left out.
-5. **Computes the hourly mean, min and max** the way Home Assistant does, and compares them with Home Assistant's hours.
+5. **Computes the hourly mean, min and max** the way Home Assistant does, and compares them with Home Assistant's hours. For rain: the total at each hour's end.
 6. **Imports the missing hours** (with `--overwrite` also those that differ), if you say so: in the unit of Home Assistant's statistics for that entity (e.g. km/h), with Home Assistant's own settings for it, which stay unchanged. Home Assistant writes them within seconds.
 
 ## After the import
@@ -93,14 +93,29 @@ With `--overwrite`, the hours that differ get the cloud's values; hours within t
 - hours with cloud polling, where Home Assistant noted values up to 10 minutes late or missed some (a wind sensor that sends every 7 minutes);
 - wind direction, to replace Home Assistant's arithmetic means with angle means.
 
+Overwritten rain hours continue Home Assistant's sum from the hour before them, as missing ones do.
+
 The cloud's hour isn't always the better one: if the cloud missed messages that Home Assistant got (e.g. through the local gateway while the cloud couldn't be reached), the hour is less complete there. Look at the report's largest differences first; `--device`, `--from` and `--to` limit what's overwritten. Home Assistant's 5-minute statistics of the last 10 days and its detailed history keep its own values.
+
+## Rain
+
+Home Assistant keeps two numbers per hour for a rain entity: the **total** at the hour's end and a **sum** that grows by the rain of each hour. Graphs of the rain per hour, day or month show how much the sum changed.
+
+- **From the website:** it shows the rain total in mm, rounded to 0.1. The script takes the exact total from the number of flips (0.258 mm each), and from them the *Rain Counter Total* too: the website doesn't show the flips. This needs the API's last reading to have flips × 0.258 = total; otherwise the counter is left out (*no column on the page has its values*).
+- **Compared:** the total at the hour's end, within 0.3 mm (about one flip) or 1 flip.
+- **Imported:** each hour's total, and a sum that continues Home Assistant's own: the sum of Home Assistant's hour before it plus the cloud's rain in between. Home Assistant's own hours stay as they are, so the rain per hour is right on both sides, also in the hour where Home Assistant's own hours begin.
+- **Before Home Assistant's first hour**, the sums are lower than its first one, and can be below 0. That's fine: only the changes count. Don't show the sum itself in a graph; use the change.
+- **Needs:** at least one hour of the entity in Home Assistant, within what the cloud keeps or later, to continue from. Without one, the entity is left out (*no hours in HA to continue its sum from*); run the script again once Home Assistant has an hour.
+- **A counter restart:** a total below 90 % of the one before counts as a new start of the counter, as Home Assistant counts it.
+- **Where Home Assistant's rain differs from the cloud's** between two of its own hours (e.g. a restarted counter while it wasn't running), the difference stays in Home Assistant's own hour.
+- **To see it:** a **Statistics graph** card with the entity, stat type *Change*, chart type *Bar*, period *Day*. A Utility Meter helper doesn't show imported hours: it counts only while it runs.
 
 ## The report
 
 - **Devices:** per sensor, its name from the app, the number of messages and months read, and which column went to which entity. *Cells that can't be read* are values the website shows as text, e.g. a sensor error. They are left out; the report shows the 5 most frequent texts with their count.
 - **Hours** per entity, compared from … to … (in Home Assistant's time zone, as the header says):
   - **missing**: the cloud has the hour, Home Assistant doesn't;
-  - **same**: mean, min and max within the tolerance;
+  - **same**: mean, min and max within the tolerance (rain: the total at the hour's end);
   - **differs**: both have the hour, with different values;
   - **HA only**: Home Assistant has the hour, the cloud doesn't (e.g. a gap in the cloud's data).
 
@@ -110,9 +125,9 @@ The cloud's hour isn't always the better one: if the cloud missed messages that 
   - With cloud polling, Home Assistant sees only the newest message every 10 minutes. A sensor that sends more often, e.g. the wind sensor every 7 minutes, has messages Home Assistant never gets.
   - Home Assistant wasn't running for part of the hour.
   - After an outage of local gateway mode, Home Assistant got only each sensor's newest message.
-- **Units:** the hours are compared in the cloud's units (°C, %, hPa, ppm, m/s). If Home Assistant keeps an entity's statistics in another unit, e.g. wind speed in km/h (its default in the metric system) or temperatures in °F, Home Assistant converts them for the comparison; the report names those entities. Beaufort has no fixed conversion: such entities are left out.
+- **Units:** the hours are compared in the cloud's units (°C, %, hPa, ppm, m/s, mm). If Home Assistant keeps an entity's statistics in another unit, e.g. wind speed in km/h (its default in the metric system) or temperatures in °F, Home Assistant converts them for the comparison; the report names those entities. Beaufort has no fixed conversion: such entities are left out.
 - **Wind direction:** the website shows it as a word ("Nordost", "Norden"); the script turns it into degrees (45°) and averages the angles as Home Assistant does for angles: 350° and 10° make 0° (north), not 180°. The integration's *Wind Direction (Degrees)* entity has ordinary statistics, so Home Assistant's own hours for it are arithmetic means: hours with wind around north differ, and the cloud's are the right ones there. Imported hours are the angle means.
-- **Left out:** entities and why.
+- **Left out:** entities and why, e.g. *disabled*, *no statistics in HA yet*, *not a sum in HA* (a rain entity whose statistics aren't totals).
 - **Pages without the API's last reading:** for each sensor whose page the script couldn't match, what the API sent and the page's columns and newest rows. It contains no IDs: paste it in a bug report.
 - **To import:** the number of missing hours (with `--overwrite` also those that differ), or *Nothing to import.*
 

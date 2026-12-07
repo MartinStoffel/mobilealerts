@@ -69,7 +69,7 @@ The integration reads the cloud every 10 minutes. `start-ha.sh` asks for a short
 
 **Phone ID** `123456789012`: the mock also plays the website that **Choose from my phone ID** reads (`MOBILE_ALERTS_WEB_URL`). Any other phone ID is unknown. Like the real website, it answers HTTP 403 to requests without a browser User-Agent.
 
-It also serves each sensor's page with its history (`/Home/MeasurementDetails`), which `scripts/backfill_statistics.py` reads ([4.11](#411-statistics-from-the-cloud)): invented messages every 7 minutes on a daily wave, as far back as the real cloud keeps them (90 days, 18 months for the Pro types 01, 08, 09, 0B, 0E), page times in UTC+01:00, wind speeds in km/h (the API sends m/s, as text) and wind directions as words (*Ostsüdost*), as on the real website. The newest message is the one the mock's API last answered.
+It also serves each sensor's page with its history (`/Home/MeasurementDetails`), which `scripts/backfill_statistics.py` reads ([4.11](#411-statistics-from-the-cloud)): invented messages every 7 minutes on a daily wave, as far back as the real cloud keeps them (90 days, 18 months for the Pro types 01, 08, 09, 0B, 0E), page times in UTC+01:00, wind speeds in km/h (the API sends m/s, as text), wind directions as words (*Ostsüdost*) and rain as a total in mm without the flips, as on the real website. The rain gauge `150005AC99E5` gets one flip (0.258 mm) every 3 hours, on the hour in UTC (0:00, 3:00, …), in the API's readings and the history alike. The newest message is the one the mock's API last answered.
 
 **Faults and states** (`/control`), while Home Assistant runs:
 
@@ -560,7 +560,7 @@ Check:
    - *Page times are UTC+01:00, the time measured.*
    - Each device with its name from the mock's phone list, e.g. *Küche*, and its columns, e.g. `Temperatur -> sensor.…_temperature`.
    - *Hours from … to …* (Home Assistant's time zone) per entity, from the start of last month until 2 hours ago: mostly *missing*; the hours Home Assistant ran *same* or *differs* (the mock's history is invented apart from its live values).
-   - *Left out*: e.g. rain entities (*rain totals are sums: a later version*), disabled entities.
+   - *Left out*: e.g. disabled entities, entities without statistics yet.
    - The last report line: *To import: N missing hours of M entities.*, plus *Hours that differ stay as they are (--overwrite replaces them).* if any differ.
    - The phone ID isn't in the output: add `2>&1 | grep -c 123456789012` → `0`.
    - The request log (the one-liner in [1](#the-mock-cloud)): one `POST /` (the overview), then `/Home/MeasurementDetails`, all *browser*, at least 1 s apart.
@@ -578,6 +578,11 @@ Check:
    - Run it again → *missing* 0 everywhere, the imported hours *same*, *Nothing to import.*, no question. Where hours differ, the line adds *Hours that differ stay as they are (--overwrite replaces them).*
    - `--yes` → no question (only to see it: nothing is missing any more).
 6. **Overwrite.** Run it with `--overwrite` → *To import: 0 missing hours and N hours that differ (overwritten), of M entities.*; the question says the same. `y` → per entity *… N hours imported (N overwritten)*, then *Imported N hours into Home Assistant, N of them overwritten.* Run it again → *differs* 0, *Nothing to import.*
+7. **Rain.** Add the rain gauge `150005AC99E5` (*Garten Regen*) and wait 3 hours or more (Home Assistant's first full hour, plus the 2 hours not compared); then run it with `--device 150005AC99E5 --from <last month>`.
+   - The report: `Regen -> sensor.…_rain_quantity_total, sensor.…_rain_counter_total` (the counter from the rain total), the units `mm` and `flips`, the note *Rain: the total at the hour's end. Imported hours continue Home Assistant's sum; …*. The hours Home Assistant ran are *same*.
+   - Before that: both are left out with *no hours in HA to continue its sum from*.
+   - Import with `y`. A **Statistics graph** card with both entities, stat type *Change*, chart type *Bar*, period *Day*, last month and this → 2.064 mm and 8 flips each full day, also before the device was added, and no jump on the day Home Assistant's own hours begin. With period *Hour*: 0.258 mm in the hours that start at 0:00, 3:00, … UTC, 0 otherwise.
+   - Run it again → *Nothing to import.*
 
 ---
 
@@ -644,6 +649,7 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
    At the question, Enter → *Not imported.*
 2. **Import.** Make a backup of Home Assistant (**Settings → System → Backups**). Run it again and answer `y`. → *Imported N hours into Home Assistant.* A **Statistics graph** card (period *hour*) or the History panel for last month shows the hours Home Assistant was missing. A third run → *missing* 0, *Nothing to import.*
    - **Overwrite** (with a month where hours differ, e.g. the month Home Assistant started): add `--overwrite` → the report's *To import* and the question name the hours that differ; `y` → *…, N of them overwritten.* A run after it → *differs* 0.
+   - **Rain:** the rain gauge's *Rain Quantity Total* and *Rain Counter Total* are compared too (`Regen -> …` lists both). After the import, a **Statistics graph** card with them, stat type *Change*, chart type *Bar*, period *Day* → the days before Home Assistant had the gauge show rain where the app's history does, and the day its own hours begin has no jump.
 3. The website's **Aktionslog** (menu after entering the phone ID): no new entry for the run (December 2026: 7 runs, none listed).
 4. Don't post the output publicly: it holds your entity IDs and sensor names.
 

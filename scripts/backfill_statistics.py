@@ -14,8 +14,9 @@ What it does:
    cloud keeps 90 days, 18 months for Pro sensors (types 01, 08, 09, 0B, 0E).
 3. Finds the columns and the page's time offset by looking for the device's
    last reading from the documented API among the rows.
-4. Computes hourly mean, min and max the way Home Assistant does, and compares
-   them with Home Assistant's hours: missing, same, differs, HA only.
+4. Computes hourly mean, min and max the way Home Assistant does (for rain:
+   the total at the hour's end and a running sum), and compares them with
+   Home Assistant's hours: missing, same, differs, HA only.
 5. Imports the missing hours (recorder/import_statistics), in the unit and
    with the metadata of Home Assistant's own statistics; with --overwrite
    also the hours that differ, replacing Home Assistant's.
@@ -36,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import calendar
 import cmath
 import contextlib
@@ -89,6 +91,7 @@ RECENT_HOURS = 2  # Home Assistant may still be compiling these hours
 HOLD_PERIODS = 6  # a reading counts for at most 6 send intervals of its sensor
 MAX_OFFSET = 14 * 3600  # seconds between page time and UTC, at most
 WINDOW = timedelta(minutes=5)  # Home Assistant's short-term statistics
+HOUR = timedelta(hours=1)
 
 # Values of the integration's entities with a mean, by entity key (the unique
 # ID is device ID + key), with their unit on the page and in the API.
@@ -155,11 +158,13 @@ DIRECTIONS: dict[str, float] = {
 # The page writes north as "Norden" (seen in December 2026); east, south and
 # west likely the same way
 DIRECTIONS |= {f"{name}en": DIRECTIONS[name] for name in ("nord", "ost", "süd", "west")}
-# Entities with statistics this version leaves out, and why
-LATER_KEYS: dict[str, str] = {
-    "r": "rain totals are sums: a later version",
-    "rf": "rain flip counts are sums: a later version",
-}
+# Values of the integration's entities with a sum (state class
+# total_increasing), with their unit on the page: the rain total, and its
+# flip counter, which the page doesn't show (the cloud's total is flips x
+# 0.258 mm, checked on the API's last reading)
+SUM_KEYS: dict[str, str] = {"r": "mm", "rf": "flips"}
+RAIN_PER_FLIP = 0.258  # mm
+RESET_RATIO = 0.9  # a total below 90 % of the one before: Home Assistant's reset
 DEFAULT_TOLERANCES: dict[str, float] = {
     "°C": 0.2,
     "%": 1.0,
@@ -167,6 +172,8 @@ DEFAULT_TOLERANCES: dict[str, float] = {
     "ppm": 10.0,
     "m/s": 0.3,
     "°": 10.0,
+    "mm": 0.3,
+    "flips": 1.0,
 }
 # Units Home Assistant's statistics can have for a cloud unit: its unit class
 # (Home Assistant converts its statistics to the cloud's unit for the
@@ -200,6 +207,8 @@ CONVERTIBLE: dict[str, tuple[str, dict[str, tuple[float, float]]]] = {
             "ft/s": (1 / 0.3048, 0.0),
         },
     ),
+    "mm": ("distance", {"mm": (1.0, 0.0), "cm": (0.1, 0.0), "in": (1 / 25.4, 0.0)}),
+    "flips": (None, {None: (1.0, 0.0)}),  # a count: no unit in Home Assistant
 }
 # Units as the page shows them: the API's unit and the factor to it (the
 # website shows wind speeds in km/h, the API sends m/s)
@@ -922,6 +931,60 @@ def _hour_mean(means: list[complex], circular: bool) -> float:
     return statistics.fmean(mean.real for mean in means)
 
 
+def total_chain(
+    samples: list[tuple[datetime, float]],
+) -> list[tuple[datetime, float, float]]:
+    """The cloud's totals with a running sum, as Home Assistant sums them.
+
+    Each total adds its rise to the sum; a total below 90 % of the one before
+    starts a new cycle (the counter restarted) and adds itself, as Home
+    Assistant compiles a total_increasing sensor. The sum starts at 0.
+    Returns (time, total, sum), oldest first.
+    """
+    chain = []
+    running = 0.0
+    previous: float | None = None
+    for time, total in sorted(samples):
+        if previous is not None:
+            running += _rise(previous, total)
+        chain.append((time, total, running))
+        previous = total
+    return chain
+
+
+def _rise(previous: float, total: float) -> float:
+    """What a total adds to the sum after the one before."""
+    return total if total < RESET_RATIO * previous else total - previous
+
+
+def _chain_at(
+    chain: list[tuple[datetime, float, float]], moment: datetime
+) -> tuple[datetime, float, float] | None:
+    """The chain's last point before a moment."""
+    index = bisect.bisect_left(chain, moment, key=lambda point: point[0])
+    return chain[index - 1] if index else None
+
+
+def hourly_totals(
+    chain: list[tuple[datetime, float, float]], end: datetime
+) -> dict[datetime, tuple[float, float]]:
+    """Each hour's total at its end and the sum then, from the first to `end`.
+
+    A total holds until the next: a rain gauge sends now and then (days
+    apart while dry), and Home Assistant keeps its last state meanwhile.
+    """
+    hours: dict[datetime, tuple[float, float]] = {}
+    if not chain:
+        return hours
+    hour = chain[0][0].replace(minute=0, second=0, microsecond=0)
+    while hour < end:
+        point = _chain_at(chain, hour + HOUR)
+        assert point is not None
+        hours[hour] = point[1:]
+        hour += HOUR
+    return hours
+
+
 def hold_time(times: list[datetime]) -> timedelta:
     """How long a reading counts: 6 times the sensor's usual send interval."""
     gaps = [
@@ -970,6 +1033,11 @@ class Entity:
     differs: int = 0
     ha_only: int = 0
     differences: list[tuple[datetime, Stat, Stat]] = field(default_factory=list)
+    # Sums (rain): the cloud's totals with their running sum, up to `covered`,
+    # and Home Assistant's hourly total and sum, in the cloud's unit
+    chain: list[tuple[datetime, float, float]] = field(default_factory=list)
+    covered: datetime | None = None
+    ha_totals: dict[datetime, tuple[float, float]] = field(default_factory=dict)
 
     @property
     def missing(self) -> int:
@@ -989,6 +1057,7 @@ class Device:
     columns: list[str] = field(default_factory=list)
     check: ColumnCheck | None = None
     unreadable: Counter[str] = field(default_factory=Counter)  # by cell text
+    flips_from_rain: bool = False  # the API's flip count is its total / 0.258
 
 
 @dataclass
@@ -1072,13 +1141,12 @@ async def _async_read_home_assistant(
         if options.devices and device_id not in options.devices:
             continue
         entity_id = entry["entity_id"]
-        if key in LATER_KEYS:
-            report.skipped.append(f"{entity_id}: {LATER_KEYS[key]}")
-        elif key in MEAN_KEYS:
-            if entry.get("disabled_by"):
-                report.skipped.append(f"{entity_id}: disabled")
-            else:
-                candidates.append(Entity(entity_id, device_id, key, MEAN_KEYS[key]))
+        if (unit := MEAN_KEYS.get(key) or SUM_KEYS.get(key)) is None:
+            continue
+        if entry.get("disabled_by"):
+            report.skipped.append(f"{entity_id}: disabled")
+        else:
+            candidates.append(Entity(entity_id, device_id, key, unit))
     if not candidates:
         return report
     metadata = {
@@ -1091,11 +1159,14 @@ async def _async_read_home_assistant(
     for entity in candidates:
         item = metadata.get(entity.entity_id)
         unit = item and item.get("statistics_unit_of_measurement")
+        mean_type = item and item.get("mean_type", 1 if item.get("has_mean") else 0)
         if item is None:
             report.skipped.append(f"{entity.entity_id}: no statistics in HA yet")
-        elif item.get("has_sum"):
+        elif entity.key in SUM_KEYS and not (item.get("has_sum") and mean_type == 0):
+            report.skipped.append(f"{entity.entity_id}: not a sum in HA")
+        elif entity.key in MEAN_KEYS and item.get("has_sum"):
             report.skipped.append(f"{entity.entity_id}: a sum in HA")
-        elif item.get("mean_type", 1 if item.get("has_mean") else 0) != 1:
+        elif entity.key in MEAN_KEYS and mean_type != 1:
             report.skipped.append(f"{entity.entity_id}: not an arithmetic mean in HA")
         else:
             unit_class, units = CONVERTIBLE.get(
@@ -1216,6 +1287,10 @@ async def _async_read_device(
     )
     if device.check is None:
         return "its last reading from the API isn't on the page (columns unchecked)"
+    rain, flips = (_number(measurement.get(key)) for key in ("r", "rf"))
+    device.flips_from_rain = (
+        rain is not None and flips is not None and round(rain / RAIN_PER_FLIP) == flips
+    )
     return None
 
 
@@ -1296,44 +1371,107 @@ async def _async_compare(
                     device.unreadable[cells[index]] += 1  # e.g. a sensor error
                 else:
                     samples.setdefault(key, []).append((utc, parsed[0]))
+        if device.flips_from_rain and "r" in samples:
+            # The page rounds the total; the flips give it exactly, as the API
+            flips = [
+                (time, round(total / RAIN_PER_FLIP)) for time, total in samples["r"]
+            ]
+            samples["rf"] = flips
+            samples["r"] = [
+                (time, round(count * RAIN_PER_FLIP, 3)) for time, count in flips
+            ]
         for entity in list(device.entities):
-            if entity.key not in device.check.columns.values():
-                report.entities.remove(entity)
-                report.skipped.append(
-                    f"{entity.entity_id}: no column on the page has its values"
-                )
+            if entity.key not in device.check.columns.values() and not (
+                entity.key == "rf" and "rf" in samples
+            ):
+                _drop(report, entity, "no column on the page has its values")
                 continue
-            cloud = {
-                hour: stat
-                for hour, stat in hourly_statistics(
-                    samples.get(entity.key, []), hold, circular=entity.key in ANGLE_KEYS
-                ).items()
-                if start <= hour < end
-            }
-            ha = await _async_ha_hours(hass, entity, start, end)
+            if entity.key in SUM_KEYS:
+                span = oldest.replace(minute=0, second=0, microsecond=0) + HOUR
+                entity.chain = total_chain(
+                    [
+                        (time, total)
+                        for time, total in samples.get(entity.key, [])
+                        if time < end
+                    ]
+                )
+                entity.covered = end
+                entity.ha_totals = await _async_ha_totals(
+                    hass, entity, span, report.until
+                )
+                if not entity.ha_totals:
+                    _drop(report, entity, "no hours in HA to continue its sum from")
+                    continue
+                cloud = {
+                    hour: Stat(total, total, total)
+                    for hour, (total, _) in hourly_totals(entity.chain, end).items()
+                    if start <= hour
+                }
+                ha = {
+                    hour: Stat(total, total, total)
+                    for hour, (total, _) in entity.ha_totals.items()
+                    if start <= hour < end
+                }
+            else:
+                cloud = {
+                    hour: stat
+                    for hour, stat in hourly_statistics(
+                        samples.get(entity.key, []),
+                        hold,
+                        circular=entity.key in ANGLE_KEYS,
+                    ).items()
+                    if start <= hour < end
+                }
+                ha = await _async_ha_hours(hass, entity, start, end)
             _compare(entity, cloud, ha, report.tolerances[entity.unit])
 
 
-async def _async_ha_hours(
-    hass: HomeAssistant, entity: Entity, start: datetime, until: datetime
-) -> dict[datetime, Stat]:
-    """Home Assistant's hourly statistics of an entity, in its statistics unit."""
+def _drop(report: Report, entity: Entity, why: str) -> None:
+    report.entities.remove(entity)
+    report.skipped.append(f"{entity.entity_id}: {why}")
+
+
+async def _async_ha_rows(
+    hass: HomeAssistant,
+    entity: Entity,
+    start: datetime,
+    until: datetime,
+    types: list[str],
+) -> list[dict[str, Any]]:
+    """Home Assistant's hourly statistics of an entity, in the cloud's unit."""
     query: dict[str, Any] = {
         "start_time": start.isoformat(),
         "end_time": until.isoformat(),
         "statistic_ids": [entity.entity_id],
         "period": "hour",
-        "types": ["mean", "min", "max"],
+        "types": types,
     }
     if entity.unit_class:
         query["units"] = {entity.unit_class: entity.unit}
     result = await hass.async_command("recorder/statistics_during_period", **query)
-    hours = {}
-    for row in result.get(entity.entity_id, []):
-        if None in (row.get("mean"), row.get("min"), row.get("max")):
-            continue
-        hours[_time(row["start"])] = Stat(row["mean"], row["min"], row["max"])
-    return hours
+    return [
+        row
+        for row in result.get(entity.entity_id, [])
+        if None not in (row.get(name) for name in types)
+    ]
+
+
+async def _async_ha_hours(
+    hass: HomeAssistant, entity: Entity, start: datetime, until: datetime
+) -> dict[datetime, Stat]:
+    """Home Assistant's hourly mean, min and max of an entity."""
+    rows = await _async_ha_rows(hass, entity, start, until, ["mean", "min", "max"])
+    return {
+        _time(row["start"]): Stat(row["mean"], row["min"], row["max"]) for row in rows
+    }
+
+
+async def _async_ha_totals(
+    hass: HomeAssistant, entity: Entity, start: datetime, until: datetime
+) -> dict[datetime, tuple[float, float]]:
+    """Home Assistant's hourly total and sum of an entity (rain)."""
+    rows = await _async_ha_rows(hass, entity, start, until, ["state", "sum"])
+    return {_time(row["start"]): (row["state"], row["sum"]) for row in rows}
 
 
 def _time(value: float | str) -> datetime:
@@ -1396,7 +1534,7 @@ def import_metadata(entity: Entity) -> dict[str, Any]:
     """
     item = entity.metadata
     metadata: dict[str, Any] = {
-        "has_sum": False,
+        "has_sum": bool(item.get("has_sum")),
         "name": item.get("name"),
         "source": item.get("source") or "recorder",
         "statistic_id": entity.entity_id,
@@ -1405,7 +1543,7 @@ def import_metadata(entity: Entity) -> dict[str, Any]:
     if "mean_type" in item:
         metadata["mean_type"] = item["mean_type"]
     else:
-        metadata["has_mean"] = True
+        metadata["has_mean"] = bool(item.get("has_mean"))
     if "unit_class" in item:
         metadata["unit_class"] = item["unit_class"]
     return metadata
@@ -1431,9 +1569,68 @@ def import_counts(report: Report, overwrite: bool = False) -> tuple[int, int, in
     )
 
 
+def sum_rows(
+    entity: Entity, overwrite: bool = False
+) -> dict[datetime, tuple[float, float]]:
+    """The hours to import of a sum (rain): total and sum, continuing Home Assistant's.
+
+    An hour's sum is the sum of one of Home Assistant's own hours (the last
+    before it, or the first after it for hours before Home Assistant's
+    first) plus the rain in between by the cloud's totals. Home Assistant's
+    hours stay as they are, so the rain per hour is right on both sides;
+    hours before Home Assistant's first get lower sums, also below 0. Hours
+    that differ count only where no others are: all of them if they stay,
+    else the last (Home Assistant's later hours continue from it).
+    """
+    hours = hours_to_import(entity, overwrite)
+    differing = {hour for hour, _, _ in entity.differences}
+    anchors = sorted(
+        (hour, totals)
+        for hour, totals in entity.ha_totals.items()
+        if hour not in differing
+    )
+    if not anchors:
+        anchors = sorted(entity.ha_totals.items())
+        if overwrite:
+            anchors = anchors[-1:]
+    anchor_hours = [hour for hour, _ in anchors]
+    rows = {}
+    for hour, stat in sorted(hours.items()):
+        index = bisect.bisect_left(anchor_hours, hour)
+        anchor, (total, running) = anchors[index - 1] if index else anchors[0]
+        point = _chain_at(entity.chain, hour + HOUR)
+        assert point is not None
+        rows[hour] = (stat.mean, running - _cloud_sum(entity, anchor, total) + point[2])
+    return rows
+
+
+def _cloud_sum(entity: Entity, hour: datetime, total: float) -> float:
+    """The cloud's running sum at the end of one of Home Assistant's hours."""
+    assert entity.covered is not None
+    end = hour + HOUR
+    if (point := _chain_at(entity.chain, end)) is None:
+        # Before the cloud's first total: back from it
+        _, first, running = entity.chain[0]
+        return running - _rise(total, first)
+    if end > entity.covered:
+        # After what was read: on from its last total with Home Assistant's
+        _, last, running = entity.chain[-1]
+        return running + _rise(last, total)
+    return point[2]
+
+
 def import_rows(entity: Entity, overwrite: bool = False) -> list[dict[str, Any]]:
     """The hours to import, in the unit of Home Assistant's statistics."""
     factor, offset = entity.conversion
+    if entity.key in SUM_KEYS:
+        return [
+            {
+                "start": hour.isoformat(),
+                "state": total * factor + offset,
+                "sum": running * factor,
+            }
+            for hour, (total, running) in sorted(sum_rows(entity, overwrite).items())
+        ]
     return [
         {
             "start": hour.isoformat(),
@@ -1566,7 +1763,8 @@ def format_report(report: Report, overwrite: bool = False) -> str:
             names = [
                 entity.entity_id
                 for entity in device.entities
-                if entity.key == key and entity.entity_id in entity_ids
+                if entity.entity_id in entity_ids
+                and (entity.key == key or (key, entity.key) == ("r", "rf"))
             ]
             lines.append(f"    {label} -> {', '.join(names) or f'{key} (no entity)'}")
         if device.unreadable:
@@ -1590,10 +1788,10 @@ def format_report(report: Report, overwrite: bool = False) -> str:
                 f"Hours from {first:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M}"
                 f" ({report.time_zone}):"
             ),
-            f"  {'entity':<{width}}  unit  missing   same  differs  HA only",
+            f"  {'entity':<{width}}  unit   missing   same  differs  HA only",
         ]
         lines += [
-            f"  {entity.entity_id:<{width}}  {entity.unit:<4}  {entity.missing:7d}"
+            f"  {entity.entity_id:<{width}}  {entity.unit:<5}  {entity.missing:7d}"
             f"  {entity.same:5d}  {entity.differs:7d}  {entity.ha_only:7d}"
             for entity in report.entities
         ]
@@ -1610,10 +1808,11 @@ def format_report(report: Report, overwrite: bool = False) -> str:
             lines += ["", "Largest differences (mean / min / max):"]
             for entity, (hour, ours, theirs) in differences:
                 local = hour.astimezone(report.time_zone)
-                lines.append(
-                    f"  {entity.entity_id} {local:%Y-%m-%d %H:%M}: cloud "
-                    f"{_stat_text(ours)}, HA {_stat_text(theirs)}"
-                )
+                if entity.key in SUM_KEYS:
+                    values = f"cloud {ours.mean:g}, HA {theirs.mean:g} (total)"
+                else:
+                    values = f"cloud {_stat_text(ours)}, HA {_stat_text(theirs)}"
+                lines.append(f"  {entity.entity_id} {local:%Y-%m-%d %H:%M}: {values}")
         tolerances = ", ".join(
             f"{unit} {value:g}" for unit, value in report.tolerances.items()
         )
@@ -1623,6 +1822,12 @@ def format_report(report: Report, overwrite: bool = False) -> str:
                 "  Wind direction: circular means (350° and 10° make 0°); Home"
                 " Assistant's own hours are arithmetic means, so hours with wind"
                 " around north differ."
+            )
+        if any(entity.key in SUM_KEYS for entity in report.entities):
+            lines.append(
+                "  Rain: the total at the hour's end. Imported hours continue"
+                " Home Assistant's sum; before its first hour they get lower sums,"
+                " also below 0, so the rain per hour and day is right."
             )
         if converted := [
             f"{entity.entity_id} ({entity.ha_unit})"
@@ -1676,7 +1881,7 @@ def _tolerance(text: str) -> tuple[str, float]:
         number = -1.0
     if unit not in DEFAULT_TOLERANCES or number < 0:
         raise argparse.ArgumentTypeError(
-            f"not like C=0.3 (units: C, %, hPa, ppm, m/s, deg): {text}"
+            f"not like C=0.3 (units: C, %, hPa, ppm, m/s, deg, mm, flips): {text}"
         )
     return unit, number
 

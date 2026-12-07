@@ -1342,7 +1342,7 @@ async def test_report(
     async_import_statistics(
         hass,
         _metadata("sensor.kitchen_temperature", "°F", "temperature"),
-        [fahrenheit(stat(same)), fahrenheit(stat(differs, 2.0))],
+        [fahrenheit(stat(same, 0.1)), fahrenheit(stat(differs, 2.0))],
     )
     for entity_id in (
         "sensor.kitchen_humidity",
@@ -1504,7 +1504,7 @@ async def test_report(
     to_import = sum(missing for missing, _, _, _ in results.values())
     assert text.endswith(
         f"To import: {to_import} missing hours of 4 entities."
-        " Hours that differ stay as they are."
+        " Hours that differ stay as they are (--overwrite replaces them)."
     )
     # Read, then compared: a connection each, both closed
     assert len(connections) == 2
@@ -1577,7 +1577,9 @@ async def test_report(
     assert kitchen[differs]["mean"] == pytest.approx(
         (expected[differs].mean + 2.0) * 1.8 + 32
     )
-    assert kitchen[same]["mean"] == pytest.approx(expected[same].mean * 1.8 + 32)
+    assert kitchen[same]["mean"] == pytest.approx(
+        (expected[same].mean + 0.1) * 1.8 + 32
+    )
     # The mock's direction doesn't change: 135° in every hour, also imported
     assert [row["mean"] for row in rows["sensor.roof_wind_direction"]] == (
         pytest.approx([135.0] * hours)
@@ -1594,9 +1596,62 @@ async def test_report(
         "sensor.roof_wind_speed": (0, hours, 0, 0),
         "sensor.roof_wind_direction": (0, hours, 0, 0),
     }
-    assert backfill.format_report(report).endswith("Nothing to import.")
+    assert backfill.format_report(report).endswith(
+        "Nothing to import. Hours that differ stay as they are"
+        " (--overwrite replaces them)."
+    )
     connections.clear()
     assert await backfill.async_import(options, report) == 0
+    assert connections == []
+
+    # Overwrite: the hour that differs gets the cloud's values; the one
+    # within the tolerance stays Home Assistant's
+    assert backfill.format_report(report, overwrite=True).endswith(
+        "To import: 0 missing hours and 1 hour that differ (overwritten), of 1 entity."
+    )
+    ((hour, cloud, _),) = report.entities[0].differences
+    assert hour == differs
+    messages.clear()
+    assert (
+        await backfill.async_import(options, report, messages.append, overwrite=True)
+        == 1
+    )
+    await async_wait_recording_done(hass)
+    assert messages == [
+        "Home Assistant: sensor.kitchen_temperature: 1 hour imported (1 overwritten)"
+    ]
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        start,
+        end,
+        {"sensor.kitchen_temperature"},
+        "hour",
+        None,
+        {"mean", "min", "max"},
+    )
+    kitchen = {
+        datetime.fromtimestamp(row["start"], UTC): row
+        for row in rows["sensor.kitchen_temperature"]
+    }
+    assert len(kitchen) == hours
+    assert (
+        kitchen[differs]["mean"],
+        kitchen[differs]["min"],
+        kitchen[differs]["max"],
+    ) == pytest.approx(
+        (cloud.mean * 1.8 + 32, cloud.min * 1.8 + 32, cloud.max * 1.8 + 32)
+    )
+    assert kitchen[same]["mean"] == pytest.approx(
+        (expected[same].mean + 0.1) * 1.8 + 32
+    )
+    report = await backfill.async_report(options, now=now, sleep=sleep)
+    assert [
+        (entity.missing, entity.same, entity.differs) for entity in report.entities
+    ] == [(0, hours, 0)] * 4
+    assert backfill.format_report(report, overwrite=True).endswith("Nothing to import.")
+    connections.clear()
+    assert await backfill.async_import(options, report, overwrite=True) == 0
     assert connections == []
 
     # Every device left out on the website: nothing to compare, no new connection
@@ -1727,6 +1782,22 @@ def test_import_metadata():
     ]
     entity.conversion = (1.8, 32.0)
     assert backfill.import_rows(entity)[0]["min"] == pytest.approx(32.9)
+    # An hour that differs: only with overwrite, in time order
+    entity.conversion = (1.0, 0.0)
+    entity.differences = [
+        (
+            datetime(2026, 12, 1, 0, tzinfo=UTC),
+            Stat(5.0, 4.0, 6.0),
+            Stat(9.0, 8.0, 10.0),
+        )
+    ]
+    assert len(backfill.import_rows(entity)) == 2
+    assert [row["start"][11:13] for row in backfill.import_rows(entity, True)] == [
+        "00",
+        "01",
+        "02",
+    ]
+    assert backfill.import_rows(entity, True)[0]["mean"] == 5.0  # the cloud's
 
 
 def test_conversions_are_home_assistants():
@@ -1816,11 +1887,15 @@ def test_main_imports(monkeypatch, capsys):
     async def fake_report(options, *, progress):
         return report
 
-    async def fake_import(options, report, progress):
-        imports.append(options.token)
+    async def fake_import(options, report, progress, *, overwrite):
+        assert options.token == "secret-token"
+        imports.append(overwrite)
         if failure:
             raise failure[0]
-        return 3
+        return sum(
+            len(backfill.hours_to_import(entity, overwrite))
+            for entity in report.entities
+        )
 
     monkeypatch.setattr(backfill, "async_report", fake_report)
     monkeypatch.setattr(backfill, "async_import", fake_import)
@@ -1868,7 +1943,7 @@ def test_main_imports(monkeypatch, capsys):
     code, output = run(["--yes"], _Terminal("n\n"))
     assert (code, question in output.err) == (0, False)
     assert output.out.endswith("Imported 3 hours into Home Assistant.\n")
-    assert imports == ["secret-token"] * 3
+    assert imports == [False] * 3
     # Stopped while importing
     failure.append(backfill.StopError("Home Assistant closed the connection; 2 of"))
     code, output = run(["--yes"])
@@ -1889,3 +1964,47 @@ def test_main_imports(monkeypatch, capsys):
     assert len(imports) == 5
     for secret in ("secret-token", VIEWER_PHONE_ID):
         assert secret not in output.out + output.err
+
+    # Hours that differ: they stay, unless --overwrite
+    failure.clear()
+    entity.missing_hours = {
+        datetime(2026, 9, 1, n, tzinfo=UTC): Stat(20.0, 19.0, 21.0) for n in range(3)
+    }
+    entity.differences = [
+        (
+            datetime(2026, 9, 1, 5 + n, tzinfo=UTC),
+            Stat(20.0, 19.0, 21.0),
+            Stat(22.0, 21.0, 23.0),
+        )
+        for n in range(2)
+    ]
+    entity.differs = 2
+    kept = " Hours that differ stay as they are (--overwrite replaces them).\n"
+    code, output = run(stdin=_Terminal("y\n"))
+    assert f"To import: 3 missing hours of 1 entity.{kept}" in output.out
+    assert output.err.endswith(question)
+    assert output.out.endswith("Imported 3 hours into Home Assistant.\n")
+    assert imports[-1] is False
+    code, output = run(["--overwrite"], _Terminal("y\n"))
+    assert (
+        "To import: 3 missing hours and 2 hours that differ (overwritten), of 1"
+        " entity.\n" in output.out
+    )
+    assert output.err.endswith(
+        "Import 3 missing hours and 2 hours that differ (overwritten), of 1 entity"
+        " into Home Assistant? It can't be undone: make a backup first. [y/N] "
+    )
+    assert output.out.endswith(
+        "Imported 5 hours into Home Assistant, 2 of them overwritten.\n"
+    )
+    assert imports[-1] is True
+    # Only hours that differ: asked only with --overwrite
+    entity.missing_hours.clear()
+    code, output = run(stdin=_Terminal("y\n"))
+    assert "[y/N]" not in output.err
+    assert output.out.endswith(f"Nothing to import.{kept}")
+    code, output = run(["--overwrite", "--yes"])
+    assert output.out.endswith(
+        "Imported 2 hours into Home Assistant, 2 of them overwritten.\n"
+    )
+    assert imports[-1] is True

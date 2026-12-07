@@ -2,7 +2,7 @@
 
 `scripts/backfill_statistics.py` is a separate script, not part of the integration. It compares Home Assistant's hourly statistics of your MOBILE-ALERTS sensors with the history the MOBILE-ALERTS cloud keeps, and fills in the hours Home Assistant is missing.
 
-It shows a report first: which hours Home Assistant is missing and which differ. Then it asks whether to import the missing hours. **Hours that differ stay as they are**; replacing them comes in a later version.
+It shows a report first: which hours Home Assistant is missing and which differ. Then it asks whether to import the missing hours. **Hours that differ stay as they are**, unless you add `--overwrite` (see [Overwriting hours that differ](#overwriting-hours-that-differ)).
 
 **Make a backup of Home Assistant before you import.** An import can't be undone, except by restoring the backup.
 
@@ -45,6 +45,8 @@ After the report it asks:
 Import 1440 missing hours of 4 entities into Home Assistant? It can't be undone: make a backup first. [y/N]
 ```
 
+With `--overwrite` the question names the hours that differ too: *Import 1440 missing hours and 23 hours that differ (overwritten), of 4 entities into Home Assistant? …*
+
 `y` imports them, anything else doesn't. With `--yes` it imports without asking; without a terminal to ask (e.g. in a cron job) and without `--yes` it imports nothing. The last line of the output says what happened: *Imported 1440 hours into Home Assistant.* or *Not imported.*
 
 While it runs, it shows what it's doing, with the time: one line per step and per website request, e.g. `19:02:20 Website 4/38: Küche, 2026-11`. The report follows at the end. These lines go to the error output, so `> report.txt` saves only the report.
@@ -56,7 +58,8 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 | `--device 0300…` | Only this sensor; repeat it for several |
 | `--pause 5` | Seconds between two requests to the website (default 1, at least 1) |
 | `--tolerance C=0.3` | When an hour counts as the same: units `C`, `%`, `hPa`, `ppm`, `m/s`, `deg` (defaults 0.2, 1, 0.3, 10, 0.3, 10) |
-| `--yes` | Import the missing hours without asking |
+| `--overwrite` | Also replace the hours that differ with the cloud's |
+| `--yes` | Import without asking |
 
 ## What it does
 
@@ -74,13 +77,23 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
    One request every 1–2 seconds: 3–5 minutes for 17 sensors with everything the cloud keeps, 1–2 minutes for one month.
 4. **Checks each sensor's page:** it looks for the API's last reading among the rows. That shows which column holds which value, and the time offset the website uses for its times. A sensor whose last reading isn't found is left out.
 5. **Computes the hourly mean, min and max** the way Home Assistant does, and compares them with Home Assistant's hours.
-6. **Imports the missing hours**, if you say so: in the unit of Home Assistant's statistics for that entity (e.g. km/h), with Home Assistant's own settings for it, which stay unchanged. Home Assistant writes them within seconds.
+6. **Imports the missing hours** (with `--overwrite` also those that differ), if you say so: in the unit of Home Assistant's statistics for that entity (e.g. km/h), with Home Assistant's own settings for it, which stay unchanged. Home Assistant writes them within seconds.
 
 ## After the import
 
 - **Where they show:** in statistics graph cards (hourly, daily or monthly), and in the History panel for the time before Home Assistant's detailed history (kept 10 days by default).
 - **Run it again:** imported hours now count as *same*, so a second run imports only what is still missing (e.g. hours the cloud got since). If an import stops halfway, run it again for the rest.
-- **Nothing else changes:** Home Assistant's own hours, its detailed history (the last 10 days), entity settings and units.
+- **Nothing else changes:** Home Assistant's own hours (unless overwritten), its detailed history (the last 10 days), entity settings and units.
+
+## Overwriting hours that differ
+
+With `--overwrite`, the hours that differ get the cloud's values; hours within the tolerance stay Home Assistant's. Use it where the cloud has the better data, e.g.:
+
+- hours Home Assistant ran only partly (the hour it started or stopped);
+- hours with cloud polling, where Home Assistant noted values up to 10 minutes late or missed some (a wind sensor that sends every 7 minutes);
+- wind direction, to replace Home Assistant's arithmetic means with angle means.
+
+The cloud's hour isn't always the better one: if the cloud missed messages that Home Assistant got (e.g. through the local gateway while the cloud couldn't be reached), the hour is less complete there. Look at the report's largest differences first; `--device`, `--from` and `--to` limit what's overwritten. Home Assistant's 5-minute statistics of the last 10 days and its detailed history keep its own values.
 
 ## The report
 
@@ -101,7 +114,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 - **Wind direction:** the website shows it as a word ("Nordost", "Norden"); the script turns it into degrees (45°) and averages the angles as Home Assistant does for angles: 350° and 10° make 0° (north), not 180°. The integration's *Wind Direction (Degrees)* entity has ordinary statistics, so Home Assistant's own hours for it are arithmetic means: hours with wind around north differ, and the cloud's are the right ones there. Imported hours are the angle means.
 - **Left out:** entities and why.
 - **Pages without the API's last reading:** for each sensor whose page the script couldn't match, what the API sent and the page's columns and newest rows. It contains no IDs: paste it in a bug report.
-- **To import:** the number of missing hours, or *Nothing to import.*
+- **To import:** the number of missing hours (with `--overwrite` also those that differ), or *Nothing to import.*
 
 ## The website
 

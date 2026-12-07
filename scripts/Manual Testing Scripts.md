@@ -561,7 +561,7 @@ Check:
    - Each device with its name from the mock's phone list, e.g. *Küche*, and its columns, e.g. `Temperatur -> sensor.…_temperature`.
    - *Hours from … to …* (Home Assistant's time zone) per entity, from the start of last month until 2 hours ago: mostly *missing*; the hours Home Assistant ran *same* or *differs* (the mock's history is invented apart from its live values).
    - *Left out*: e.g. rain entities (*rain totals are sums: a later version*), disabled entities.
-   - The last report line: *To import: N missing hours of M entities. Hours that differ stay as they are.*
+   - The last report line: *To import: N missing hours of M entities.*, plus *Hours that differ stay as they are (--overwrite replaces them).* if any differ.
    - The phone ID isn't in the output: add `2>&1 | grep -c 123456789012` → `0`.
    - The request log (the one-liner in [1](#the-mock-cloud)): one `POST /` (the overview), then `/Home/MeasurementDetails`, all *browser*, at least 1 s apart.
 4. **Stops.** Each time `Stopped: … Nothing was written.` and exit code 1; the last progress line shows the request that was refused:
@@ -575,8 +575,9 @@ Check:
    - Run it again with `< /dev/null` → no question, *Not imported: no terminal to ask. Run again with --yes to import.*
    - Run it again, answer `y` → per entity *Home Assistant: sensor.…: N hours imported*, then *Imported N hours into Home Assistant.*
    - In Home Assistant, a **Statistics graph** card with an imported entity, period *hour*, last month → the hours from before the devices were added show the mock's daily wave. The History panel for last month shows them too.
-   - Run it again → *missing* 0 everywhere, the imported hours *same*, *Nothing to import.*, no question.
+   - Run it again → *missing* 0 everywhere, the imported hours *same*, *Nothing to import.*, no question. Where hours differ, the line adds *Hours that differ stay as they are (--overwrite replaces them).*
    - `--yes` → no question (only to see it: nothing is missing any more).
+6. **Overwrite.** Run it with `--overwrite` → *To import: 0 missing hours and N hours that differ (overwritten), of M entities.*; the question says the same. `y` → per entity *… N hours imported (N overwritten)*, then *Imported N hours into Home Assistant, N of them overwritten.* Run it again → *differs* 0, *Nothing to import.*
 
 ---
 
@@ -642,6 +643,7 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
 
    At the question, Enter → *Not imported.*
 2. **Import.** Make a backup of Home Assistant (**Settings → System → Backups**). Run it again and answer `y`. → *Imported N hours into Home Assistant.* A **Statistics graph** card (period *hour*) or the History panel for last month shows the hours Home Assistant was missing. A third run → *missing* 0, *Nothing to import.*
+   - **Overwrite** (with a month where hours differ, e.g. the month Home Assistant started): add `--overwrite` → the report's *To import* and the question name the hours that differ; `y` → *…, N of them overwritten.* A run after it → *differs* 0.
 3. The website's **Aktionslog** (menu after entering the phone ID): no new entry for the run (December 2026: 7 runs, none listed).
 4. Don't post the output publicly: it holds your entity IDs and sensor names.
 

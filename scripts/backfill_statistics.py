@@ -3,7 +3,7 @@
 
 It compares the cloud's history with Home Assistant's hourly statistics, and
 imports the hours Home Assistant is missing after asking (or with --yes).
-Hours that differ stay as they are. See docs/backfill.md.
+Hours that differ stay as they are, unless --overwrite. See docs/backfill.md.
 
 What it does:
 1. Reads Home Assistant over its WebSocket API (a long-lived token): the
@@ -17,7 +17,8 @@ What it does:
 4. Computes hourly mean, min and max the way Home Assistant does, and compares
    them with Home Assistant's hours: missing, same, differs, HA only.
 5. Imports the missing hours (recorder/import_statistics), in the unit and
-   with the metadata of Home Assistant's own statistics.
+   with the metadata of Home Assistant's own statistics; with --overwrite
+   also the hours that differ, replacing Home Assistant's.
 
 The web viewer is a website, not an API. It answers only browsers, so the
 requests carry one fixed browser identity, one at a time with a pause. The run
@@ -1410,8 +1411,28 @@ def import_metadata(entity: Entity) -> dict[str, Any]:
     return metadata
 
 
-def import_rows(entity: Entity) -> list[dict[str, Any]]:
-    """The missing hours, in the unit of Home Assistant's statistics."""
+def hours_to_import(entity: Entity, overwrite: bool = False) -> dict[datetime, Stat]:
+    """The cloud's hours to import: missing ones; those that differ if `overwrite`."""
+    hours = dict(entity.missing_hours)
+    if overwrite:
+        hours |= {hour: ours for hour, ours, _ in entity.differences}
+    return hours
+
+
+def import_counts(report: Report, overwrite: bool = False) -> tuple[int, int, int]:
+    """Missing hours, hours that differ to overwrite, and entities with any."""
+    entities = [
+        entity for entity in report.entities if hours_to_import(entity, overwrite)
+    ]
+    return (
+        sum(entity.missing for entity in entities),
+        sum(entity.differs for entity in entities) if overwrite else 0,
+        len(entities),
+    )
+
+
+def import_rows(entity: Entity, overwrite: bool = False) -> list[dict[str, Any]]:
+    """The hours to import, in the unit of Home Assistant's statistics."""
     factor, offset = entity.conversion
     return [
         {
@@ -1420,24 +1441,31 @@ def import_rows(entity: Entity) -> list[dict[str, Any]]:
             "min": stat.min * factor + offset,
             "max": stat.max * factor + offset,
         }
-        for hour, stat in sorted(entity.missing_hours.items())
+        for hour, stat in sorted(hours_to_import(entity, overwrite).items())
     ]
 
 
 async def async_import(
-    options: Options, report: Report, progress: Callable[[str], None] = _quiet
+    options: Options,
+    report: Report,
+    progress: Callable[[str], None] = _quiet,
+    *,
+    overwrite: bool = False,
 ) -> int:
     """Import the hours Home Assistant is missing; how many.
 
-    Home Assistant queues each request for its recorder, which writes it
-    shortly after. Hours that differ stay as they are.
+    With `overwrite`, also the hours that differ: the cloud's replace Home
+    Assistant's. Home Assistant queues each request for its recorder, which
+    writes it shortly after.
 
     Raises:
         StopError: Home Assistant refused or failed; says how many hours
             were imported before.
     """
-    entities = [entity for entity in report.entities if entity.missing_hours]
-    total = sum(entity.missing for entity in entities)
+    entities = [
+        entity for entity in report.entities if hours_to_import(entity, overwrite)
+    ]
+    total = sum(len(hours_to_import(entity, overwrite)) for entity in entities)
     imported = 0
     if not entities:
         return 0
@@ -1447,7 +1475,7 @@ async def async_import(
             _home_assistant(session, options) as hass,
         ):
             for entity in entities:
-                rows = import_rows(entity)
+                rows = import_rows(entity, overwrite)
                 for chunk in itertools.batched(rows, IMPORT_CHUNK):
                     await hass.async_command(
                         "recorder/import_statistics",
@@ -1455,9 +1483,11 @@ async def async_import(
                         stats=list(chunk),
                     )
                     imported += len(chunk)
+                overwritten = entity.differs if overwrite else 0
                 progress(
                     f"Home Assistant: {entity.entity_id}:"
                     f" {_count(len(rows), 'hour')} imported"
+                    + (f" ({overwritten} overwritten)" if overwritten else "")
                 )
     except StopError as err:
         raise StopError(
@@ -1507,8 +1537,16 @@ def _unchecked_text(device: Device, measurement: dict[str, Any]) -> list[str]:
     return lines
 
 
-def format_report(report: Report) -> str:
-    """The report as text."""
+def _import_text(missing: int, differing: int, entities: int) -> str:
+    """E.g. "3 missing hours and 2 hours that differ (overwritten), of 1 entity"."""
+    text = _count(missing, "missing hour")
+    if differing:
+        text += f" and {_count(differing, 'hour')} that differ (overwritten),"
+    return f"{text} of {_count(entities, 'entity', 'entities')}"
+
+
+def format_report(report: Report, overwrite: bool = False) -> str:
+    """The report as text; what's to import depends on `overwrite`."""
     lines = ["MOBILE-ALERTS statistics from the cloud: report", ""]
     time_text = "measured" if report.time_field == "ts" else "received by the cloud"
     lines.append(f"Website: {report.requests} requests.")
@@ -1608,17 +1646,14 @@ def format_report(report: Report) -> str:
         ]
     for device, measurement in report.unchecked:
         lines += _unchecked_text(device, measurement)
-    missing = [entity for entity in report.entities if entity.missing]
-    hours = sum(entity.missing for entity in missing)
-    lines.append("")
-    if hours:
-        lines.append(
-            f"To import: {_count(hours, 'missing hour')}"
-            f" of {_count(len(missing), 'entity', 'entities')}."
-            " Hours that differ stay as they are."
-        )
+    missing, differing, entities = import_counts(report, overwrite)
+    if missing or differing:
+        text = f"To import: {_import_text(missing, differing, entities)}."
     else:
-        lines.append("Nothing to import.")
+        text = "Nothing to import."
+    if not overwrite and any(entity.differs for entity in report.entities):
+        text += " Hours that differ stay as they are (--overwrite replaces them)."
+    lines += ["", text]
     return "\n".join(lines)
 
 
@@ -1694,9 +1729,14 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="when hours count as the same, e.g. C=0.3 (repeatable)",
     )
     parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="also replace the hours that differ with the cloud's",
+    )
+    parser.add_argument(
         "--yes",
         action="store_true",
-        help="import the missing hours without asking",
+        help="import without asking",
     )
     arguments = parser.parse_args(argv)
     if arguments.pause < 1:
@@ -1713,7 +1753,7 @@ def read_phone_id() -> str:
     return phone_id
 
 
-def confirm(hours: int, entities: int) -> bool:
+def confirm(missing: int, differing: int, entities: int) -> bool:
     """Ask on the terminal whether to import; without a terminal: no."""
     if not sys.stdin.isatty():
         print(
@@ -1722,9 +1762,8 @@ def confirm(hours: int, entities: int) -> bool:
         )
         return False
     print(
-        f"Import {_count(hours, 'missing hour')} of"
-        f" {_count(entities, 'entity', 'entities')} into Home Assistant? It can't"
-        " be undone: make a backup first. [y/N] ",
+        f"Import {_import_text(missing, differing, entities)} into Home Assistant?"
+        " It can't be undone: make a backup first. [y/N] ",
         end="",
         file=sys.stderr,
         flush=True,
@@ -1769,13 +1808,12 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("Stopped. Nothing was written.", file=sys.stderr)
         return 1
-    print(format_report(report), flush=True)
-    missing = [entity for entity in report.entities if entity.missing]
-    hours = sum(entity.missing for entity in missing)
-    if not hours:
+    print(format_report(report, arguments.overwrite), flush=True)
+    missing, differing, entities = import_counts(report, arguments.overwrite)
+    if not missing + differing:
         return 0
     try:
-        wanted = arguments.yes or confirm(hours, len(missing))
+        wanted = arguments.yes or confirm(missing, differing, entities)
     except KeyboardInterrupt:
         wanted = False
         print(file=sys.stderr)
@@ -1783,7 +1821,9 @@ def main(argv: list[str] | None = None) -> int:
         print("Not imported.")
         return 0
     try:
-        imported = asyncio.run(async_import(options, report, progress=_show_progress))
+        imported = asyncio.run(
+            async_import(options, report, _show_progress, overwrite=arguments.overwrite)
+        )
     except StopError as err:
         print(f"Stopped: {err}.", file=sys.stderr)
         print("Stopped while importing (see the error output).")
@@ -1796,7 +1836,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         print("Stopped while importing.")
         return 1
-    print(f"Imported {_count(imported, 'hour')} into Home Assistant.")
+    overwritten = f", {differing} of them overwritten" if differing else ""
+    print(f"Imported {_count(imported, 'hour')} into Home Assistant{overwritten}.")
     return 0
 
 

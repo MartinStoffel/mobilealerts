@@ -1321,15 +1321,29 @@ async def test_api_errors(mock_api, monkeypatch, mode, message):
             )
 
 
-async def test_home_assistant_errors(
-    hass: HomeAssistant, hass_client_no_auth, hass_access_token
+# Home Assistant closes the connection itself after a wrong token. When the
+# script's close reply arrives after that (a slow machine), aiohttp (3.14)
+# schedules the closed connection's heartbeat again: a timer Home Assistant
+# never cancels, harmless outside the test's cleanup check.
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_home_assistant_refuses_the_token(
+    hass: HomeAssistant, hass_client_no_auth
 ):
-    """A wrong token, a failing command."""
+    """A wrong token."""
     assert await async_setup_component(hass, "websocket_api", {})
     url = str((await hass_client_no_auth()).make_url("/"))
     async with backfill.aiohttp.ClientSession() as session:
         with pytest.raises(backfill.HomeAssistantError, match="refused the token"):
             await backfill.HomeAssistant.async_connect(session, url, "wrong")
+
+
+async def test_home_assistant_command_fails(
+    hass: HomeAssistant, hass_client_no_auth, hass_access_token
+):
+    """A failing command."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    url = str((await hass_client_no_auth()).make_url("/"))
+    async with backfill.aiohttp.ClientSession() as session:
         client = await backfill.HomeAssistant.async_connect(
             session, url, hass_access_token
         )

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Fill Home Assistant's long-term statistics from the MOBILE-ALERTS web viewer.
 
-This version only reports: it compares the cloud's history with Home
-Assistant's hourly statistics and writes nothing. See docs/backfill.md.
+It compares the cloud's history with Home Assistant's hourly statistics, and
+imports the hours Home Assistant is missing after asking (or with --yes).
+Hours that differ stay as they are. See docs/backfill.md.
 
 What it does:
 1. Reads Home Assistant over its WebSocket API (a long-lived token): the
@@ -15,6 +16,8 @@ What it does:
    last reading from the documented API among the rows.
 4. Computes hourly mean, min and max the way Home Assistant does, and compares
    them with Home Assistant's hours: missing, same, differs, HA only.
+5. Imports the missing hours (recorder/import_statistics), in the unit and
+   with the metadata of Home Assistant's own statistics.
 
 The web viewer is a website, not an API. It answers only browsers, so the
 requests carry one fixed browser identity, one at a time with a pause. The run
@@ -166,15 +169,36 @@ DEFAULT_TOLERANCES: dict[str, float] = {
 }
 # Units Home Assistant's statistics can have for a cloud unit: its unit class
 # (Home Assistant converts its statistics to the cloud's unit for the
-# comparison) and the units of that class with a fixed conversion. Others
-# (e.g. Beaufort) are left out.
-CONVERTIBLE: dict[str, tuple[str, frozenset[str]]] = {
-    "°C": ("temperature", frozenset({"°C", "°F", "K"})),
+# comparison) and the units of that class with a fixed conversion, as factor
+# and offset from the cloud's unit (Home Assistant's own factors, for the
+# import). Others (e.g. Beaufort) are left out.
+_MERCURY = 9.80665 * 13.5951  # Home Assistant's standard gravity x mercury density
+CONVERTIBLE: dict[str, tuple[str, dict[str, tuple[float, float]]]] = {
+    "°C": ("temperature", {"°C": (1.0, 0.0), "°F": (1.8, 32.0), "K": (1.0, 273.15)}),
     "hPa": (
         "pressure",
-        frozenset({"hPa", "Pa", "kPa", "mbar", "bar", "cbar", "mmHg", "inHg", "psi"}),
+        {
+            "hPa": (1.0, 0.0),
+            "Pa": (100.0, 0.0),
+            "kPa": (0.1, 0.0),
+            "mbar": (1.0, 0.0),
+            "bar": (0.001, 0.0),
+            "cbar": (0.1, 0.0),
+            "mmHg": (100 / _MERCURY, 0.0),
+            "inHg": (100 / (25.4 * _MERCURY), 0.0),
+            "psi": (100 / 6894.757, 0.0),
+        },
     ),
-    "m/s": ("speed", frozenset({"m/s", "km/h", "mph", "kn", "ft/s"})),
+    "m/s": (
+        "speed",
+        {
+            "m/s": (1.0, 0.0),
+            "km/h": (3.6, 0.0),
+            "mph": (3600 / 1609.344, 0.0),
+            "kn": (3600 / 1852, 0.0),
+            "ft/s": (1 / 0.3048, 0.0),
+        },
+    ),
 }
 # Units as the page shows them: the API's unit and the factor to it (the
 # website shows wind speeds in km/h, the API sends m/s)
@@ -938,11 +962,18 @@ class Entity:
     unit: str
     unit_class: str | None = None
     ha_unit: str | None = None  # of its statistics, if convertible
-    missing: int = 0
+    conversion: tuple[float, float] = (1.0, 0.0)  # factor, offset to ha_unit
+    metadata: dict[str, Any] = field(default_factory=dict)  # Home Assistant's
+    missing_hours: dict[datetime, Stat] = field(default_factory=dict)  # cloud's
     same: int = 0
     differs: int = 0
     ha_only: int = 0
     differences: list[tuple[datetime, Stat, Stat]] = field(default_factory=list)
+
+    @property
+    def missing(self) -> int:
+        """The hours the cloud has and Home Assistant doesn't."""
+        return len(self.missing_hours)
 
 
 @dataclass
@@ -1067,7 +1098,7 @@ async def _async_read_home_assistant(
             report.skipped.append(f"{entity.entity_id}: not an arithmetic mean in HA")
         else:
             unit_class, units = CONVERTIBLE.get(
-                entity.unit, (None, frozenset({entity.unit}))
+                entity.unit, (None, {entity.unit: (1.0, 0.0)})
             )
             if unit not in units:
                 report.skipped.append(
@@ -1076,6 +1107,8 @@ async def _async_read_home_assistant(
                 )
             else:
                 entity.unit_class, entity.ha_unit = unit_class, unit
+                entity.conversion = units[unit]
+                entity.metadata = item
                 report.entities.append(entity)
     return report
 
@@ -1318,7 +1351,7 @@ def _compare(
     for hour in sorted(cloud.keys() | ha.keys()):
         ours, theirs = cloud.get(hour), ha.get(hour)
         if theirs is None:
-            entity.missing += 1
+            entity.missing_hours[hour] = ours
         elif ours is None:
             entity.ha_only += 1
         elif all(
@@ -1345,6 +1378,93 @@ def largest_difference(item: tuple[datetime, Stat, Stat], angle: bool = False) -
     return max(
         _difference(ours, theirs, part, angle) for part in ("mean", "min", "max")
     )
+
+
+# --- Import -------------------------------------------------------------------
+
+
+IMPORT_CHUNK = 500  # hours per import request (a month of one entity: 2)
+
+
+def import_metadata(entity: Entity) -> dict[str, Any]:
+    """Home Assistant's own metadata of an entity, as the import wants it.
+
+    An import replaces the metadata, so it gets back what Home Assistant has:
+    nothing changes. Only the fields this Home Assistant version reports
+    (`mean_type` and `unit_class` are newer than `has_mean`).
+    """
+    item = entity.metadata
+    metadata: dict[str, Any] = {
+        "has_sum": False,
+        "name": item.get("name"),
+        "source": item.get("source") or "recorder",
+        "statistic_id": entity.entity_id,
+        "unit_of_measurement": item.get("statistics_unit_of_measurement"),
+    }
+    if "mean_type" in item:
+        metadata["mean_type"] = item["mean_type"]
+    else:
+        metadata["has_mean"] = True
+    if "unit_class" in item:
+        metadata["unit_class"] = item["unit_class"]
+    return metadata
+
+
+def import_rows(entity: Entity) -> list[dict[str, Any]]:
+    """The missing hours, in the unit of Home Assistant's statistics."""
+    factor, offset = entity.conversion
+    return [
+        {
+            "start": hour.isoformat(),
+            "mean": stat.mean * factor + offset,
+            "min": stat.min * factor + offset,
+            "max": stat.max * factor + offset,
+        }
+        for hour, stat in sorted(entity.missing_hours.items())
+    ]
+
+
+async def async_import(
+    options: Options, report: Report, progress: Callable[[str], None] = _quiet
+) -> int:
+    """Import the hours Home Assistant is missing; how many.
+
+    Home Assistant queues each request for its recorder, which writes it
+    shortly after. Hours that differ stay as they are.
+
+    Raises:
+        StopError: Home Assistant refused or failed; says how many hours
+            were imported before.
+    """
+    entities = [entity for entity in report.entities if entity.missing_hours]
+    total = sum(entity.missing for entity in entities)
+    imported = 0
+    if not entities:
+        return 0
+    try:
+        async with (
+            aiohttp.ClientSession() as session,
+            _home_assistant(session, options) as hass,
+        ):
+            for entity in entities:
+                rows = import_rows(entity)
+                for chunk in itertools.batched(rows, IMPORT_CHUNK):
+                    await hass.async_command(
+                        "recorder/import_statistics",
+                        metadata=import_metadata(entity),
+                        stats=list(chunk),
+                    )
+                    imported += len(chunk)
+                progress(
+                    f"Home Assistant: {entity.entity_id}:"
+                    f" {_count(len(rows), 'hour')} imported"
+                )
+    except StopError as err:
+        raise StopError(
+            f"{err}; {imported} of {_count(total, 'hour')} were imported before,"
+            " run again for the rest (imported hours count as the same)"
+        ) from err
+    return imported
 
 
 # --- Output -------------------------------------------------------------------
@@ -1488,7 +1608,17 @@ def format_report(report: Report) -> str:
         ]
     for device, measurement in report.unchecked:
         lines += _unchecked_text(device, measurement)
-    lines += ["", "Nothing was written to Home Assistant (this version only reports)."]
+    missing = [entity for entity in report.entities if entity.missing]
+    hours = sum(entity.missing for entity in missing)
+    lines.append("")
+    if hours:
+        lines.append(
+            f"To import: {_count(hours, 'missing hour')}"
+            f" of {_count(len(missing), 'entity', 'entities')}."
+            " Hours that differ stay as they are."
+        )
+    else:
+        lines.append("Nothing to import.")
     return "\n".join(lines)
 
 
@@ -1527,7 +1657,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Compare the MOBILE-ALERTS cloud's history with Home Assistant's "
-            "hourly statistics. Writes nothing. See docs/backfill.md."
+            "hourly statistics, and import the hours Home Assistant is missing "
+            "(after asking). See docs/backfill.md."
         )
     )
     parser.add_argument(
@@ -1562,6 +1693,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         default=[],
         help="when hours count as the same, e.g. C=0.3 (repeatable)",
     )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="import the missing hours without asking",
+    )
     arguments = parser.parse_args(argv)
     if arguments.pause < 1:
         parser.error("--pause must be at least 1 second")
@@ -1577,6 +1713,25 @@ def read_phone_id() -> str:
     return phone_id
 
 
+def confirm(hours: int, entities: int) -> bool:
+    """Ask on the terminal whether to import; without a terminal: no."""
+    if not sys.stdin.isatty():
+        print(
+            "Not imported: no terminal to ask. Run again with --yes to import.",
+            file=sys.stderr,
+        )
+        return False
+    print(
+        f"Import {_count(hours, 'missing hour')} of"
+        f" {_count(entities, 'entity', 'entities')} into Home Assistant? It can't"
+        " be undone: make a backup first. [y/N] ",
+        end="",
+        file=sys.stderr,
+        flush=True,
+    )
+    return sys.stdin.readline().strip().lower() in ("y", "yes", "j", "ja")
+
+
 def _show_progress(text: str) -> None:
     """A progress line on stderr, with the time; the report goes to stdout."""
     clock = datetime.now(UTC).astimezone()
@@ -1584,7 +1739,7 @@ def _show_progress(text: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the report; exit code 0, or 1 when stopped."""
+    """Report, then import if confirmed; exit code 0, or 1 when stopped."""
     arguments = parse_arguments(argv)
     token = os.environ.get(TOKEN_ENV, "").strip()
     if not token:
@@ -1614,7 +1769,34 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("Stopped. Nothing was written.", file=sys.stderr)
         return 1
-    print(format_report(report))
+    print(format_report(report), flush=True)
+    missing = [entity for entity in report.entities if entity.missing]
+    hours = sum(entity.missing for entity in missing)
+    if not hours:
+        return 0
+    try:
+        wanted = arguments.yes or confirm(hours, len(missing))
+    except KeyboardInterrupt:
+        wanted = False
+        print(file=sys.stderr)
+    if not wanted:
+        print("Not imported.")
+        return 0
+    try:
+        imported = asyncio.run(async_import(options, report, progress=_show_progress))
+    except StopError as err:
+        print(f"Stopped: {err}.", file=sys.stderr)
+        print("Stopped while importing (see the error output).")
+        return 1
+    except KeyboardInterrupt:
+        print(
+            "Stopped while importing: some hours may be imported. Run again for"
+            " the rest (imported hours count as the same).",
+            file=sys.stderr,
+        )
+        print("Stopped while importing.")
+        return 1
+    print(f"Imported {_count(imported, 'hour')} into Home Assistant.")
     return 0
 
 

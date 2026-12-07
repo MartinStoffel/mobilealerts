@@ -306,7 +306,7 @@ See the [Utility Meter documentation](https://www.home-assistant.io/integrations
 
 ## History from the MOBILE-ALERTS cloud
 
-The MOBILE-ALERTS cloud keeps your sensors' history for 90 days (18 months for the Pro sensors). A separate script, `scripts/backfill_statistics.py`, compares it with Home Assistant's hourly statistics and shows which hours Home Assistant is missing, e.g. from before you set it up or while it wasn't running. This version only reports; filling the hours comes later. See [Statistics from the MOBILE-ALERTS cloud](backfill.md).
+The MOBILE-ALERTS cloud keeps your sensors' history for 90 days (18 months for the Pro sensors). A separate script, `scripts/backfill_statistics.py`, compares it with Home Assistant's hourly statistics, shows which hours Home Assistant is missing, e.g. from before you set it up or while it wasn't running, and fills them in after asking. Make a backup first. See [Statistics from the MOBILE-ALERTS cloud](backfill.md).
 
 ## YAML configuration (deprecated)
 

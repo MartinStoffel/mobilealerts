@@ -10,7 +10,7 @@ Everything is described in the **[user manual](docs/manual.md)**.
 
 - **[User manual](docs/manual.md)**: installation, adding devices, entities, [local gateway mode](docs/manual.md#local-gateway-mode), rain per period, YAML, updating (also [upgrading to 3.0](docs/manual.md#upgrading-to-30)), troubleshooting, removal
 - **[Supported devices](docs/supported_devices.md)**: all supported models and their values
-- **[Statistics from the MOBILE-ALERTS cloud](docs/backfill.md)**: a separate script that compares Home Assistant's hourly statistics with the cloud's history (report only for now)
+- **[Statistics from the MOBILE-ALERTS cloud](docs/backfill.md)**: a separate script that compares Home Assistant's hourly statistics with the cloud's history and fills in the missing hours
 - **[Version history](CHANGELOG.md)**
 
 ## Installation

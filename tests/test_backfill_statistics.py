@@ -5,6 +5,7 @@ values and names), never from a capture of the real website.
 """
 
 import importlib.util
+import io
 import math
 import re
 import sys
@@ -19,6 +20,7 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticMetaData
 from homeassistant.components.recorder.statistics import (
     async_import_statistics,
+    async_list_statistic_ids,
     statistics_during_period,
 )
 from homeassistant.components.sensor import SensorStateClass
@@ -26,6 +28,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import (
+    PressureConverter,
+    SpeedConverter,
+    TemperatureConverter,
+)
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
     do_adhoc_statistics,
@@ -1494,9 +1501,103 @@ async def test_report(
     )
     assert VIEWER_PHONE_ID not in text
     assert VENDOR_ID not in text
+    to_import = sum(missing for missing, _, _, _ in results.values())
+    assert text.endswith(
+        f"To import: {to_import} missing hours of 4 entities."
+        " Hours that differ stay as they are."
+    )
     # Read, then compared: a connection each, both closed
     assert len(connections) == 2
     assert all(hass._websocket.closed for hass in connections)
+
+    # The import: the missing hours, in Home Assistant's units and with its
+    # metadata; its own hours stay
+    compared = {entity.entity_id: entity for entity in report.entities}
+    metadata = sorted(
+        await async_list_statistic_ids(hass, set(compared)),
+        key=lambda item: item["statistic_id"],
+    )
+    connections.clear()
+    messages.clear()
+    assert await backfill.async_import(options, report, messages.append) == to_import
+    await async_wait_recording_done(hass)
+
+    assert messages == [
+        f"Home Assistant: sensor.kitchen_temperature: {hours - 2} hours imported",
+        f"Home Assistant: sensor.kitchen_humidity: {hours} hours imported",
+        f"Home Assistant: sensor.roof_wind_speed: {hours - 1} hours imported",
+        f"Home Assistant: sensor.roof_wind_direction: {hours - 1} hours imported",
+    ]
+    assert len(connections) == 1
+    assert connections[0]._websocket.closed
+    assert (
+        sorted(
+            await async_list_statistic_ids(hass, set(compared)),
+            key=lambda item: item["statistic_id"],
+        )
+        == metadata
+    )
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        start,
+        end,
+        set(compared),
+        "hour",
+        None,
+        {"mean", "min", "max"},
+    )
+    for entity_id, (factor, offset) in (
+        ("sensor.kitchen_temperature", (1.8, 32)),
+        ("sensor.kitchen_humidity", (1, 0)),
+        ("sensor.roof_wind_speed", (3.6, 0)),
+        ("sensor.roof_wind_direction", (1, 0)),
+    ):
+        entity = compared[entity_id]
+        stored = {
+            datetime.fromtimestamp(row["start"], UTC): row for row in rows[entity_id]
+        }
+        assert len(stored) == hours
+        for hour, stat in entity.missing_hours.items():
+            assert (
+                stored[hour]["mean"],
+                stored[hour]["min"],
+                stored[hour]["max"],
+            ) == pytest.approx(
+                (
+                    stat.mean * factor + offset,
+                    stat.min * factor + offset,
+                    stat.max * factor + offset,
+                )
+            ), (entity_id, hour)
+    kitchen = {
+        datetime.fromtimestamp(row["start"], UTC): row
+        for row in rows["sensor.kitchen_temperature"]
+    }
+    assert kitchen[differs]["mean"] == pytest.approx(
+        (expected[differs].mean + 2.0) * 1.8 + 32
+    )
+    assert kitchen[same]["mean"] == pytest.approx(expected[same].mean * 1.8 + 32)
+    # The mock's direction doesn't change: 135° in every hour, also imported
+    assert [row["mean"] for row in rows["sensor.roof_wind_direction"]] == (
+        pytest.approx([135.0] * hours)
+    )
+
+    # A second run: nothing missing, nothing imported, no connection for it
+    report = await backfill.async_report(options, now=now, sleep=sleep)
+    assert {
+        entity.entity_id: (entity.missing, entity.same, entity.differs, entity.ha_only)
+        for entity in report.entities
+    } == {
+        "sensor.kitchen_temperature": (0, hours - 1, 1, 0),
+        "sensor.kitchen_humidity": (0, hours, 0, 0),
+        "sensor.roof_wind_speed": (0, hours, 0, 0),
+        "sensor.roof_wind_direction": (0, hours, 0, 0),
+    }
+    assert backfill.format_report(report).endswith("Nothing to import.")
+    connections.clear()
+    assert await backfill.async_import(options, report) == 0
+    assert connections == []
 
     # Every device left out on the website: nothing to compare, no new connection
     connections.clear()
@@ -1565,5 +1666,226 @@ def test_main(monkeypatch, capsys, socket_enabled):
     )
     assert output.out == ""
     assert "Nothing was written" in output.err
+    for secret in ("secret-token", VIEWER_PHONE_ID):
+        assert secret not in output.out + output.err
+
+
+def test_import_metadata():
+    """Home Assistant's own metadata back, with the fields its version knows."""
+    entity = backfill.Entity(
+        "sensor.wind", "0B00CAFE0001", "ws", "m/s", conversion=(3.6, 0.0)
+    )
+    entity.metadata = {
+        "statistic_id": "sensor.wind",
+        "display_unit_of_measurement": "km/h",
+        "has_mean": True,
+        "mean_type": 1,
+        "has_sum": False,
+        "name": None,
+        "source": "recorder",
+        "statistics_unit_of_measurement": "km/h",
+        "unit_class": "speed",
+    }
+    assert backfill.import_metadata(entity) == {
+        "has_sum": False,
+        "name": None,
+        "source": "recorder",
+        "statistic_id": "sensor.wind",
+        "unit_of_measurement": "km/h",
+        "mean_type": 1,
+        "unit_class": "speed",
+    }
+    # Before mean_type and unit_class
+    entity.metadata = {
+        "statistic_id": "sensor.wind",
+        "has_mean": True,
+        "has_sum": False,
+        "name": "Wind",
+        "statistics_unit_of_measurement": "km/h",
+    }
+    assert backfill.import_metadata(entity) == {
+        "has_sum": False,
+        "name": "Wind",
+        "source": "recorder",
+        "statistic_id": "sensor.wind",
+        "unit_of_measurement": "km/h",
+        "has_mean": True,
+    }
+    # The hours in order, in Home Assistant's unit
+    entity.missing_hours = {
+        datetime(2026, 12, 1, 2, tzinfo=UTC): Stat(2.0, 1.0, 3.0),
+        datetime(2026, 12, 1, 1, tzinfo=UTC): Stat(1.0, 0.5, 2.0),
+    }
+    assert backfill.import_rows(entity) == [
+        {"start": "2026-12-01T01:00:00+00:00", "mean": 3.6, "min": 1.8, "max": 7.2},
+        {
+            "start": "2026-12-01T02:00:00+00:00",
+            "mean": 7.2,
+            "min": 3.6,
+            "max": pytest.approx(10.8),
+        },
+    ]
+    entity.conversion = (1.8, 32.0)
+    assert backfill.import_rows(entity)[0]["min"] == pytest.approx(32.9)
+
+
+def test_conversions_are_home_assistants():
+    """The import converts as Home Assistant converts its statistics."""
+    converters = {
+        converter.UNIT_CLASS: converter
+        for converter in (PressureConverter, SpeedConverter, TemperatureConverter)
+    }
+    for cloud_unit, (unit_class, units) in backfill.CONVERTIBLE.items():
+        converter = converters[unit_class]
+        assert cloud_unit in units
+        for unit, (factor, offset) in units.items():
+            assert unit in converter.VALID_UNITS
+            for value in (-12.5, 0.0, 1013.2):
+                assert value * factor + offset == pytest.approx(
+                    converter.convert(value, cloud_unit, unit), rel=1e-12, abs=1e-9
+                ), (cloud_unit, unit)
+
+
+async def test_import_stops(monkeypatch):
+    """500 hours per request; a failure says how many were imported."""
+    entity = backfill.Entity("sensor.attic", "0300CAFE0001", "t1", "°C")
+    entity.metadata = {"statistics_unit_of_measurement": "°C", "mean_type": 1}
+    first = datetime(2026, 9, 1, tzinfo=UTC)
+    entity.missing_hours = {
+        first + timedelta(hours=n): Stat(20.0, 19.0, 21.0) for n in range(1200)
+    }
+    other = backfill.Entity("sensor.cellar", "0300CAFE0002", "t1", "°C")
+    report = backfill.Report(UTC, datetime(2026, 12, 1, tzinfo=UTC), {})
+    report.entities = [other, entity]
+    calls = []
+    closed = []
+
+    class _Connection:
+        async def async_command(self, command, **fields):
+            calls.append((command, len(fields["stats"]), fields["stats"][0]["start"]))
+            assert fields["metadata"]["statistic_id"] == "sensor.attic"
+            if len(calls) == 2:
+                raise backfill.HomeAssistantError(
+                    "Home Assistant: recorder/import_statistics: failed"
+                )
+
+        async def async_close(self):
+            closed.append(True)
+
+    async def connect(session, url, token):
+        return _Connection()
+
+    monkeypatch.setattr(backfill.HomeAssistant, "async_connect", connect)
+    options = backfill.Options(ha_url="http://ha", token="t", phone_id="1")
+
+    with pytest.raises(backfill.StopError) as caught:
+        await backfill.async_import(options, report)
+
+    assert str(caught.value) == (
+        "Home Assistant: recorder/import_statistics: failed; 500 of 1200 hours were"
+        " imported before, run again for the rest (imported hours count as the same)"
+    )
+    assert calls == [
+        ("recorder/import_statistics", 500, "2026-09-01T00:00:00+00:00"),
+        ("recorder/import_statistics", 500, "2026-09-21T20:00:00+00:00"),
+    ]
+    assert closed == [True]
+    # Nothing missing: no connection
+    report.entities = [other]
+    assert await backfill.async_import(options, report) == 0
+    assert len(calls) == 2
+
+
+def test_main_imports(monkeypatch, capsys):
+    """After the report: asked on the terminal, or --yes; no terminal: no."""
+    monkeypatch.setenv(backfill.TOKEN_ENV, "secret-token")
+    monkeypatch.setenv(backfill.PHONE_ID_ENV, VIEWER_PHONE_ID)
+    entity = backfill.Entity("sensor.attic", "0300CAFE0001", "t1", "°C")
+    entity.missing_hours = {
+        datetime(2026, 9, 1, n, tzinfo=UTC): Stat(20.0, 19.0, 21.0) for n in range(3)
+    }
+    report = backfill.Report(UTC, datetime(2026, 12, 1, tzinfo=UTC), {})
+    report.entities = [entity]
+    report.compared = (
+        datetime(2026, 9, 1, tzinfo=UTC),
+        datetime(2026, 9, 2, tzinfo=UTC),
+    )
+    imports = []
+    failure = []
+
+    async def fake_report(options, *, progress):
+        return report
+
+    async def fake_import(options, report, progress):
+        imports.append(options.token)
+        if failure:
+            raise failure[0]
+        return 3
+
+    monkeypatch.setattr(backfill, "async_report", fake_report)
+    monkeypatch.setattr(backfill, "async_import", fake_import)
+
+    class _Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    class _Interrupted(_Terminal):
+        def readline(self, *args):
+            raise KeyboardInterrupt
+
+    def run(arguments=(), stdin=None):
+        monkeypatch.setattr(sys, "stdin", stdin or io.StringIO(""))
+        code = backfill.main(list(arguments))
+        return code, capsys.readouterr()
+
+    question = (
+        "Import 3 missing hours of 1 entity into Home Assistant? It can't be"
+        " undone: make a backup first. [y/N] "
+    )
+    # No terminal to ask: not imported
+    code, output = run()
+    assert code == 0
+    assert "To import: 3 missing hours of 1 entity." in output.out
+    assert output.out.endswith("Not imported.\n")
+    assert (
+        "Not imported: no terminal to ask. Run again with --yes to import."
+        in output.err
+    )
+    assert imports == []
+    # Asked: no, Enter, Ctrl-C
+    for stdin in (_Terminal("n\n"), _Terminal("\n"), _Interrupted()):
+        code, output = run(stdin=stdin)
+        assert (code, output.out.endswith("Not imported.\n")) == (0, True)
+        assert question in output.err
+    assert imports == []
+    # Asked: yes, also in German
+    for answer in ("y\n", " Ja \n"):
+        code, output = run(stdin=_Terminal(answer))
+        assert code == 0
+        assert output.err.endswith(question)
+        assert output.out.endswith("Imported 3 hours into Home Assistant.\n")
+    # --yes: not asked
+    code, output = run(["--yes"], _Terminal("n\n"))
+    assert (code, question in output.err) == (0, False)
+    assert output.out.endswith("Imported 3 hours into Home Assistant.\n")
+    assert imports == ["secret-token"] * 3
+    # Stopped while importing
+    failure.append(backfill.StopError("Home Assistant closed the connection; 2 of"))
+    code, output = run(["--yes"])
+    assert code == 1
+    assert "Stopped: Home Assistant closed the connection; 2 of." in output.err
+    assert "Nothing was written" not in output.err
+    assert output.out.endswith("Stopped while importing (see the error output).\n")
+    failure[0] = KeyboardInterrupt()
+    code, output = run(["--yes"])
+    assert code == 1
+    assert "Stopped while importing: some hours may be imported." in output.err
+    assert output.out.endswith("Stopped while importing.\n")
+    # Nothing missing: not asked
+    entity.missing_hours.clear()
+    code, output = run(stdin=_Terminal("y\n"))
+    assert (code, question in output.err) == (0, False)
+    assert output.out.endswith("Nothing to import.\n")
+    assert len(imports) == 5
     for secret in ("secret-token", VIEWER_PHONE_ID):
         assert secret not in output.out + output.err

@@ -145,7 +145,7 @@ tr '\0' '\n' < /proc/$(cat /tmp/ha_server.pid)/environ | grep MOBILE_ALERTS
 - `scripts/fake_config_entry.py foreign|newer`: adds an entry this version can't use: one from another integration, or one from a newer version. Run it while Home Assistant is stopped.
 - `scripts/discover_gateways.py [--target IP] [--port PORT]`: lists the gateways and their settings. It only reads, never writes; plain `python3`, no Home Assistant needed.
 - `scripts/anonymise_capture.py LOG -o FILE`: turns the captured uploads in a log into test data with invented IDs ([4.7.9](#479-capture-for-a-bug-report)).
-- `scripts/backfill_statistics.py`: compares Home Assistant's hourly statistics with the cloud's history; only reads ([4.11](#411-statistics-from-the-cloud), [5.3](#53-statistics-from-the-real-cloud), `docs/backfill.md`).
+- `scripts/backfill_statistics.py`: compares Home Assistant's hourly statistics with the cloud's history and imports the missing hours after asking ([4.11](#411-statistics-from-the-cloud), [5.3](#53-statistics-from-the-real-cloud), `docs/backfill.md`).
 
 ---
 
@@ -541,7 +541,7 @@ Check:
 
 ### 4.11 Statistics from the cloud
 
-[mock] `scripts/backfill_statistics.py` is a separate script, not part of the integration ([docs/backfill.md](../docs/backfill.md)). It only reads: nothing is written to Home Assistant, so this needs no restart.
+[mock] `scripts/backfill_statistics.py` is a separate script, not part of the integration ([docs/backfill.md](../docs/backfill.md)). It writes Home Assistant's statistics only after asking; no restart needed.
 
 1. **Setup.** Home Assistant runs with the mock and has had some devices for 2 hours or more (statistics are hourly; the last 2 hours aren't compared). Profile → **Security** → **Long-lived access tokens** → **Create token**. In a second terminal, in the repository:
 
@@ -561,7 +561,7 @@ Check:
    - Each device with its name from the mock's phone list, e.g. *Küche*, and its columns, e.g. `Temperatur -> sensor.…_temperature`.
    - *Hours from … to …* (Home Assistant's time zone) per entity, from the start of last month until 2 hours ago: mostly *missing*; the hours Home Assistant ran *same* or *differs* (the mock's history is invented apart from its live values).
    - *Left out*: e.g. rain entities (*rain totals are sums: a later version*), disabled entities.
-   - The last line: *Nothing was written to Home Assistant (this version only reports).* Exit code 0 (`echo $?`).
+   - The last report line: *To import: N missing hours of M entities. Hours that differ stay as they are.*
    - The phone ID isn't in the output: add `2>&1 | grep -c 123456789012` → `0`.
    - The request log (the one-liner in [1](#the-mock-cloud)): one `POST /` (the overview), then `/Home/MeasurementDetails`, all *browser*, at least 1 s apart.
 4. **Stops.** Each time `Stopped: … Nothing was written.` and exit code 1; the last progress line shows the request that was refused:
@@ -570,6 +570,13 @@ Check:
    - `MOBILE_ALERTS_PHONE_ID=999999999999` → *the website doesn't know this phone ID, or it has no sensors*.
    - `HA_TOKEN=wrong` → *Home Assistant refused the token*. Without `HA_TOKEN` → a hint where to create one.
    - Ctrl+C while it reads the website → *Stopped. Nothing was written.*
+5. **Import.** After the report, on the terminal: *Import N missing hours of M entities into Home Assistant? It can't be undone: make a backup first. [y/N]*
+   - Enter → *Not imported.*, exit code 0 (`echo $?`). Ctrl+C at the question → the same.
+   - Run it again with `< /dev/null` → no question, *Not imported: no terminal to ask. Run again with --yes to import.*
+   - Run it again, answer `y` → per entity *Home Assistant: sensor.…: N hours imported*, then *Imported N hours into Home Assistant.*
+   - In Home Assistant, a **Statistics graph** card with an imported entity, period *hour*, last month → the hours from before the devices were added show the mock's daily wave. The History panel for last month shows them too.
+   - Run it again → *missing* 0 everywhere, the imported hours *same*, *Nothing to import.*, no question.
+   - `--yes` → no question (only to see it: nothing is missing any more).
 
 ---
 
@@ -619,7 +626,7 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
 
 ### 5.3 Statistics from the real cloud
 
-[cloud] Reads your Home Assistant and the MOBILE-ALERTS website; writes nothing.
+[cloud] Reads your Home Assistant and the MOBILE-ALERTS website; writes the missing hours after asking.
 
 1. Create a long-lived token in your Home Assistant. On a computer with Python 3.12+ and aiohttp:
 
@@ -632,8 +639,11 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
    - each sensor with its name from the app and its columns;
    - per entity about 720–744 hours of last month: *same* where Home Assistant ran, *missing* where it didn't, *differs* small (e.g. under 0.5 °C) and explained by the cloud's measuring times;
    - nothing in the output is your phone ID.
-2. The website's **Aktionslog** (menu after entering the phone ID): no new entry for the run (December 2026: 7 runs, none listed).
-3. Don't post the output publicly: it holds your entity IDs and sensor names.
+
+   At the question, Enter → *Not imported.*
+2. **Import.** Make a backup of Home Assistant (**Settings → System → Backups**). Run it again and answer `y`. → *Imported N hours into Home Assistant.* A **Statistics graph** card (period *hour*) or the History panel for last month shows the hours Home Assistant was missing. A third run → *missing* 0, *Nothing to import.*
+3. The website's **Aktionslog** (menu after entering the phone ID): no new entry for the run (December 2026: 7 runs, none listed).
+4. Don't post the output publicly: it holds your entity IDs and sensor names.
 
 ---
 

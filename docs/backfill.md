@@ -85,7 +85,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 
 - The website is a website, not an interface for programs: it can change or go away, and the script then stops. It answers only browsers, so the script identifies as one fixed browser, as the integration's **Choose from your phone ID** does.
 - The script sends one request at a time, with a pause. It stops at the first refusal (HTTP 403 or 429) or changed page, and doesn't try again in other ways.
-- The cloud notes the overview query in the app's action log ("Dashboard Anfrage"): one entry per run. The sensor pages don't appear there.
+- The website's **Aktionslog** (action log) doesn't list the script's runs: tested in December 2026 with 7 runs, none appeared. It seems to list only the app's own queries.
 - What the cloud never received (e.g. while your gateway had no connection) can't be filled from it.
 
 ## Privacy

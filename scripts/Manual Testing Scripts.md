@@ -632,7 +632,7 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
    - each sensor with its name from the app and its columns;
    - per entity about 720–744 hours of last month: *same* where Home Assistant ran, *missing* where it didn't, *differs* small (e.g. under 0.5 °C) and explained by the cloud's measuring times;
    - nothing in the output is your phone ID.
-2. The app's action log: at most one new *Dashboard Anfrage* for the run.
+2. The website's **Aktionslog** (menu after entering the phone ID): no new entry for the run (December 2026: 7 runs, none listed).
 3. Don't post the output publicly: it holds your entity IDs and sensor names.
 
 ---

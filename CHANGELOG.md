@@ -20,11 +20,19 @@ New, optional: **local gateway mode**. Your MOBILE-ALERTS gateway (MA10000) send
 - **change**: In Home Assistant the integration is called **MOBILE-ALERTS**: the integration, the entry, the manufacturer of the devices, the entities' attribution, all texts, the log messages and the documentation. An entry still called "MOBILE-ALERTS" is renamed at the start; a name you gave it stays.
 - **change**: The entry's page no longer shows **Add entry**: there is only one MOBILE-ALERTS entry, and the button only said that it was already set up. A leftover entry of another integration with the same name (ha_mobilealerts) now has to be deleted before MOBILE-ALERTS can be added; its repair notice says so.
 
+Also new, separate from the integration: **`scripts/backfill_statistics.py`** fills in Home Assistant's hourly statistics from the history the MOBILE-ALERTS cloud keeps (90 days, 18 months for the Pro sensors). See [Statistics from the MOBILE-ALERTS cloud](docs/backfill.md).
+
+- **feat**: A report first: per entity the hours Home Assistant is missing, those that are the same and those that differ, with the largest differences. It reads the MOBILE-ALERTS website as a browser would, one request at a time, and stops at the first refusal.
+- **feat**: Imports the missing hours after asking (`--yes` without asking); `--overwrite` also replaces the hours that differ. Make a backup first: an import can't be undone.
+- **feat**: Temperature, humidity, air pressure, CO2, wind speed and gusts, wind direction (averaged as angles), and rain (the totals, with sums that continue Home Assistant's), in the unit Home Assistant keeps each entity's statistics in.
+- **feat**: The token and phone ID are never stored or printed.
+
 For developers:
 
 - **feat**: `tests/mock_gateway.py` plays gateways (UDP settings, uploads through their proxy, data sent again every 2 seconds until confirmed, as a real gateway does), with `--upload-every`, `--deaf-file`, `--neighbours` and `--damaged-file`. `scripts/discover_gateways.py` lists the gateways on the network and their settings, read-only.
 - **feat**: With debug logging, each upload is logged as one line (`custom_components.mobile_alerts.capture`); `scripts/anonymise_capture.py` turns a log into test data with invented IDs. `tests/fixtures/gateway_capture.jsonl` holds such data from a real gateway, checked against the cloud's readings.
 - **feat**: The packet decoder (`local/decoder.py`), the gateway's UDP settings (`local/gateway.py`) and the proxy (`local/proxy.py`) don't need Home Assistant.
+- **feat**: The mock API server also plays the MOBILE-ALERTS website's measurement pages, with a history per sensor, for the backfill script's tests.
 
 ## v3.0.0 (Dec 05 2026)
 

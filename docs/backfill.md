@@ -127,7 +127,7 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
   - After an outage of local gateway mode, Home Assistant got only each sensor's newest message.
 - **Units:** the hours are compared in the cloud's units (°C, %, hPa, ppm, m/s, mm). If Home Assistant keeps an entity's statistics in another unit, e.g. wind speed in km/h (its default in the metric system) or temperatures in °F, Home Assistant converts them for the comparison; the report names those entities. Beaufort has no fixed conversion: such entities are left out.
 - **Wind direction:** the website shows it as a word ("Nordost", "Norden"); the script turns it into degrees (45°) and averages the angles as Home Assistant does for angles: 350° and 10° make 0° (north), not 180°. The integration's *Wind Direction (Degrees)* entity has ordinary statistics, so Home Assistant's own hours for it are arithmetic means: hours with wind around north differ, and the cloud's are the right ones there. Imported hours are the angle means.
-- **Left out:** entities and why, e.g. *disabled*, *no statistics in HA yet*, *not a sum in HA* (a rain entity whose statistics aren't totals).
+- **Left out:** entities and why (see [Troubleshooting](#troubleshooting)).
 - **Pages without the API's last reading:** for each sensor whose page the script couldn't match, what the API sent and the page's columns and newest rows. It contains no IDs: paste it in a bug report.
 - **To import:** the number of missing hours (with `--overwrite` also those that differ), or *Nothing to import.*
 
@@ -135,8 +135,35 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 
 - The website is a website, not an interface for programs: it can change or go away, and the script then stops. It answers only browsers, so the script identifies as one fixed browser, as the integration's **Choose from your phone ID** does.
 - The script sends one request at a time, with a pause. It stops at the first refusal (HTTP 403 or 429) or changed page, and doesn't try again in other ways.
+- **Its times** are UTC+01:00 all year, also in summer: in October 2026 they ran on through the end of summer time without a repeated hour. The script takes the offset from the API's last reading, so it would notice a change.
 - The website's **Aktionslog** (action log) doesn't list the script's runs: tested in December 2026 with 7 runs, none appeared. It seems to list only the app's own queries.
 - What the cloud never received (e.g. while your gateway had no connection) can't be filled from it.
+
+## Troubleshooting
+
+**Left out** (the report's last list), per entity:
+
+- *disabled*: the entity is disabled in Home Assistant.
+- *no statistics in HA yet*: Home Assistant computes statistics once an hour, for entities with a state class. Run the script again later.
+- *a sum in HA*, *not an arithmetic mean in HA*, *not a sum in HA*: Home Assistant keeps another kind of statistics for this entity than the script makes. They aren't filled.
+- *unit … in HA, not convertible from the cloud's …*: e.g. wind speed in Beaufort, which has no fixed conversion.
+- *not on this phone ID*: the sensor isn't in your phone ID's sensor list, e.g. one you added in Home Assistant by its device ID that belongs to another phone.
+- *the API has no reading*: the cloud has no data of the sensor, e.g. one not used for a long time.
+- *no data in the range*: its last reading is older than the months asked for (`--from`, `--to`).
+- *its last reading from the API isn't on the page (columns unchecked)*: the script couldn't tell which column is which. The report's *Pages without the API's last reading* shows what it saw, without IDs: paste it in a bug report.
+- *its page times differ from the others*: its page uses another time offset than most; the script uses the one most agree on. Worth a bug report.
+- *no column on the page has its values*: the page has no column for it. For the *Rain Counter Total*: the API's flips aren't its total / 0.258 (see [Rain](#rain)).
+- *no hours in HA to continue its sum from*: see [Rain](#rain).
+
+**Stopped** (`Stopped: … Nothing was written.`, exit code 1):
+
+- *the website refused the request (HTTP 403)*, *the website wants fewer requests (HTTP 429)*: wait a few hours before the next run. If it stays like that, the website no longer answers the script; it doesn't try other ways.
+- *the overview page has changed …*, *the measurement page has changed …*: the website changed, and the script needs an update: open an issue.
+- *the website doesn't know this phone ID, or it has no sensors*: check the phone ID in the app's **Settings** (12 digits).
+- *can't connect to Home Assistant at …*, *Home Assistant refused the token*: check `--url` and the token; it must be an administrator's.
+- *the API …*: the cloud's API failed; try again later.
+
+**Stopped while importing** (exit code 1): some hours may already be imported. Run it again for the rest: imported hours count as *same*.
 
 ## Privacy
 

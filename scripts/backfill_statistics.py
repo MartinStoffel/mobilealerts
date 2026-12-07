@@ -1074,6 +1074,7 @@ class Report:
     offset: timedelta | None = None
     time_field: str = "ts"
     compared: tuple[datetime, datetime] | None = None  # first hour, end (UTC)
+    ha_version: tuple[int, int] | None = None  # year, month; None: unknown
     # Pages without the API's last reading, with that reading: for a bug report
     unchecked: list[tuple[Device, dict[str, Any]]] = field(default_factory=list)
 
@@ -1129,6 +1130,7 @@ async def _async_read_home_assistant(
     except (ZoneInfoNotFoundError, ValueError):
         time_zone = UTC
     report = Report(time_zone, until, options.tolerances)
+    report.ha_version = ha_version(config.get("version"))
     entries = await hass.async_command("config/entity_registry/list")
     candidates: list[Entity] = []
     for entry in entries:
@@ -1523,14 +1525,26 @@ def largest_difference(item: tuple[datetime, Stat, Stat], angle: bool = False) -
 
 
 IMPORT_CHUNK = 500  # hours per import request (a month of one entity: 2)
+# The import takes unit_class from this version on; older ones refuse it,
+# although they list it with the metadata
+UNIT_CLASS_IMPORT = (2025, 11)
 
 
-def import_metadata(entity: Entity) -> dict[str, Any]:
+def ha_version(text: Any) -> tuple[int, int] | None:
+    """Home Assistant's version as (year, month), e.g. "2025.3.4": (2025, 3)."""
+    match = re.match(r"(\d+)\.(\d+)", text) if isinstance(text, str) else None
+    return (int(match[1]), int(match[2])) if match else None
+
+
+def import_metadata(
+    entity: Entity, version: tuple[int, int] | None = None
+) -> dict[str, Any]:
     """Home Assistant's own metadata of an entity, as the import wants it.
 
     An import replaces the metadata, so it gets back what Home Assistant has:
-    nothing changes. Only the fields this Home Assistant version reports
-    (`mean_type` and `unit_class` are newer than `has_mean`).
+    nothing changes. Only the fields this Home Assistant version takes
+    (`mean_type` is newer than `has_mean`; `unit_class` from 2025.11, or if
+    the version is unknown).
     """
     item = entity.metadata
     metadata: dict[str, Any] = {
@@ -1544,7 +1558,7 @@ def import_metadata(entity: Entity) -> dict[str, Any]:
         metadata["mean_type"] = item["mean_type"]
     else:
         metadata["has_mean"] = bool(item.get("has_mean"))
-    if "unit_class" in item:
+    if "unit_class" in item and (version is None or version >= UNIT_CLASS_IMPORT):
         metadata["unit_class"] = item["unit_class"]
     return metadata
 
@@ -1676,7 +1690,7 @@ async def async_import(
                 for chunk in itertools.batched(rows, IMPORT_CHUNK):
                     await hass.async_command(
                         "recorder/import_statistics",
-                        metadata=import_metadata(entity),
+                        metadata=import_metadata(entity, report.ha_version),
                         stats=list(chunk),
                     )
                     imported += len(chunk)

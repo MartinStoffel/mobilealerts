@@ -24,6 +24,7 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.components.sensor import SensorStateClass
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
@@ -1807,6 +1808,7 @@ async def test_report(
         "Comparing 4 entities with Home Assistant's hours",
     ]
     assert report.offset == timedelta(hours=1)
+    assert report.ha_version == (MAJOR_VERSION, MINOR_VERSION)
     text = backfill.format_report(report)
     assert "Page times are UTC+01:00, the time measured." in text
     assert "Temperatur Kabel -> t2 (no entity)" in text
@@ -2289,6 +2291,13 @@ def test_import_metadata():
         "mean_type": 1,
         "unit_class": "speed",
     }
+    # unit_class from 2025.11: older versions list it, but refuse it
+    assert "unit_class" in backfill.import_metadata(entity, (2025, 11))
+    assert "unit_class" not in backfill.import_metadata(entity, (2025, 10))
+    assert [
+        backfill.ha_version(text)
+        for text in ("2025.3.4", "2025.11.0.dev20251009", "2026.12.0b1", None, "dev")
+    ] == [(2025, 3), (2025, 11), (2026, 12), None, None]
     # Before mean_type and unit_class
     entity.metadata = {
         "statistic_id": "sensor.wind",
@@ -2367,7 +2376,11 @@ def test_conversions_are_home_assistants():
 async def test_import_stops(monkeypatch):
     """500 hours per request; a failure says how many were imported."""
     entity = backfill.Entity("sensor.attic", "0300CAFE0001", "t1", "°C")
-    entity.metadata = {"statistics_unit_of_measurement": "°C", "mean_type": 1}
+    entity.metadata = {
+        "statistics_unit_of_measurement": "°C",
+        "mean_type": 1,
+        "unit_class": "temperature",
+    }
     first = datetime(2026, 9, 1, tzinfo=UTC)
     entity.missing_hours = {
         first + timedelta(hours=n): Stat(20.0, 19.0, 21.0) for n in range(1200)
@@ -2375,6 +2388,7 @@ async def test_import_stops(monkeypatch):
     other = backfill.Entity("sensor.cellar", "0300CAFE0002", "t1", "°C")
     report = backfill.Report(UTC, datetime(2026, 12, 1, tzinfo=UTC), {})
     report.entities = [other, entity]
+    report.ha_version = (2025, 10)  # before the import took unit_class
     calls = []
     closed = []
 
@@ -2382,6 +2396,7 @@ async def test_import_stops(monkeypatch):
         async def async_command(self, command, **fields):
             calls.append((command, len(fields["stats"]), fields["stats"][0]["start"]))
             assert fields["metadata"]["statistic_id"] == "sensor.attic"
+            assert "unit_class" not in fields["metadata"]
             if len(calls) == 2:
                 raise backfill.HomeAssistantError(
                     "Home Assistant: recorder/import_statistics: failed"

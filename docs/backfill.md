@@ -44,7 +44,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 | `--url` | Home Assistant's address (default `http://homeassistant.local:8123`) |
 | `--from 2026-09`, `--to 2026-11` | Only these months (default: everything the cloud keeps) |
 | `--device 0300…` | Only this sensor; repeat it for several |
-| `--pause 5` | Seconds between two requests to the website (default 5, at least 1) |
+| `--pause 5` | Seconds between two requests to the website (default 1, at least 1) |
 | `--tolerance C=0.3` | When an hour counts as the same: units `C`, `%`, `hPa`, `ppm`, `m/s`, `deg` (defaults 0.2, 1, 0.3, 10, 0.3, 10) |
 
 ## What it does
@@ -60,7 +60,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
    - the sensor overview of your phone ID;
    - then, per sensor, its page and one page per month.
 
-   One request every 5 seconds: 10–15 minutes for 17 sensors with everything the cloud keeps, a few minutes for one month.
+   One request every 1–2 seconds: 3–5 minutes for 17 sensors with everything the cloud keeps, 1–2 minutes for one month.
 4. **Checks each sensor's page:** it looks for the API's last reading among the rows. That shows which column holds which value, and the time offset the website uses for its times. A sensor whose last reading isn't found is left out.
 5. **Computes the hourly mean, min and max** the way Home Assistant does, and compares them with Home Assistant's hours.
 

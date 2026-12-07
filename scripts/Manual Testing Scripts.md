@@ -628,7 +628,7 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
    python3 scripts/backfill_statistics.py --url http://<Home Assistant>:8123 --from <last month> --to <last month>
    ```
 
-   Type the phone ID when asked (it doesn't show). → A progress line every 5–7 s (*Website 7/36: …*), about (2 + 2 per sensor) × 6 s in all, then the report:
+   Type the phone ID when asked (it doesn't show). → A progress line every 1–3 s (*Website 7/36: …*), about (2 + 2 per sensor) × 2 s in all, then the report:
    - each sensor with its name from the app and its columns;
    - per entity about 720–744 hours of last month: *same* where Home Assistant ran, *missing* where it didn't, *differs* small (e.g. under 0.5 °C) and explained by the cloud's measuring times;
    - nothing in the output is your phone ID.

@@ -73,7 +73,7 @@ BROWSER_HEADERS = {
     "Accept-Language": "de-DE,de;q=0.8,en;q=0.5",
 }
 
-PAUSE = 5.0  # seconds between two website requests
+PAUSE = 1.0  # seconds between two website requests
 REQUEST_TIMEOUT = 60  # a month page takes about 1 s and is about 1.3 MB
 
 # How long the cloud keeps data (the web viewer's start page)

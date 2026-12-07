@@ -33,9 +33,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import calendar
+import cmath
 import contextlib
 import getpass
 import itertools
+import math
 import os
 import re
 import statistics
@@ -93,12 +95,63 @@ MEAN_KEYS: dict[str, str] = {
     "ppm": "ppm",
     "ws": "m/s",
     "wg": "m/s",
+    "wd_degrees": "°",
+}
+# Values that are angles: their hourly mean is circular (350° and 10° make
+# 0°, not 180°), as Home Assistant computes it for angles
+ANGLE_KEYS = frozenset({"wd_degrees"})
+# Entity values the API sends in another form: key -> (API key, factor). The
+# integration's wind direction in degrees is the API's direction (0-15) x 22.5.
+DERIVED: dict[str, tuple[str, float]] = {"wd_degrees": ("wd", 22.5)}
+# Wind directions as the (German) page shows them, from north clockwise in
+# steps of 22.5°: the words and their abbreviations, lower case, without
+# spaces and hyphens
+DIRECTIONS: dict[str, float] = {
+    name: index * 22.5
+    for names in (
+        (
+            "nord",
+            "nordnordost",
+            "nordost",
+            "ostnordost",
+            "ost",
+            "ostsüdost",
+            "südost",
+            "südsüdost",
+            "süd",
+            "südsüdwest",
+            "südwest",
+            "westsüdwest",
+            "west",
+            "westnordwest",
+            "nordwest",
+            "nordnordwest",
+        ),
+        (
+            "n",
+            "nno",
+            "no",
+            "ono",
+            "o",
+            "oso",
+            "so",
+            "sso",
+            "s",
+            "ssw",
+            "sw",
+            "wsw",
+            "w",
+            "wnw",
+            "nw",
+            "nnw",
+        ),
+    )
+    for index, name in enumerate(names)
 }
 # Entities with statistics this version leaves out, and why
 LATER_KEYS: dict[str, str] = {
     "r": "rain totals are sums: a later version",
     "rf": "rain flip counts are sums: a later version",
-    "wd_degrees": "wind direction: the page's format isn't known yet",
 }
 DEFAULT_TOLERANCES: dict[str, float] = {
     "°C": 0.2,
@@ -106,6 +159,7 @@ DEFAULT_TOLERANCES: dict[str, float] = {
     "hPa": 0.3,
     "ppm": 10.0,
     "m/s": 0.3,
+    "°": 10.0,
 }
 # Units Home Assistant's statistics can have for a cloud unit: its unit class
 # (Home Assistant converts its statistics to the cloud's unit for the
@@ -147,6 +201,7 @@ KEY_ORDER = (
     "ppm",
     "ws",
     "wg",
+    "wd_degrees",
     "r",
     "rr",
 )
@@ -188,7 +243,14 @@ def api_unit(key: str) -> str | None:
         return "°C"
     if re.fullmatch(r"h\d?|h\d+[hd]avg", key):
         return "%"
-    return {"ap": "hPa", "ppm": "ppm", "ws": "m/s", "wg": "m/s", "r": "mm"}.get(key)
+    return {
+        "ap": "hPa",
+        "ppm": "ppm",
+        "ws": "m/s",
+        "wg": "m/s",
+        "wd_degrees": "°",
+        "r": "mm",
+    }.get(key)
 
 
 def parse_value(cell: str) -> tuple[float, str] | None:
@@ -197,6 +259,9 @@ def parse_value(cell: str) -> tuple[float, str] | None:
     None: unreadable.
     """
     text = cell.replace("−", "-").replace("\xa0", " ").strip()
+    direction = re.sub(r"[\s-]", "", text.lower()).replace("ue", "ü")
+    if direction in DIRECTIONS:
+        return DIRECTIONS[direction], "°"
     match = _VALUE.fullmatch(text)
     if match is None or (page_unit := PAGE_UNITS.get(match.group(2))) is None:
         return None
@@ -706,9 +771,14 @@ def check_columns(table: Table, measurement: dict[str, Any]) -> ColumnCheck | No
     repeat, so rows at several offsets are possible: a single one at whole
     hours wins. None: no such row, or no single one.
     """
+    derived = {
+        key: number * factor
+        for key, (source, factor) in DERIVED.items()
+        if (number := _number(measurement.get(source))) is not None
+    }
     numbers = {
         key: number
-        for key, value in measurement.items()
+        for key, value in {**measurement, **derived}.items()
         if api_unit(key) is not None and (number := _number(value)) is not None
     }
     keys = sorted(
@@ -747,7 +817,7 @@ class Stat:
 
 
 def hourly_statistics(
-    samples: list[tuple[datetime, float]], hold: timedelta
+    samples: list[tuple[datetime, float]], hold: timedelta, *, circular: bool = False
 ) -> dict[datetime, Stat]:
     """Hourly statistics as Home Assistant compiles them from states.
 
@@ -757,11 +827,15 @@ def hourly_statistics(
     means, min and max over theirs. A value holds at most `hold` (the sensor
     stopped sending): a window after that has no statistics, as Home Assistant
     has none while the entity is unavailable.
+
+    Angles (`circular`): the mean is the direction of the time-weighted sum of
+    unit vectors, for 5 minutes as for the hour (Home Assistant weights its
+    5-minute directions with their vector lengths, which adds up the same).
     """
     if not samples:
         return {}
     samples = sorted(samples)
-    windows: dict[datetime, list[Stat]] = {}
+    windows: dict[datetime, list[tuple[complex, float, float]]] = {}
     start = samples[0][0]
     window = start - timedelta(
         minutes=start.minute % 5, seconds=start.second, microseconds=start.microsecond
@@ -779,27 +853,45 @@ def hourly_statistics(
             carried = None
         states = ([(window, carried[1])] if carried else []) + inside
         if states:
-            weighted = sum(
-                value * (until - time).total_seconds()
+            weighted = [
+                (value, (until - time).total_seconds())
                 for (time, value), (until, _) in zip(
                     states, [*states[1:], (window_end, 0.0)], strict=True
                 )
-            )
-            mean = weighted / (window_end - states[0][0]).total_seconds()
+            ]
             values = [value for _, value in states]
-            hour = window.replace(minute=0)
-            windows.setdefault(hour, []).append(Stat(mean, min(values), max(values)))
+            windows.setdefault(window.replace(minute=0), []).append(
+                (_window_mean(weighted, circular), min(values), max(values))
+            )
         if inside:
             carried = inside[-1]
         window = window_end
     return {
         hour: Stat(
-            statistics.fmean(stat.mean for stat in stats),
-            min(stat.min for stat in stats),
-            max(stat.max for stat in stats),
+            _hour_mean([mean for mean, _, _ in stats], circular),
+            min(low for _, low, _ in stats),
+            max(high for _, _, high in stats),
         )
         for hour, stats in windows.items()
     }
+
+
+def _window_mean(weighted: list[tuple[float, float]], circular: bool) -> complex:
+    """A time-weighted mean: a number, or for angles the sum of their vectors."""
+    if circular:
+        return sum(
+            seconds * cmath.rect(1.0, math.radians(value))
+            for value, seconds in weighted
+        )
+    return sum(value * seconds for value, seconds in weighted) / sum(
+        seconds for _, seconds in weighted
+    )
+
+
+def _hour_mean(means: list[complex], circular: bool) -> float:
+    if circular:
+        return math.degrees(cmath.phase(sum(means))) % 360
+    return statistics.fmean(mean.real for mean in means)
 
 
 def hold_time(times: list[datetime]) -> timedelta:
@@ -1177,7 +1269,7 @@ async def _async_compare(
             cloud = {
                 hour: stat
                 for hour, stat in hourly_statistics(
-                    samples.get(entity.key, []), hold
+                    samples.get(entity.key, []), hold, circular=entity.key in ANGLE_KEYS
                 ).items()
                 if start <= hour < end
             }
@@ -1227,7 +1319,7 @@ def _compare(
         elif ours is None:
             entity.ha_only += 1
         elif all(
-            abs(getattr(ours, part) - getattr(theirs, part)) <= tolerance
+            _difference(ours, theirs, part, entity.key in ANGLE_KEYS) <= tolerance
             for part in ("mean", "min", "max")
         ):
             entity.same += 1
@@ -1236,12 +1328,19 @@ def _compare(
             entity.differences.append((hour, ours, theirs))
 
 
-def largest_difference(item: tuple[datetime, Stat, Stat]) -> float:
+def _difference(ours: Stat, theirs: Stat, part: str, angle: bool) -> float:
+    """The difference of a mean, min or max; of mean angles the smaller way round."""
+    difference = abs(getattr(ours, part) - getattr(theirs, part))
+    if angle and part == "mean":
+        return min(difference, 360 - difference)
+    return difference
+
+
+def largest_difference(item: tuple[datetime, Stat, Stat], angle: bool = False) -> float:
     """The largest difference of mean, min and max."""
     _, ours, theirs = item
     return max(
-        abs(getattr(ours, part) - getattr(theirs, part))
-        for part in ("mean", "min", "max")
+        _difference(ours, theirs, part, angle) for part in ("mean", "min", "max")
     )
 
 
@@ -1343,7 +1442,7 @@ def format_report(report: Report) -> str:
                 for entity in report.entities
                 for item in entity.differences
             ),
-            key=lambda pair: largest_difference(pair[1]),
+            key=lambda pair: largest_difference(pair[1], pair[0].key in ANGLE_KEYS),
             reverse=True,
         )[:10]
         if differences:
@@ -1358,6 +1457,12 @@ def format_report(report: Report) -> str:
             f"{unit} {value:g}" for unit, value in report.tolerances.items()
         )
         lines.append(f"  Same: mean, min and max within {tolerances}.")
+        if any(entity.key in ANGLE_KEYS for entity in report.entities):
+            lines.append(
+                "  Wind direction: circular means (350° and 10° make 0°); Home"
+                " Assistant's own hours are arithmetic means, so hours with wind"
+                " around north differ."
+            )
         if converted := [
             f"{entity.entity_id} ({entity.ha_unit})"
             for entity in report.entities
@@ -1396,14 +1501,14 @@ def _month(text: str) -> date:
 
 def _tolerance(text: str) -> tuple[str, float]:
     unit, _, value = text.partition("=")
-    unit = {"C": "°C"}.get(unit.strip(), unit.strip())  # no ° to type
+    unit = {"C": "°C", "deg": "°"}.get(unit.strip(), unit.strip())  # no ° to type
     try:
         number = float(value)
     except ValueError:
         number = -1.0
     if unit not in DEFAULT_TOLERANCES or number < 0:
         raise argparse.ArgumentTypeError(
-            f"not like C=0.3 (units: C, %, hPa, ppm, m/s): {text}"
+            f"not like C=0.3 (units: C, %, hPa, ppm, m/s, deg): {text}"
         )
     return unit, number
 

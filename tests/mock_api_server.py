@@ -322,6 +322,24 @@ VIEWER_COLUMNS: dict[str, tuple[str, str, float]] = {  # label, unit, wave
     "w": ("Kontakt", "", 0.0),
 }
 # Values the site shows as text (the formats aren't known): flags, contact
+VIEWER_DIRECTIONS = (
+    "Nord",
+    "Nordnordost",
+    "Nordost",
+    "Ostnordost",
+    "Ost",
+    "Ostsüdost",
+    "Südost",
+    "Südsüdost",
+    "Süd",
+    "Südsüdwest",
+    "Südwest",
+    "Westsüdwest",
+    "West",
+    "Westnordwest",
+    "Nordwest",
+    "Nordnordwest",
+)
 VIEWER_TEXT_VALUES = {("MA10350", "t2"): "nein", ("MA10870", "t2"): "ein"}
 GATEWAY_MODES = ("ok", "http500", "timeout")
 
@@ -438,8 +456,8 @@ def _viewer_cell(model: str | None, key: str, value: Any) -> str:
         return VIEWER_TEXT_VALUES[(model, key)]
     if key == "w":
         return "offen" if value else "geschlossen"
-    if key == "wd":
-        return "Südost"
+    if key == "wd":  # 0-15 from north, as words (the page is German)
+        return VIEWER_DIRECTIONS[int(value) % 16]
     unit = VIEWER_COLUMNS[key][1]
     if key == "rf":
         return f"{int(value)}{unit}"

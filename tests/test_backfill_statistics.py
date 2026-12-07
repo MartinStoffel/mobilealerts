@@ -5,6 +5,7 @@ values and names), never from a capture of the real website.
 """
 
 import importlib.util
+import math
 import re
 import sys
 import time
@@ -20,6 +21,7 @@ from homeassistant.components.recorder.statistics import (
     async_import_statistics,
     statistics_during_period,
 )
+from homeassistant.components.sensor import SensorStateClass
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
@@ -83,6 +85,11 @@ def _page(rows, columns=("Temperatur", "Luftfeuchte")) -> str:
         ("1013,2 hPa", (1013.2, "hPa")),
         ("3.2 m/s", (3.2, "m/s")),
         ("4,3 km/h", (pytest.approx(4.3 / 3.6), "m/s")),  # wind on the page
+        ("Nordost", (45.0, "°")),  # wind direction as the page shows it
+        ("Süd-Südwest", (202.5, "°")),
+        ("ssw", (202.5, "°")),
+        ("Sued", (180.0, "°")),
+        ("Nordnordwest", (337.5, "°")),
         ("−0,5 C", (-0.5, "°C")),
         ("850 ppm", (850.0, "ppm")),
         (" 0,3\xa0mm ", (0.3, "mm")),
@@ -235,7 +242,12 @@ def test_check_columns_cases():
         ],
     )
     sent = {"ts": TS, "ws": "1.2", "wg": "3", "wd": 2, "ap": "n/a"}
-    assert backfill.check_columns(wind, sent).columns == {0: "ws", 1: "wg"}
+    # The direction: the API's 0-15 times 22.5° (2: 45°, "Nordost")
+    assert backfill.check_columns(wind, sent).columns == {
+        0: "ws",
+        1: "wg",
+        2: "wd_degrees",
+    }
     numbers = [backfill._number(value) for value in (3, 1.5, "0.6", "n/a", None, True)]
     assert numbers == [3.0, 1.5, 0.6, None, None, None]
 
@@ -264,6 +276,88 @@ def test_hourly_statistics():
     )
     assert sorted(gap) == [_at(0), _at(180)]
     assert backfill.hourly_statistics([], timedelta(hours=1)) == {}
+
+
+def test_hourly_circular_mean():
+    """Angles: 350° and 10° average to 0°, not 180°; min and max as numbers."""
+    samples = [(_at(0), 350.0), (_at(30), 10.0), (_at(60), 90.0), (_at(75), 180.0)]
+    samples.append((_at(120), 270.0))
+
+    hours = backfill.hourly_statistics(samples, timedelta(hours=1), circular=True)
+
+    north = Stat(0.0, 0.0, 0.0)
+    assert backfill._difference(hours[_at(0)], north, "mean", True) == pytest.approx(
+        0.0, abs=1e-9
+    )
+    assert (hours[_at(0)].min, hours[_at(0)].max) == (10.0, 350.0)
+    # 15 minutes at 90°, 45 at 180°: the direction of the summed vectors
+    assert hours[_at(60)].mean == pytest.approx(
+        math.degrees(math.atan2(0.25, -0.75)) % 360
+    )
+    assert hours[_at(120)].mean == pytest.approx(270.0)  # not -90°
+    arithmetic = backfill.hourly_statistics(samples, timedelta(hours=1))
+    assert arithmetic[_at(0)].mean == pytest.approx(180.0)
+
+
+def test_compare_angles():
+    """Mean angles the smaller way round: 355° and 5° are 10° apart."""
+    entity = backfill.Entity("sensor.direction", "0B00CAFE0001", "wd_degrees", "°")
+    ours, theirs = Stat(355.0, 0.0, 337.5), Stat(5.0, 0.0, 337.5)
+
+    # Min and max are numbers, as Home Assistant keeps them: 355 and 5 differ
+    low, other_low = Stat(0.0, 355.0, 355.0), Stat(0.0, 5.0, 355.0)
+
+    backfill._compare(
+        entity, {_at(0): ours, _at(60): low}, {_at(0): theirs, _at(60): other_low}, 10.0
+    )
+
+    assert (entity.same, entity.differs) == (1, 1)
+    entity.differences = []
+    assert backfill.largest_difference((_at(0), ours, theirs), angle=True) == 10.0
+    assert backfill.largest_difference((_at(0), ours, theirs)) == 350.0
+
+    # The largest differences: angles the smaller way round (40°, not 320°)
+    temperature = backfill.Entity("sensor.attic", "0300CAFE0001", "t1", "°C")
+    temperature.differences = [(_at(0), Stat(20.0, 20.0, 20.0), Stat(70, 20, 20))]
+    entity.differences = [(_at(60), Stat(350.0, 0, 0), Stat(30.0, 0, 0))]
+    report = backfill.Report(UTC, _at(120), {"°C": 0.2, "°": 10.0})
+    report.entities = [entity, temperature]
+    report.compared = (_at(0), _at(120))
+    lines = backfill.format_report(report).splitlines()
+    first = lines.index("Largest differences (mean / min / max):") + 1
+    assert [line.split()[0] for line in lines[first : first + 2]] == [
+        "sensor.attic",
+        "sensor.direction",
+    ]
+
+
+async def test_compare_circular_means():
+    """The cloud's hours of a direction are circular means (here: north)."""
+    entity = backfill.Entity("sensor.direction", "0B00CAFE0001", "wd_degrees", "°")
+    rows = {
+        datetime(2026, 9, 10, 13, minutes, tzinfo=UTC): [direction]
+        for minutes, direction in ((0, "Nordnordwest"), (30, "Nordnordost"))
+    }
+    device = backfill.Device(
+        "0B00CAFE0001",
+        "Wind",
+        [entity],
+        months=[date(2026, 9, 1)],
+        rows=rows,
+        columns=["Windrichtung"],
+        check=backfill.ColumnCheck({0: "wd_degrees"}, timedelta(hours=1), "ts"),
+    )
+    report = backfill.Report(UTC, datetime(2026, 9, 10, 14, tzinfo=UTC), {"°": 10.0})
+    report.offset = timedelta(hours=1)
+    report.entities = [entity]
+    north = datetime(2026, 9, 10, 12, tzinfo=UTC).timestamp() * 1000
+    hass = _HomeAssistant([{"start": north, "mean": 0.0, "min": 22.5, "max": 337.5}])
+
+    await backfill._async_compare(
+        hass, report, {"0B00CAFE0001": device}, datetime(2026, 9, 10, 16, tzinfo=UTC)
+    )
+
+    assert (entity.same, entity.differs) == (1, 0)
 
 
 def test_hold_time():
@@ -342,6 +436,54 @@ async def test_hourly_values_as_home_assistant_computes_them(
             pytest.approx(row["mean"]),
             row["min"],
             row["max"],
+        )
+
+
+async def test_circular_hours_as_home_assistant_computes_them(
+    recorder_mock, hass: HomeAssistant, freezer
+):
+    """Home Assistant's circular mean for angles gives the same hours."""
+    if "measurement_angle" not in {member.value for member in SensorStateClass}:
+        pytest.skip("this Home Assistant has no circular mean (before 2025.4)")
+    assert await async_setup_component(hass, "sensor", {})
+    attributes = {"state_class": "measurement_angle", "unit_of_measurement": "°"}
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    # Around north, then opposite directions, then a turn through south
+    seconds = (-300, 240, 610, 1300, 2100, 3000, 3600, 4200, 5000, 6100, 7000, 8000)
+    values = (337.5, 22.5, 0.0, 315.0, 45.0, 180.0, 0.0, 337.5, 90.0, 202.5, 157.5)
+    values += (270.0,)
+    samples = []
+    for second, value in zip(seconds, values, strict=True):
+        moment = hour + timedelta(seconds=second)
+        freezer.move_to(moment)
+        hass.states.async_set("sensor.direction", str(value), attributes)
+        await hass.async_block_till_done()
+        samples.append((moment, value))
+    await async_wait_recording_done(hass)
+    freezer.move_to(hour + timedelta(hours=3, minutes=1))
+    for window in range(36):
+        do_adhoc_statistics(hass, start=hour + window * backfill.WINDOW)
+    await async_wait_recording_done(hass)
+
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        hour + timedelta(hours=3),
+        {"sensor.direction"},
+        "hour",
+        None,
+        {"mean"},
+    )
+    ours = backfill.hourly_statistics(samples, timedelta(hours=1), circular=True)
+
+    assert len(rows["sensor.direction"]) == 3
+    for row in rows["sensor.direction"]:
+        stat = ours[datetime.fromtimestamp(row["start"], UTC)]
+        assert backfill._difference(stat, Stat(row["mean"], 0, 0), "mean", True) == (
+            pytest.approx(0.0, abs=1e-6)
         )
 
 
@@ -589,6 +731,7 @@ async def test_compare_within_what_the_cloud_keeps():
     assert "Hours from 2026-09-07 16:00 to 2026-09-30 23:00 (UTC):" in text
     assert "  Attic: 7 messages, 2026-09 to 2026-09" in text
     assert "    Temperatur -> sensor.attic" in text
+    assert "Wind direction" not in text  # no angles compared
     assert '    cells that can\'t be read: 1 ("50,0%" 1)' in text
     # The 5 most frequent texts, each cut to 20 characters
     device.unreadable.update({"---": 5, "OFL": 3, "": 2, "a": 1})
@@ -1132,6 +1275,7 @@ async def test_report(
         "0E0005AC9900t1": "sensor.neighbour_temperature",  # not on the phone
         "0B0005AC99E6ws": "sensor.roof_wind_speed",  # text from the API, km/h in HA
         "0B0005AC99E6wg": "sensor.roof_wind_gust",  # Beaufort in HA
+        "0B0005AC99E6wd_degrees": "sensor.roof_wind_direction",  # an angle
         "107EEEB46F00h": "sensor.pond_humidity",  # a sum in HA's statistics
         "107EEEB46F00t2": "sensor.pond_cable",  # no mean in HA's statistics
     }
@@ -1214,6 +1358,12 @@ async def test_report(
         ],
         timedelta(seconds=6 * 1200),
     )[same]
+    # The mock's direction doesn't change: ESE (6), 135°
+    async_import_statistics(
+        hass,
+        _metadata("sensor.roof_wind_direction", "°", None),
+        [{"start": same, "mean": 135.0, "min": 135.0, "max": 135.0}],
+    )
     async_import_statistics(
         hass,
         _metadata("sensor.roof_wind_speed", "km/h", "speed"),
@@ -1277,6 +1427,7 @@ async def test_report(
         "sensor.kitchen_temperature": (hours - 2, 1, 1, 0),
         "sensor.kitchen_humidity": (hours, 0, 0, 0),
         "sensor.roof_wind_speed": (hours - 1, 1, 0, 0),
+        "sensor.roof_wind_direction": (hours - 1, 1, 0, 0),
     }
     assert sorted(report.skipped) == [
         "sensor.garden_rain: rain totals are sums: a later version",
@@ -1296,7 +1447,7 @@ async def test_report(
     kitchen, roof = report.devices
     assert messages == [
         "Home Assistant: reading entities and statistics",
-        "Home Assistant: 5 entities of 4 sensors to compare, 6 left out",
+        "Home Assistant: 6 entities of 4 sensors to compare, 6 left out",
         "API: last readings of 4 sensors",
         "Website 1/2: start page",
         "Website 2/2: sensor overview",
@@ -1309,19 +1460,25 @@ async def test_report(
         "Website 5/6: Dach Wind, today's page",
         f"Website 6/6: Dach Wind, {month:%Y-%m}",
         f"  Dach Wind: {len(roof.rows)} messages",
-        "Comparing 3 entities with Home Assistant's hours",
+        "Comparing 4 entities with Home Assistant's hours",
     ]
     assert report.offset == timedelta(hours=1)
     text = backfill.format_report(report)
     assert "Page times are UTC+01:00, the time measured." in text
     assert "Temperatur Kabel -> t2 (no entity)" in text
+    assert "Windrichtung -> sensor.roof_wind_direction" in text
+    assert (
+        "  Wind direction: circular means (350° and 10° make 0°); Home Assistant's "
+        "own hours are arithmetic means, so hours with wind around north differ."
+    ) in text
     first, last = (moment.astimezone(report.time_zone) for moment in (start, end))
     assert (
         f"Hours from {first:%Y-%m-%d %H:%M} to {last:%Y-%m-%d %H:%M}"
         f" ({report.time_zone}):" in text
     )
     assert (
-        "Same: mean, min and max within °C 0.2, % 1, hPa 0.3, ppm 10, m/s 0.3." in text
+        "Same: mean, min and max within °C 0.2, % 1, hPa 0.3, ppm 10, m/s 0.3, ° 10."
+        in text
     )
     assert (
         f"sensor.kitchen_temperature {differs.astimezone(report.time_zone):%Y-%m-%d %H:%M}"
@@ -1352,7 +1509,8 @@ def test_arguments():
     """Months, devices, tolerances and the pause from the command line."""
     arguments = backfill.parse_arguments(
         ["--from", "2026-09", "--to", "2026-11", "--device", "0300cafe0001"]
-        + ["--tolerance", "C=0.3", "--tolerance", "%=2", "--pause", "2"]
+        + ["--tolerance", "C=0.3", "--tolerance", "%=2", "--tolerance", "deg=15"]
+        + ["--pause", "2"]
     )
 
     assert (arguments.first_month, arguments.last_month) == (
@@ -1360,7 +1518,7 @@ def test_arguments():
         date(2026, 11, 1),
     )
     assert arguments.devices == ["0300CAFE0001"]
-    assert dict(arguments.tolerance) == {"°C": 0.3, "%": 2.0}
+    assert dict(arguments.tolerance) == {"°C": 0.3, "%": 2.0, "°": 15.0}
     assert arguments.pause == 2.0
     for wrong in (
         ["--from", "11/2026"],

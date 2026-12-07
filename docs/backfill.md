@@ -11,10 +11,11 @@
   - humidity;
   - air pressure;
   - CO2;
-  - wind speed and gusts.
+  - wind speed and gusts;
+  - wind direction in degrees, averaged as angles (see below).
 - **Not filled:**
   - **The detailed history** (every single value). Home Assistant has no way to add it afterwards, and deletes it after 10 days anyway.
-  - **Rain** (its statistics are running totals) and **wind direction**: not yet.
+  - **Rain** (its statistics are running totals): not yet.
   - **Battery, last seen, contacts, water and power:** these have no statistics.
 - **How far back:** as far as the cloud keeps data, which the MOBILE-ALERTS website states:
   - 90 days;
@@ -44,7 +45,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 | `--from 2026-09`, `--to 2026-11` | Only these months (default: everything the cloud keeps) |
 | `--device 0300…` | Only this sensor; repeat it for several |
 | `--pause 5` | Seconds between two requests to the website (default 5, at least 1) |
-| `--tolerance C=0.3` | When an hour counts as the same: units `C`, `%`, `hPa`, `ppm`, `m/s` (defaults 0.2, 1, 0.3, 10, 0.3) |
+| `--tolerance C=0.3` | When an hour counts as the same: units `C`, `%`, `hPa`, `ppm`, `m/s`, `deg` (defaults 0.2, 1, 0.3, 10, 0.3, 10) |
 
 ## What it does
 
@@ -78,6 +79,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
   - Home Assistant wasn't running for part of the hour.
   - After an outage of local gateway mode, Home Assistant got only each sensor's newest message.
 - **Units:** the hours are compared in the cloud's units (°C, %, hPa, ppm, m/s). If Home Assistant keeps an entity's statistics in another unit, e.g. wind speed in km/h (its default in the metric system) or temperatures in °F, Home Assistant converts them for the comparison; the report names those entities. Beaufort has no fixed conversion: such entities are left out.
+- **Wind direction:** the website shows it as a word ("Nordost"); the script turns it into degrees (45°) and averages the angles as Home Assistant does for angles: 350° and 10° make 0° (north), not 180°. The integration's *Wind Direction (Degrees)* entity has ordinary statistics, so Home Assistant's own hours for it are arithmetic means: hours with wind around north differ, and the cloud's are the right ones there.
 - **Left out:** entities and why.
 - **Pages without the API's last reading:** for each sensor whose page the script couldn't match, what the API sent and the page's columns and newest rows. It contains no IDs: paste it in a bug report.
 

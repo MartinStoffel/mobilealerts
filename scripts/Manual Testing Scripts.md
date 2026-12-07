@@ -69,7 +69,7 @@ The integration reads the cloud every 10 minutes. `start-ha.sh` asks for a short
 
 **Phone ID** `123456789012`: the mock also plays the website that **Choose from my phone ID** reads (`MOBILE_ALERTS_WEB_URL`). Any other phone ID is unknown. Like the real website, it answers HTTP 403 to requests without a browser User-Agent.
 
-It also serves each sensor's page with its history (`/Home/MeasurementDetails`), which `scripts/backfill_statistics.py` reads ([4.11](#411-statistics-from-the-cloud)): invented messages every 7 minutes on a daily wave, as far back as the real cloud keeps them (90 days, 18 months for the Pro types 01, 08, 09, 0B, 0E), page times in UTC+01:00, wind speeds in km/h (the API sends m/s, as text), as on the real website. The newest message is the one the mock's API last answered.
+It also serves each sensor's page with its history (`/Home/MeasurementDetails`), which `scripts/backfill_statistics.py` reads ([4.11](#411-statistics-from-the-cloud)): invented messages every 7 minutes on a daily wave, as far back as the real cloud keeps them (90 days, 18 months for the Pro types 01, 08, 09, 0B, 0E), page times in UTC+01:00, wind speeds in km/h (the API sends m/s, as text) and wind directions as words (*Ostsüdost*), as on the real website. The newest message is the one the mock's API last answered.
 
 **Faults and states** (`/control`), while Home Assistant runs:
 

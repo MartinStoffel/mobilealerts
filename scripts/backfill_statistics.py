@@ -148,6 +148,9 @@ DIRECTIONS: dict[str, float] = {
     )
     for index, name in enumerate(names)
 }
+# The page writes north as "Norden" (seen in December 2026); east, south and
+# west likely the same way
+DIRECTIONS |= {f"{name}en": DIRECTIONS[name] for name in ("nord", "ost", "süd", "west")}
 # Entities with statistics this version leaves out, and why
 LATER_KEYS: dict[str, str] = {
     "r": "rain totals are sums: a later version",

@@ -90,6 +90,10 @@ def _page(rows, columns=("Temperatur", "Luftfeuchte")) -> str:
         ("ssw", (202.5, "°")),
         ("Sued", (180.0, "°")),
         ("Nordnordwest", (337.5, "°")),
+        ("Norden", (0.0, "°")),  # the page's north
+        ("Osten", (90.0, "°")),
+        ("Sueden", (180.0, "°")),
+        ("Westen", (270.0, "°")),
         ("−0,5 C", (-0.5, "°C")),
         ("850 ppm", (850.0, "ppm")),
         (" 0,3\xa0mm ", (0.3, "mm")),

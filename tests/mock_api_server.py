@@ -321,25 +321,26 @@ VIEWER_COLUMNS: dict[str, tuple[str, str, float]] = {  # label, unit, wave
     "rf": ("Wippenschläge", "", 0.0),
     "w": ("Kontakt", "", 0.0),
 }
-# Values the site shows as text (the formats aren't known): flags, contact
+# Wind directions: "Norden" as on the real site; east, south and west by analogy
 VIEWER_DIRECTIONS = (
-    "Nord",
+    "Norden",
     "Nordnordost",
     "Nordost",
     "Ostnordost",
-    "Ost",
+    "Osten",
     "Ostsüdost",
     "Südost",
     "Südsüdost",
-    "Süd",
+    "Süden",
     "Südsüdwest",
     "Südwest",
     "Westsüdwest",
-    "West",
+    "Westen",
     "Westnordwest",
     "Nordwest",
     "Nordnordwest",
 )
+# Values the site shows as text (the formats aren't known): flags, contact
 VIEWER_TEXT_VALUES = {("MA10350", "t2"): "nein", ("MA10870", "t2"): "ein"}
 GATEWAY_MODES = ("ok", "http500", "timeout")
 

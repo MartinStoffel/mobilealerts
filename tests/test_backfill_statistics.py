@@ -206,6 +206,27 @@ def test_check_columns():
     )
 
 
+def test_api_times():
+    """The API's times also as text or with decimals, as some of its values."""
+    table = _table([("03.11.2026 14:04:20", ["21,3 C", "45,0%", "-2,5 C", "88,0%"])])
+    found = backfill.ColumnCheck(
+        {0: "t1", 1: "h", 2: "t2", 3: "h2"}, timedelta(hours=1), "ts"
+    )
+    for stamp in (str(TS), float(TS), f"{TS}.6"):
+        measurement = {**MEASUREMENT, "ts": stamp}
+        assert backfill.check_columns(table, measurement) == found, stamp
+        assert backfill._last_seen(measurement) == datetime.fromtimestamp(TS, UTC)
+    device = backfill.Device(
+        "0300CAFE0001", "Attic", [], columns=list(STATION), rows=dict(table.rows)
+    )
+    assert backfill._unchecked_text(device, {"ts": str(TS), "c": "soon"})[0] == (
+        "  Attic: the API's last reading: ts 2026-11-03 13:04:20 UTC; "
+    )
+    # Not a time: as if missing
+    for stamp in ("soon", None, True, -1, 2**32, math.nan):
+        assert backfill._last_seen({"ts": stamp}) == datetime.fromtimestamp(0, UTC)
+
+
 def test_check_columns_cases():
     """Ties by key order; the arrival time; stable values; no reading."""
     same = {**MEASUREMENT, "t2": 21.3}

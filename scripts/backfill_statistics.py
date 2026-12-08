@@ -760,6 +760,12 @@ class ColumnCheck:
     time_field: str  # the API field the page shows: "ts" (measured) or "c"
 
 
+def _stamp(value: Any) -> int | None:
+    """An API time in whole seconds since 1970: also as text or with decimals."""
+    number = _number(value)
+    return int(number) if number is not None and 0 <= number < 2**32 else None
+
+
 def _number(value: Any) -> float | None:
     """An API value as a number: the cloud sends wind speeds as text."""
     if isinstance(value, bool):
@@ -823,8 +829,8 @@ def check_columns(table: Table, measurement: dict[str, Any]) -> ColumnCheck | No
         key=lambda key: KEY_ORDER.index(key) if key in KEY_ORDER else len(KEY_ORDER),
     )
     for time_field in ("ts", "c"):
-        stamp = measurement.get(time_field)
-        if not keys or not isinstance(stamp, int) or isinstance(stamp, bool):
+        stamp = _stamp(measurement.get(time_field))
+        if not keys or stamp is None:
             continue
         utc = datetime.fromtimestamp(stamp, UTC)
         found = {}
@@ -1297,7 +1303,7 @@ async def _async_read_device(
 
 
 def _last_seen(measurement: dict[str, Any]) -> datetime:
-    return datetime.fromtimestamp(measurement.get("ts") or 0, UTC)
+    return datetime.fromtimestamp(_stamp(measurement.get("ts")) or 0, UTC)
 
 
 def _months(
@@ -1732,7 +1738,7 @@ def _unchecked_text(device: Device, measurement: dict[str, Any]) -> list[str]:
     times = ", ".join(
         f"{name} {datetime.fromtimestamp(stamp, UTC):%Y-%m-%d %H:%M:%S} UTC"
         for name in ("ts", "c")
-        if isinstance(stamp := measurement.get(name), int)
+        if (stamp := _stamp(measurement.get(name))) is not None
     )
     values = ", ".join(
         f"{key} {value!r}"

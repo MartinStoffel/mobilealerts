@@ -2280,6 +2280,18 @@ async def test_report(
     )
     assert len(connections) == 1
 
+    # Only this month, in its first hour: no whole hour of it to compare yet
+    options.devices = frozenset()
+    options.first_month = options.last_month = this_month
+    early = datetime(this_month.year, this_month.month, 1, 0, 30, tzinfo=UTC)
+    report = await backfill.async_report(options, now=early, sleep=sleep)
+    page_start = early.replace(minute=0) - timedelta(hours=1)
+    assert report.compared == (page_start, page_start)
+    assert {
+        (entity.missing, entity.same, entity.differs, entity.ha_only)
+        for entity in report.entities
+    } == {(0, 0, 0, 0)}
+
 
 async def test_rain(
     recorder_mock,

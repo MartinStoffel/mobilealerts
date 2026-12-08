@@ -1397,6 +1397,7 @@ async def _async_compare(
         end = min(
             page_clock(next_month(device.months[0])) - report.offset, report.until
         )
+        end = max(end, start)  # in a month's first hours: none of it yet
         report.compared = (
             (min(start, report.compared[0]), max(end, report.compared[1]))
             if report.compared

@@ -19,9 +19,11 @@ It shows a report first: which hours Home Assistant is missing and which differ.
 - **Not filled:**
   - **The detailed history** (every single value). Home Assistant has no way to add it afterwards, and deletes it after 10 days anyway.
   - **Battery, last seen, contacts, water and power:** these have no statistics.
-- **How far back:** as far as the cloud keeps data, which the MOBILE-ALERTS website states:
-  - 90 days;
-  - 18 months for the Pro sensors (MA10120, MA10320, MA10650, MA10660 and type 0E).
+- **How far back:** as far as each sensor's page on the website offers dates, and back to where its data starts. The website's date pickers can't go further back either. In December 2026 that was:
+  - 90 days for most sensors (types 03, 07 and 12 were checked);
+  - since 2014 for the air pressure sensors (type 18): there the script reads back to the first month without data.
+
+  The website's start page states 90 days, 18 months for the Pro sensors. The script uses that only if a sensor's page doesn't name its earliest date. The report shows what it found per sensor.
 
 ## What you need
 
@@ -54,7 +56,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 | Option | Meaning |
 | --- | --- |
 | `--url` | Home Assistant's address (default `http://homeassistant.local:8123`) |
-| `--from 2026-09`, `--to 2026-11` | Only these months (default: everything the cloud keeps) |
+| `--from 2026-09`, `--to 2026-11` | Only these months (default: everything the website offers, back to the first month without data). With `--from`, every month back to it is read, also after one without data |
 | `--device 0300…` | Only this sensor; repeat it for several |
 | `--pause 5` | Seconds between two requests to the website (default 1, at least 1) |
 | `--tolerance C=0.3` | When an hour counts as the same: units `C`, `%`, `hPa`, `ppm`, `m/s`, `deg`, `mm`, `flips` (defaults 0.2, 1, 0.3, 10, 0.3, 10, 0.3, 1) |
@@ -72,9 +74,9 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 2. **Asks the cloud's API** for each sensor's last reading, in one request.
 3. **Reads the MOBILE-ALERTS website** (measurements.mobile-alerts.eu), as your browser would:
    - the sensor overview of your phone ID;
-   - then, per sensor, its page and one page per month.
+   - then, per sensor, its page and one page per month, newest first: back to the earliest date its page offers, and only until the first month without data (after one with data).
 
-   One request every 1–2 seconds: 3–5 minutes for 17 sensors with everything the cloud keeps, 1–2 minutes for one month.
+   One request every 1–2 seconds: 3–5 minutes for 17 sensors with 90 days each, 1–2 minutes for one month. A sensor whose page goes back to 2014 takes one more request per month of its data.
 4. **Checks each sensor's page:** it looks for the API's last reading among the rows. That shows which column holds which value, and the time offset the website uses for its times. A sensor whose last reading isn't found is left out.
 5. **Computes the hourly mean, min and max** the way Home Assistant does, and compares them with Home Assistant's hours. For rain: the total at each hour's end.
 6. **Imports the missing hours** (with `--overwrite` also those that differ), if you say so: in the unit of Home Assistant's statistics for that entity (e.g. km/h), with Home Assistant's own settings for it, which stay unchanged. Home Assistant writes them within seconds.
@@ -112,7 +114,7 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 
 ## The report
 
-- **Devices:** per sensor, its name from the app, the number of messages and months read, and which column went to which entity. *Cells that can't be read* are values the website shows as text, e.g. a sensor error. They are left out; the report shows the 5 most frequent texts with their count.
+- **Devices:** per sensor, its name from the app, the number of messages, the oldest message, the months read, and which column went to which entity. *none in 2026-08*: the oldest month read had no data, so the script stopped there (or the sensor's data starts later than the website offers). *the website from 2026-09-07*: the earliest date the sensor's page offers. Hours are compared from the first whole hour after the oldest message. *Cells that can't be read* are values the website shows as text, e.g. a sensor error. They are left out; the report shows the 5 most frequent texts with their count.
 - **Hours** per entity, compared from … to … (in Home Assistant's time zone, as the header says):
   - **missing**: the cloud has the hour, Home Assistant doesn't;
   - **same**: mean, min and max within the tolerance (rain: the total at the hour's end);
@@ -138,6 +140,7 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 - **Its times** are UTC+01:00 all year, also in summer: in October 2026 they ran on through the end of summer time without a repeated hour. The script takes the offset from the API's last reading, so it would notice a change.
 - The website's **Aktionslog** (action log) doesn't list the script's runs: tested in December 2026 with 7 runs, none appeared. It seems to list only the app's own queries.
 - What the cloud never received (e.g. while your gateway had no connection) can't be filled from it.
+- **A sensor that sent nothing for a whole month** (e.g. a flat battery): the script stops at that month (*none in …* in the report). To read the months before it, give `--from`.
 
 ## Troubleshooting
 
@@ -149,7 +152,7 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 - *unit … in HA, not convertible from the cloud's …*: e.g. wind speed in Beaufort, which has no fixed conversion.
 - *not on this phone ID*: the sensor isn't in your phone ID's sensor list, e.g. one you added in Home Assistant by its device ID that belongs to another phone.
 - *the API has no reading*: the cloud has no data of the sensor, e.g. one not used for a long time.
-- *no data in the range*: its last reading is older than the months asked for (`--from`, `--to`).
+- *no data in the range*: its last reading is older than the months asked for (`--from`, `--to`), or they are older than its page offers.
 - *its last reading from the API isn't on the page (columns unchecked)*: the script couldn't tell which column is which. The report's *Pages without the API's last reading* shows what it saw, without IDs: paste it in a bug report.
 - *its pages have different columns*: today's page and a month page don't have the same columns, so the script can't tell which column is which on all of them. The website changed; worth a bug report.
 - *its page times differ from the others*: its page uses another time offset than most; the script uses the one most agree on. Worth a bug report.

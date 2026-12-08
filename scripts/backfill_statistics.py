@@ -10,8 +10,9 @@ What it does:
    MOBILE-ALERTS entities (unique ID = device ID + value key), their statistics
    metadata and their hourly statistics.
 2. Reads the web viewer (https://measurements.mobile-alerts.eu) with the phone
-   ID: the overview, then per device its page and one page per month. The
-   cloud keeps 90 days, 18 months for Pro sensors (types 01, 08, 09, 0B, 0E).
+   ID: the overview, then per device its page and one page per month, back
+   to the earliest date its page offers (90 days for most sensors, since
+   2014 for some) and to the first month without data.
 3. Finds the columns and the page's time offset by looking for the device's
    last reading from the documented API among the rows.
 4. Computes hourly mean, min and max the way Home Assistant does (for rain:
@@ -82,10 +83,14 @@ BROWSER_HEADERS = {
 PAUSE = 1.0  # seconds between two website requests
 REQUEST_TIMEOUT = 60  # a month page takes about 1 s and is about 1.3 MB
 
-# How long the cloud keeps data (the web viewer's start page)
+# How long the cloud keeps data, as the web viewer's start page states. Only
+# where a device's page doesn't name its earliest date, and for estimates:
+# the pages say otherwise for some types (e.g. 18: since 2014)
 STANDARD_DAYS = 90
 PRO_MONTHS = 18
 PRO_TYPES = frozenset({0x01, 0x08, 0x09, 0x0B, 0x0E})
+EARLIEST = date(2014, 1, 1)  # the earliest date the website offers at all
+_EARLIEST_DATE = re.compile(r"minDate\s*=\s*moment\.unix\((\d+)\)")
 
 RECENT_HOURS = 2  # Home Assistant may still be compiling these hours
 HOLD_PERIODS = 6  # a reading counts for at most 6 send intervals of its sensor
@@ -329,15 +334,21 @@ def sensor_type(device_id: str) -> int:
 
 
 def oldest_month(device_id: str, now: datetime) -> date:
-    """The first month the cloud may still have data of (90 days or 18 months)."""
+    """The first month the cloud has data of, as stated (90 days or 18 months)."""
     if sensor_type(device_id) in PRO_TYPES:
-        months = now.year * 12 + now.month - 1 - PRO_MONTHS
-        return date(months // 12, months % 12 + 1, 1)
+        return months_before(now.date().replace(day=1), PRO_MONTHS)
     return (now - timedelta(days=STANDARD_DAYS)).date().replace(day=1)
 
 
+def stated_text(device_id: str) -> str:
+    """How long the website states the cloud keeps a sensor's data."""
+    if sensor_type(device_id) in PRO_TYPES:
+        return f"{PRO_MONTHS} months"
+    return f"{STANDARD_DAYS} days"
+
+
 def oldest_data(device_id: str, now: datetime) -> datetime:
-    """The oldest time the cloud may still have data of."""
+    """The oldest time the cloud has data of, as stated."""
     if sensor_type(device_id) in PRO_TYPES:
         month = oldest_month(device_id, now)
         day = min(now.day, calendar.monthrange(month.year, month.month)[1])
@@ -348,6 +359,12 @@ def oldest_data(device_id: str, now: datetime) -> datetime:
 def next_month(month: date) -> date:
     """The first day of the following month."""
     return date(month.year + month.month // 12, month.month % 12 + 1, 1)
+
+
+def months_before(month: date, count: int) -> date:
+    """The first day of the month `count` months earlier."""
+    index = month.year * 12 + month.month - 1 - count
+    return date(index // 12, index % 12 + 1, 1)
 
 
 def months_between(first: date, last: date) -> list[date]:
@@ -377,6 +394,7 @@ class Table:
 
     columns: list[str]
     rows: list[tuple[datetime, list[str]]]  # page clock, value cells
+    earliest: datetime | None = None  # page clock: the oldest date it offers
 
 
 class _OverviewParser(HTMLParser):
@@ -511,7 +529,11 @@ def parse_measurements(page: str) -> Table:
                 f"the measurement page has changed: time {row[0][:30]!r}"
             ) from None
         rows.append((time, row[1:]))
-    return Table(header[1:], rows)
+    # The date pickers' minimum (the page's script): how far back it goes
+    match = _EARLIEST_DATE.search(page)
+    stamp = _stamp(match[1]) if match else None
+    earliest = datetime.fromtimestamp(stamp, UTC) if stamp is not None else None
+    return Table(header[1:], rows, earliest)
 
 
 # --- Clients ----------------------------------------------------------------
@@ -1073,6 +1095,8 @@ class Device:
     check: ColumnCheck | None = None
     unreadable: Counter[str] = field(default_factory=Counter)  # by cell text
     flips_from_rain: bool = False  # the API's flip count is its total / 0.258
+    earliest: datetime | None = None  # page clock: the oldest date its page offers
+    oldest_month_empty: bool = False  # no data in the oldest month read
 
 
 @dataclass
@@ -1239,7 +1263,7 @@ async def _async_read_website(
                     why: str | None = "not on this phone ID"
                 elif (measurement := measurements.get(device_id)) is None:
                     why = "the API has no reading"
-                elif not _months(device_id, measurement, options, now):
+                elif not _months(device_id, measurement, options, now, EARLIEST):
                     why = "no data in the range"
                 else:
                     to_read.append((device, measurement))
@@ -1247,7 +1271,7 @@ async def _async_read_website(
                 _skip(report, devices, device_id, why)
                 progress(f"  {device.name}: left out, {why}")
             remaining = sum(
-                1 + len(_months(device.device_id, measurement, options, now))
+                1 + _estimate(device.device_id, measurement, options, now)
                 for device, measurement in to_read
             )
             viewer.planned = viewer.requests + remaining
@@ -1282,13 +1306,34 @@ async def _async_read_device(
     now: datetime,
 ) -> str | None:
     """A device's page, its months and the column check; why it's left out."""
-    device.months = _months(device.device_id, measurement, options, now)
+    if not _months(device.device_id, measurement, options, now, EARLIEST):
+        return "no data in the range"
+    # As a browser: the device's page first (today), then the months back
+    # to the earliest date the page offers (as stated, if it names none)
+    tables = [await viewer.async_device_page(overview, device.device_id)]
+    device.earliest = tables[0].earliest
+    earliest = (
+        device.earliest.date()
+        if device.earliest
+        else oldest_month(device.device_id, now)
+    )
+    months = _months(device.device_id, measurement, options, now, earliest)
+    estimate = _estimate(device.device_id, measurement, options, now)
+    device.months = []
+    found = False
+    for month in months:
+        if len(device.months) >= estimate:
+            viewer.planned += 1
+        tables.append(await viewer.async_month(overview, device.device_id, month))
+        device.months.append(month)
+        if _has_data(tables[-1], month):
+            found = True
+        elif found and options.first_month is None:
+            break  # before the sensor sent (a page may offer years more)
+    viewer.planned -= max(0, estimate - len(device.months))
     if not device.months:
         return "no data in the range"
-    # As a browser: the device's page first (today), then the months
-    tables = [await viewer.async_device_page(overview, device.device_id)]
-    for month in device.months:
-        tables.append(await viewer.async_month(overview, device.device_id, month))
+    device.oldest_month_empty = not _has_data(tables[-1], device.months[-1])
     same = _combine(device, tables, measurement)
     # The last reading's row not found: it's on a month not read (e.g. with
     # --to). Its UTC month first, then those up to MAX_OFFSET away (the page
@@ -1317,6 +1362,12 @@ async def _async_read_device(
     return None
 
 
+def _has_data(table: Table, month: date) -> bool:
+    """Whether a month's page has rows of that month."""
+    start, end = page_clock(month), page_clock(next_month(month))
+    return any(start <= time < end for time, _ in table.rows)
+
+
 def _combine(device: Device, tables: list[Table], measurement: dict[str, Any]) -> bool:
     """A device's rows from its pages, and the column check.
 
@@ -1342,10 +1393,14 @@ def _last_seen(measurement: dict[str, Any]) -> datetime:
 
 
 def _months(
-    device_id: str, measurement: dict[str, Any], options: Options, now: datetime
+    device_id: str,
+    measurement: dict[str, Any],
+    options: Options,
+    now: datetime,
+    earliest: date,
 ) -> list[date]:
-    """The months (page time) to read of a device, newest first."""
-    first = oldest_month(device_id, now)
+    """The months (page time) to read of a device, newest first, back to earliest's."""
+    first = earliest.replace(day=1)
     if options.first_month:
         first = max(first, options.first_month)
     last = now.date().replace(day=1)
@@ -1356,6 +1411,15 @@ def _months(
         (_last_seen(measurement) + timedelta(seconds=MAX_OFFSET)).date().replace(day=1)
     )
     return months_between(first, min(last, latest))
+
+
+def _estimate(
+    device_id: str, measurement: dict[str, Any], options: Options, now: datetime
+) -> int:
+    """The number of months to read of a device, by what the website states."""
+    return len(
+        _months(device_id, measurement, options, now, oldest_month(device_id, now))
+    )
 
 
 def _skip(report: Report, devices: dict[str, Device], device_id: str, why: str) -> None:
@@ -1388,12 +1452,15 @@ async def _async_compare(
     assert report.offset is not None
     for device in devices.values():
         assert device.check is not None
-        oldest = oldest_data(device.device_id, now)
-        # The range's months on the page clock, within what the cloud keeps
-        start = max(
-            page_clock(device.months[-1]) - report.offset,
-            oldest.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1),
-        )
+        times = sorted(device.rows)
+        hold = hold_time(times)
+        # The range's months on the page clock. Where the data starts later
+        # (the cloud's oldest, or a new sensor), from its first whole hour:
+        # the hour before lacks what came before the first message
+        start = page_clock(device.months[-1]) - report.offset
+        first = times[0] - report.offset
+        if first - start > hold:
+            start = _whole_hour(first)
         end = min(
             page_clock(next_month(device.months[0])) - report.offset, report.until
         )
@@ -1403,8 +1470,6 @@ async def _async_compare(
             if report.compared
             else (start, end)
         )
-        times = sorted(device.rows)
-        hold = hold_time(times)
         samples: dict[str, list[tuple[datetime, float]]] = {}
         for time in times:
             utc = time - report.offset
@@ -1431,7 +1496,14 @@ async def _async_compare(
                 _drop(report, entity, "no column on the page has its values")
                 continue
             if entity.key in SUM_KEYS:
-                span = oldest.replace(minute=0, second=0, microsecond=0) + HOUR
+                # Home Assistant's hours to continue from: also those before
+                # the range, back to the earliest the website offers
+                oldest = (
+                    device.earliest - report.offset
+                    if device.earliest
+                    else oldest_data(device.device_id, now)
+                )
+                span = min(start, _whole_hour(oldest))
                 entity.chain = total_chain(
                     [
                         (time, total)
@@ -1468,6 +1540,12 @@ async def _async_compare(
                 }
                 ha = await _async_ha_hours(hass, entity, start, end)
             _compare(entity, cloud, ha, report.tolerances[entity.unit])
+
+
+def _whole_hour(moment: datetime) -> datetime:
+    """The first whole hour at or after a moment."""
+    hour = moment.replace(minute=0, second=0, microsecond=0)
+    return hour if hour == moment else hour + HOUR
 
 
 def _drop(report: Report, entity: Entity, why: str) -> None:
@@ -1814,8 +1892,23 @@ def format_report(report: Report, overwrite: bool = False) -> str:
         lines += ["", "Devices:"]
     for device in report.devices:
         assert device.check is not None
+        assert report.offset is not None
         months = f"{device.months[-1]:%Y-%m} to {device.months[0]:%Y-%m}"
-        lines.append(f"  {device.name}: {len(device.rows)} messages, {months}")
+        oldest = min(device.rows) - report.offset
+        line = (
+            f"  {device.name}: {len(device.rows)} messages from"
+            f" {oldest.astimezone(report.time_zone):%Y-%m-%d %H:%M}, {months}"
+        )
+        if device.oldest_month_empty:
+            line += f", none in {device.months[-1]:%Y-%m}"
+        if device.earliest:
+            line += f"; the website from {device.earliest:%Y-%m-%d}"
+        else:
+            line += (
+                "; the website's earliest date not on its page,"
+                f" {stated_text(device.device_id)} as stated"
+            )
+        lines.append(line)
         for index, key in sorted(device.check.columns.items()):
             label = device.columns[index] if index < len(device.columns) else key
             names = [

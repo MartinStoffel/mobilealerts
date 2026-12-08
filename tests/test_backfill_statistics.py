@@ -135,7 +135,15 @@ def test_parse_measurements():
         (datetime(2026, 12, 5, 23, 56, 12, tzinfo=UTC), ["-1,2 C", "88,0%"]),
         (datetime(2026, 12, 5, 23, 49, 9, tzinfo=UTC), ["-1,1 C", "87,5%"]),
     ]
+    assert table.earliest is None  # no date pickers' script
     assert backfill.parse_measurements(_page([])).rows == []
+    # The date pickers' earliest date, on the page clock
+    script = "<script>var minDate = moment.unix(1788739200);</script>"
+    assert backfill.parse_measurements(_page([]) + script).earliest == datetime(
+        2026, 9, 7, tzinfo=UTC
+    )
+    script = "<script>var minDate = moment.unix(99999999999);</script>"
+    assert backfill.parse_measurements(_page([]) + script).earliest is None
 
 
 @pytest.mark.parametrize(
@@ -739,13 +747,16 @@ async def test_sums_as_home_assistant_computes_them(
 
 
 def test_months():
-    """What the cloud keeps: 90 days, 18 months for Pro sensors."""
+    """What the website states the cloud keeps: 90 days, 18 months for Pro sensors."""
     now = datetime(2026, 12, 6, 15, tzinfo=UTC)
 
     assert backfill.oldest_month("0300CAFE0001", now) == date(2026, 9, 1)
     assert backfill.oldest_month("0900CAFE0001", now) == date(2025, 6, 1)
     assert backfill.oldest_data("0300CAFE0001", now) == now - timedelta(days=90)
     assert backfill.oldest_data("0B00CAFE0001", now) == now.replace(year=2025, month=6)
+    assert backfill.stated_text("0300CAFE0001") == "90 days"
+    assert backfill.stated_text("0E00CAFE0001") == "18 months"
+    assert backfill.months_before(date(2026, 1, 1), 1) == date(2025, 12, 1)
     assert backfill.months_between(date(2026, 10, 1), date(2027, 1, 1)) == [
         date(2027, 1, 1),
         date(2026, 12, 1),
@@ -918,8 +929,8 @@ class _HomeAssistant:
         }
 
 
-async def test_compare_within_what_the_cloud_keeps():
-    """Only hours the cloud still keeps; cells of another unit not used."""
+async def test_compare_from_the_first_whole_hour():
+    """From the first whole hour with data; cells of another unit not used."""
     now = datetime(2026, 12, 6, 15, 20, tzinfo=UTC)
     entity = backfill.Entity(
         "sensor.attic", "0300CAFE0001", "t1", "°C", unit_class="temperature"
@@ -945,7 +956,8 @@ async def test_compare_within_what_the_cloud_keeps():
     report.tolerances = {"°C": 0.2}
     report.offset = timedelta(hours=1)
     report.entities = [entity, humidity]
-    # Kept since 7 September, 15:20: an hour from the 6th isn't compared
+    # Data from 7 September, 16:30 UTC: from 17:00 (an hour from the 6th and
+    # the hour with only the first half hour aren't compared)
     hass = _HomeAssistant(
         [
             {
@@ -970,12 +982,12 @@ async def test_compare_within_what_the_cloud_keeps():
         "sensor.attic_humidity: no column on the page has its values"
     ]
     assert device.unreadable == {"50,0%": 1}
-    # 16:00 to 21:00: the last value holds 6 send intervals (3 hours)
-    assert (entity.missing, entity.same, entity.differs, entity.ha_only) == (6, 0, 0, 0)
+    # 17:00 to 21:00: the last value holds 6 send intervals (3 hours)
+    assert (entity.missing, entity.same, entity.differs, entity.ha_only) == (5, 0, 0, 0)
     assert hass.queries == [
         {
             "type": "recorder/statistics_during_period",
-            "start_time": "2026-09-07T16:00:00+00:00",
+            "start_time": "2026-09-07T17:00:00+00:00",
             "end_time": "2026-09-30T23:00:00+00:00",  # 1 October on the page
             "statistic_ids": ["sensor.attic"],
             "period": "hour",
@@ -985,8 +997,17 @@ async def test_compare_within_what_the_cloud_keeps():
     ]
     report.devices = [device]
     text = backfill.format_report(report)
-    assert "Hours from 2026-09-07 16:00 to 2026-09-30 23:00 (UTC):" in text
-    assert "  Attic: 7 messages, 2026-09 to 2026-09" in text
+    assert "Hours from 2026-09-07 17:00 to 2026-09-30 23:00 (UTC):" in text
+    assert (
+        "  Attic: 7 messages from 2026-09-07 16:30, 2026-09 to 2026-09;"
+        " the website's earliest date not on its page, 90 days as stated\n"
+    ) in text
+    device.oldest_month_empty = True
+    device.earliest = datetime(2026, 9, 7, tzinfo=UTC)
+    assert (
+        "  Attic: 7 messages from 2026-09-07 16:30, 2026-09 to 2026-09,"
+        " none in 2026-09; the website from 2026-09-07\n"
+    ) in backfill.format_report(report)
     assert "    Temperatur -> sensor.attic" in text
     assert "Wind direction" not in text  # no angles compared
     assert '    cells that can\'t be read: 1 ("50,0%" 1)' in text
@@ -1024,7 +1045,7 @@ async def test_compare_rain():
             rows={
                 page + timedelta(minutes=minutes): [cell]
                 for minutes, cell in (
-                    (0, "10,1 mm"),  # before 16:00, from when the cloud keeps
+                    (0, "10,1 mm"),  # the first: its hour (15:00) not compared
                     (40, "10,3 mm"),
                     (100, "10,6 mm"),
                     (35000, "11,1 mm"),  # October (e.g. today's page): not read
@@ -1033,6 +1054,7 @@ async def test_compare_rain():
             columns=["Regen"],
             check=backfill.ColumnCheck({0: "r"}, timedelta(hours=1), "ts"),
             flips_from_rain=True,
+            earliest=datetime(2026, 9, 7, tzinfo=UTC),  # the page's clock
         ),
         "1500CAFE0002": backfill.Device(  # every total unreadable
             "1500CAFE0002",
@@ -1084,15 +1106,20 @@ async def test_compare_rain():
     assert (rain.missing, rain.same, rain.differs, rain.ha_only) == (hours - 1, 1, 0, 0)
     assert min(rain.missing_hours) == start
     assert (broken.missing, broken.same, broken.ha_only) == (0, 0, 1)
+    # Home Assistant's hours to continue from: from the page's earliest date
+    # (its midnight is 23:00 UTC), and its later hours too
     assert hass.queries[0] == {
         "type": "recorder/statistics_during_period",
-        "start_time": "2026-09-07T16:00:00+00:00",
-        "end_time": "2026-12-06T13:00:00+00:00",  # Home Assistant's later hours too
+        "start_time": "2026-09-06T23:00:00+00:00",
+        "end_time": "2026-12-06T13:00:00+00:00",
         "statistic_ids": ["sensor.rain"],
         "period": "hour",
         "types": ["state", "sum"],
         "units": {"distance": "mm"},
     }
+    # If the page names none: from what the website states (90 days)
+    assert hass.queries[2]["statistic_ids"] == ["sensor.broken_rain"]
+    assert hass.queries[2]["start_time"] == "2026-09-07T16:00:00+00:00"
 
 
 async def test_hours_compared():
@@ -1117,13 +1144,13 @@ async def test_hours_compared():
 
     await backfill._async_compare(_HomeAssistant([]), report, devices, now)
 
-    # September from when the cloud keeps it (90 days), to the end of November
+    # September from its first message (on the hour), to the end of November
     assert report.compared == (
-        datetime(2026, 9, 7, 16, tzinfo=UTC),
+        datetime(2026, 9, 10, 11, tzinfo=UTC),
         datetime(2026, 11, 30, 23, tzinfo=UTC),
     )
     report.time_zone = ZoneInfo("Europe/Berlin")
-    assert "Hours from 2026-09-07 18:00 to 2026-12-01 00:00 (Europe/Berlin):" in (
+    assert "Hours from 2026-09-10 13:00 to 2026-12-01 00:00 (Europe/Berlin):" in (
         backfill.format_report(report)
     )
 
@@ -1308,6 +1335,107 @@ class _Pages:
     async def async_month(self, overview, device_id, month):
         self.read.append(month)
         return self.months.get(month, backfill.Table([], []))
+
+
+async def test_months_back_to_the_first_without_data():
+    """Back to the page's earliest date; before it, to the first empty month."""
+    now = datetime(2026, 11, 3, 15, tzinfo=UTC)
+    row = ["21,3 C", "45,0%", "-2,5 C", "88,0%"]
+    today = _table([("03.11.2026 14:04:20", row)])
+    today.earliest = datetime(2014, 1, 1, tzinfo=UTC)  # as the type 18 pages
+    nov, oct, sep, aug, jul = (date(2026, month, 1) for month in (11, 10, 9, 8, 7))
+    months = {
+        nov: backfill.Table(list(STATION), []),  # nothing yet this month
+        oct: _table([("10.10.2026 10:00:00", row)]),
+        sep: _table([("01.10.2026 00:00:00", row)]),  # another month's row
+        aug: _table([("10.08.2026 10:00:00", row)]),
+        jul: _table([("10.07.2026 10:00:00", row)]),
+    }
+    options = backfill.Options("", "", "")
+    pages = _Pages(today, months)
+    pages.planned = 1 + 4  # announced: today and 90 days back (August)
+    device = backfill.Device("1800CAFE0001", "Barometer", [])
+
+    assert (
+        await backfill._async_read_device(
+            pages, None, device, MEASUREMENT, options, now
+        )
+        is None
+    )
+    # Not stopped by the empty newest month; stopped by September
+    assert pages.read == ["today", nov, oct, sep]
+    assert (device.months, device.oldest_month_empty) == ([nov, oct, sep], True)
+    assert device.earliest == datetime(2014, 1, 1, tzinfo=UTC)
+    assert pages.planned == len(pages.read)
+
+    # --from: every month back to it, beyond the estimate too
+    options = backfill.Options("", "", "", first_month=jul)
+    pages = _Pages(today, months)
+    pages.planned = 1 + 4
+    await backfill._async_read_device(pages, None, device, MEASUREMENT, options, now)
+    assert pages.read == ["today", nov, oct, sep, aug, jul]
+    assert device.oldest_month_empty is False
+    assert pages.planned == len(pages.read)
+
+    # Never before the page's earliest date ...
+    today.earliest = datetime(2026, 10, 15, tzinfo=UTC)
+    pages = _Pages(today, months)
+    await backfill._async_read_device(pages, None, device, MEASUREMENT, options, now)
+    assert pages.read == ["today", nov, oct]
+    # ... nor, if the page names none, before what the website states
+    today.earliest = None
+    pages = _Pages(today, months)
+    await backfill._async_read_device(pages, None, device, MEASUREMENT, options, now)
+    assert pages.read == ["today", nov, oct, sep, aug]
+    # The months' pages before the earliest date: none to read
+    later = backfill.Options("", "", "", last_month=sep)
+    today.earliest = datetime(2026, 10, 15, tzinfo=UTC)
+    pages = _Pages(today, months)
+    assert (
+        await backfill._async_read_device(pages, None, device, MEASUREMENT, later, now)
+        == "no data in the range"
+    )
+    assert pages.read == ["today"]
+
+
+async def test_months_from_the_mocks_pages(mock_api):
+    """The mock's pages: 90 days back, or since 2014 and data for 120 days."""
+    async with backfill.aiohttp.ClientSession() as session:
+        ids = ["030005AC99E8", "180005AC99E7"]
+        measurements = await backfill.async_last_measurements(
+            session, MobileAlertsApi.API_URL, ids
+        )
+        viewer = backfill.WebViewer(session, web_viewer.WEB_URL, 0)
+        overview = await viewer.async_overview(VIEWER_PHONE_ID)
+        now = dt_util.utcnow()
+        this_month = now.date().replace(day=1)
+        devices = {}
+        for device_id in ids:
+            devices[device_id] = backfill.Device(device_id, device_id, [])
+            await backfill._async_read_device(
+                viewer,
+                overview,
+                devices[device_id],
+                measurements[device_id],
+                backfill.Options("", "", ""),
+                now,
+            )
+
+    standard, unlimited = devices.values()
+    earliest = mock_api.viewer_earliest("030005AC99E8")
+    assert standard.earliest == earliest
+    assert standard.months == backfill.months_between(
+        earliest.date().replace(day=1), this_month
+    )
+    first = min(standard.rows)
+    assert earliest <= first < earliest + timedelta(seconds=mock_api.history_period)
+
+    assert unlimited.earliest == datetime(2014, 1, 1, tzinfo=UTC)
+    since = (now - timedelta(days=120)).date().replace(day=1)
+    assert unlimited.months == backfill.months_between(
+        backfill.months_before(since, 1), this_month
+    )
+    assert unlimited.oldest_month_empty
 
 
 async def test_pages_with_other_columns():

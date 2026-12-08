@@ -308,6 +308,11 @@ RAIN_PER_FLIP = 0.258  # mm
 VIEWER_PRO_TYPES = frozenset({0x01, 0x08, 0x09, 0x0B, 0x0E})
 VIEWER_STANDARD_DAYS = 90
 VIEWER_PRO_DAYS = 548  # 18 months
+# Pages of these types offer dates back to 2014, as the real site's type 18;
+# their invented history starts VIEWER_UNLIMITED_DAYS back
+VIEWER_UNLIMITED_TYPES = frozenset({0x18})
+VIEWER_EARLIEST = datetime(2014, 1, 1, tzinfo=timezone.utc)
+VIEWER_UNLIMITED_DAYS = 120
 # Columns in the real site's order for a weather station: humidity before
 # the second temperature (so tools must not rely on the API's key order)
 VIEWER_COLUMNS: dict[str, tuple[str, str, float]] = {  # label, unit, wave
@@ -485,8 +490,10 @@ def _viewer_details(
     start: datetime,
     end: datetime,
     area: str,
+    earliest: datetime,
 ) -> str:
-    """A device page: the form (hidden fields, range, area) and the table."""
+    """A device page: the form (hidden fields, range, area), the table, and
+    the script that limits the date pickers to the earliest date (page clock)."""
     head = "".join(
         f'<th class="measurement">{html.escape(VIEWER_COLUMNS[key][0])}</th>'
         for key in columns
@@ -524,7 +531,15 @@ def _viewer_details(
 <tr><th class="timestamp">Zeitpunkt</th>{head}</tr>
 {body}
 </table>
-</form>"""
+</form>
+<script type="text/javascript">
+$(function () {{
+    var minDate = moment.unix({int(earliest.timestamp())});
+    minDate = minDate.subtract(minDate.utcOffset(), 'minutes');
+    $("#from").datetimepicker({{ minDate: minDate }});
+    $("#to").datetimepicker({{ minDate: minDate }});
+}});
+</script>"""
     )
 
 
@@ -537,6 +552,7 @@ class MockAPIServer:
         self.timeout_delay = timeout_delay
         self.state = MockState()
         self.history_period = HISTORY_PERIOD
+        self.viewer_since: dict[str, float] = {}  # a device's first message (UTC s)
         self.app = web.Application()
         self.runner = None
         self.site = None
@@ -813,19 +829,20 @@ class MockAPIServer:
         """A device's messages from start to end (UTC seconds), oldest first.
 
         Invented: one every history_period seconds on a daily wave around the
-        device's values, within what the cloud keeps; rain as the API's,
+        device's values, from the earliest date its page offers (or
+        VIEWER_UNLIMITED_DAYS back, or viewer_since); rain as the API's,
         a flip every RAIN_FLIP_SECONDS. Ends with the device's last reading
         from the API, if it was asked for.
         """
         device = TEST_DEVICES[device_id]
         now = time.time()
         served = self.state.served.get(device_id)
-        days = (
-            VIEWER_PRO_DAYS
-            if int(device_id[:2], 16) in VIEWER_PRO_TYPES
-            else VIEWER_STANDARD_DAYS
-        )
-        start = max(start, now - days * 86400)
+        since = self.viewer_since.get(device_id)
+        if since is None and int(device_id[:2], 16) in VIEWER_UNLIMITED_TYPES:
+            since = now - VIEWER_UNLIMITED_DAYS * 86400
+        elif since is None:
+            since = (self.viewer_earliest(device_id) - VIEWER_UTC_OFFSET).timestamp()
+        start = max(start, since)
         last = min(end, served["ts"] if served else now)
         period = self.history_period
         phase = int(device_id, 16) % period
@@ -895,10 +912,26 @@ class MockAPIServer:
                     self.viewer_history(device_id, utc_start, utc_end)
                 )
             ]
+        earliest = (
+            self.viewer_earliest(device_id) if device_id in TEST_DEVICES else start
+        )
         return web.Response(
-            text=_viewer_details(device_id, columns, rows, start, end, area),
+            text=_viewer_details(device_id, columns, rows, start, end, area, earliest),
             content_type="text/html",
         )
+
+    def viewer_earliest(self, device_id: str) -> datetime:
+        """The earliest date a device's page offers (page clock), as the real
+        site's: 90 days back at the day's start, 18 months for the Pro types,
+        2014 for the unlimited ones."""
+        kind = int(device_id[:2], 16)
+        if kind in VIEWER_UNLIMITED_TYPES:
+            return VIEWER_EARLIEST
+        days = VIEWER_PRO_DAYS if kind in VIEWER_PRO_TYPES else VIEWER_STANDARD_DAYS
+        today = (datetime.now(timezone.utc) + VIEWER_UTC_OFFSET).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        return today - timedelta(days=days)
 
     async def handle_register(self, request: web.Request) -> web.Response:
         """Handle device registration."""

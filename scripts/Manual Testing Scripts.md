@@ -69,7 +69,7 @@ The integration reads the cloud every 10 minutes. `start-ha.sh` asks for a short
 
 **Phone ID** `123456789012`: the mock also plays the website that **Choose from my phone ID** reads (`MOBILE_ALERTS_WEB_URL`). Any other phone ID is unknown. Like the real website, it answers HTTP 403 to requests without a browser User-Agent.
 
-It also serves each sensor's page with its history (`/Home/MeasurementDetails`), which `scripts/backfill_statistics.py` reads ([4.11](#411-statistics-from-the-cloud)): invented messages every 7 minutes on a daily wave, as far back as the real cloud keeps them (90 days, 18 months for the Pro types 01, 08, 09, 0B, 0E), page times in UTC+01:00, wind speeds in km/h (the API sends m/s, as text), wind directions as words (*Ostsüdost*) and rain as a total in mm without the flips, as on the real website. The rain gauge `150005AC99E5` gets one flip (0.258 mm) every 3 hours, on the hour in UTC (0:00, 3:00, …), in the API's readings and the history alike. The newest message is the one the mock's API last answered.
+It also serves each sensor's page with its history (`/Home/MeasurementDetails`), which `scripts/backfill_statistics.py` reads ([4.11](#411-statistics-from-the-cloud)): invented messages every 7 minutes on a daily wave, from the earliest date each page offers (90 days back, 18 months for the Pro types 01, 08, 09, 0B, 0E). The voltage monitor `180005AC99E7` (type 18) offers dates since 2014, as the real type 18 pages do, with messages from 120 days back. page times in UTC+01:00, wind speeds in km/h (the API sends m/s, as text), wind directions as words (*Ostsüdost*) and rain as a total in mm without the flips, as on the real website. The rain gauge `150005AC99E5` gets one flip (0.258 mm) every 3 hours, on the hour in UTC (0:00, 3:00, …), in the API's readings and the history alike. The newest message is the one the mock's API last answered.
 
 **Faults and states** (`/control`), while Home Assistant runs:
 
@@ -558,7 +558,7 @@ Check:
 3. **The report.** →
    - *Website: N requests.* N = 2, plus 3 per device that has entities in Home Assistant (its page and two month pages).
    - *Page times are UTC+01:00, the time measured.*
-   - Each device with its name from the mock's phone list, e.g. *Küche*, and its columns, e.g. `Temperatur -> sensor.…_temperature`.
+   - Each device with its name from the mock's phone list, e.g. *Küche*, its oldest message (start of last month), *the website from …* (90 days or 18 months back) and its columns, e.g. `Temperatur -> sensor.…_temperature`.
    - *Hours from … to …* (Home Assistant's time zone) per entity, from the start of last month until 2 hours ago: mostly *missing*; the hours Home Assistant ran *same* or *differs* (the mock's history is invented apart from its live values).
    - *Left out*: e.g. disabled entities, entities without statistics yet.
    - The last report line: *To import: N missing hours of M entities.*, plus *Hours that differ stay as they are (--overwrite replaces them).* if any differ.
@@ -583,6 +583,10 @@ Check:
    - Before that: both are left out with *no hours in HA to continue its sum from*.
    - Import with `y`. A **Statistics graph** card with both entities, stat type *Change*, chart type *Bar*, period *Day*, last month and this → 2.064 mm and 8 flips each full day, also before the device was added, and no jump on the day Home Assistant's own hours begin. With period *Hour*: 0.258 mm in the hours that start at 0:00, 3:00, … UTC, 0 otherwise.
    - Run it again → *Nothing to import.*
+8. **How far back.** Add the voltage monitor `180005AC99E7` (type 18) and wait 3 hours or more; then run it with `--device 180005AC99E7`, without `--from`, and answer `n`.
+   - The progress: its page, then the months newest first, from this one back to the month before the one 120 days ago. That's more than the start's estimate (*Website: 1 sensor, N requests*, by the stated 90 days). The oldest has no data, and the script stops there instead of going on to 2014.
+   - The report: *… messages from <120 days ago>, <the oldest month read> to <this month>, none in <the oldest month read>; the website from 2014-01-01*; hours from the first whole hour after the oldest message, mostly *missing*.
+   - With `--device 030005AC99E8` (type 03) instead → *the website from <90 days ago>*, months back to that one, none older.
 
 ---
 
@@ -642,7 +646,7 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
    ```
 
    Type the phone ID when asked (it doesn't show). → A progress line every 1–3 s (*Website 7/36: …*), about (2 + 2 per sensor) × 2 s in all, then the report:
-   - each sensor with its name from the app and its columns;
+   - each sensor with its name from the app, its oldest message, *the website from …* and its columns;
    - per entity about 720–744 hours of last month: *same* where Home Assistant ran, *missing* where it didn't, *differs* small (e.g. under 0.5 °C) and explained by the cloud's measuring times;
    - nothing in the output is your phone ID.
 
@@ -651,6 +655,7 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
    - **Overwrite** (with a month where hours differ, e.g. the month Home Assistant started): add `--overwrite` → the report's *To import* and the question name the hours that differ; `y` → *…, N of them overwritten.* A run after it → *differs* 0.
    - **Rain:** the rain gauge's *Rain Quantity Total* and *Rain Counter Total* are compared too (`Regen -> …` lists both). After the import, a **Statistics graph** card with them, stat type *Change*, chart type *Bar*, period *Day* → the days before Home Assistant had the gauge show rain where the app's history does, and the day its own hours begin has no jump.
 3. The website's **Aktionslog** (menu after entering the phone ID): no new entry for the run (December 2026: 7 runs, none listed).
+4. **How far back,** without `--from`: `--device` with your air pressure sensor (type 18, its ID starts with 18) and one of type 03 → per sensor *the website from …*: 2014-01-01 for type 18, 90 days back for type 03 (December 2026). Type 18: the months back to the first without data, then *none in …*; its oldest message is where its data on the website starts. Answer `n`.
 4. Don't post the output publicly: it holds your entity IDs and sensor names.
 
 ---

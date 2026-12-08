@@ -1238,6 +1238,104 @@ async def test_page_without_the_reading(mock_api, monkeypatch):
         assert secret not in text
 
 
+class _Pages:
+    """A sensor's pages on the website: today's and the months'."""
+
+    def __init__(self, today: "backfill.Table", months: dict) -> None:
+        self.today = today
+        self.months = months
+        self.read: list = []
+        self.planned = 0
+
+    async def async_device_page(self, overview, device_id):
+        self.read.append("today")
+        return self.today
+
+    async def async_month(self, overview, device_id, month):
+        self.read.append(month)
+        return self.months.get(month, backfill.Table([], []))
+
+
+async def test_pages_with_other_columns():
+    """Pages with other columns: left out, one column check can't hold for all."""
+    now = datetime(2026, 11, 3, 15, tzinfo=UTC)
+    october = date(2026, 10, 1)
+    options = backfill.Options("", "", "", first_month=october, last_month=october)
+    today = _table([("03.11.2026 14:04:20", ["21,3 C", "45,0%", "-2,5 C", "88,0%"])])
+    swapped = backfill.Table(
+        [*STATION[2:], *STATION[:2]],
+        [
+            (
+                backfill.page_time("03.10.2026 10:00:00"),
+                ["-2,5 C", "88,0%", "21,3 C", "45,0%"],
+            )
+        ],
+    )
+    device = backfill.Device("0300CAFE0001", "Attic", [])
+    why = await backfill._async_read_device(
+        _Pages(today, {october: swapped}), None, device, MEASUREMENT, options, now
+    )
+    assert why == "its pages have different columns"
+
+    # The same columns: together; a page without rows has none to compare
+    same = _table([("03.10.2026 10:00:00", ["20,0 C", "40,0%", "-1,0 C", "80,0%"])])
+    for months in ({october: same}, {}):
+        device = backfill.Device("0300CAFE0001", "Attic", [])
+        pages = _Pages(today, months)
+        assert (
+            await backfill._async_read_device(
+                pages, None, device, MEASUREMENT, options, now
+            )
+            is None
+        )
+        assert (device.columns, len(device.rows)) == (list(STATION), 1 + len(months))
+        assert pages.read == ["today", october]
+    # Only pages without rows: the columns of the first
+    device = backfill.Device("0300CAFE0001", "Attic", [])
+    assert (
+        await backfill._async_read_device(
+            _Pages(backfill.Table(list(STATION), []), {}),
+            None,
+            device,
+            MEASUREMENT,
+            options,
+            now,
+        )
+        == backfill.UNCHECKED
+    )
+    assert device.columns == list(STATION)
+
+
+async def test_left_out_without_a_page_for_bug_reports(mock_api, monkeypatch):
+    """Only a page the check failed on is shown for a bug report."""
+
+    async def read_device(*args):
+        return "its pages have different columns"
+
+    monkeypatch.setattr(backfill, "_async_read_device", read_device)
+    report = backfill.Report(UTC, _at(0), {})
+    entity = backfill.Entity("sensor.kitchen", "090005AC99E2", "t1", "°C")
+    report.entities.append(entity)
+    devices = {"090005AC99E2": backfill.Device("090005AC99E2", "", [entity])}
+    now = dt_util.utcnow()
+    options = backfill.Options(
+        "",
+        "",
+        VIEWER_PHONE_ID,
+        web_url=web_viewer.WEB_URL,
+        api_url=MobileAlertsApi.API_URL,
+        first_month=now.date().replace(day=1),
+        pause=0,
+    )
+    async with backfill.aiohttp.ClientSession() as session:
+        await backfill._async_read_website(
+            session, options, report, devices, now, backfill.asyncio.sleep, print
+        )
+
+    assert report.skipped == ["sensor.kitchen: its pages have different columns"]
+    assert report.unchecked == []
+
+
 async def test_nothing_in_the_range(mock_api):
     """A range after a device's last reading: left out without reading its pages."""
     report = backfill.Report(UTC, _at(0), {})

@@ -151,6 +151,7 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 - *the API has no reading*: the cloud has no data of the sensor, e.g. one not used for a long time.
 - *no data in the range*: its last reading is older than the months asked for (`--from`, `--to`).
 - *its last reading from the API isn't on the page (columns unchecked)*: the script couldn't tell which column is which. The report's *Pages without the API's last reading* shows what it saw, without IDs: paste it in a bug report.
+- *its pages have different columns*: today's page and a month page don't have the same columns, so the script can't tell which column is which on all of them. The website changed; worth a bug report.
 - *its page times differ from the others*: its page uses another time offset than most; the script uses the one most agree on. Worth a bug report.
 - *no column on the page has its values*: the page has no column for it. For the *Rain Counter Total*: the API's flips aren't its total / 0.258 (see [Rain](#rain)).
 - *no hours in HA to continue its sum from*: see [Rain](#rain).

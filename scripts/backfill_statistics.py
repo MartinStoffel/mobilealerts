@@ -90,6 +90,7 @@ PRO_TYPES = frozenset({0x01, 0x08, 0x09, 0x0B, 0x0E})
 RECENT_HOURS = 2  # Home Assistant may still be compiling these hours
 HOLD_PERIODS = 6  # a reading counts for at most 6 send intervals of its sensor
 MAX_OFFSET = 14 * 3600  # seconds between page time and UTC, at most
+UNCHECKED = "its last reading from the API isn't on the page (columns unchecked)"
 WINDOW = timedelta(minutes=5)  # Home Assistant's short-term statistics
 HOUR = timedelta(hours=1)
 
@@ -1256,7 +1257,8 @@ async def _async_read_website(
                 if why:
                     _skip(report, devices, device.device_id, why)
                     progress(f"  {device.name}: left out, {why}")
-                    report.unchecked.append((device, measurement))
+                    if why == UNCHECKED:
+                        report.unchecked.append((device, measurement))
                 else:
                     progress(f"  {device.name}: {_count(len(device.rows), 'message')}")
         finally:
@@ -1286,20 +1288,35 @@ async def _async_read_device(
         viewer.planned += 1
     for month in months:
         tables.append(await viewer.async_month(overview, device.device_id, month))
-    for table in tables:
-        device.columns = device.columns or table.columns
-        for time, cells in table.rows:
-            device.rows.setdefault(time, cells)
-    device.check = check_columns(
-        Table(device.columns, sorted(device.rows.items(), reverse=True)), measurement
-    )
+    if not _combine(device, tables, measurement):
+        return "its pages have different columns"
     if device.check is None:
-        return "its last reading from the API isn't on the page (columns unchecked)"
+        return UNCHECKED
     rain, flips = (_number(measurement.get(key)) for key in ("r", "rf"))
     device.flips_from_rain = (
         rain is not None and flips is not None and round(rain / RAIN_PER_FLIP) == flips
     )
     return None
+
+
+def _combine(device: Device, tables: list[Table], measurement: dict[str, Any]) -> bool:
+    """A device's rows from its pages, and the column check.
+
+    False: the pages with rows have different columns, so one column check
+    can't hold for all of them.
+    """
+    with_rows = [table for table in tables if table.rows]
+    device.columns = (with_rows or tables)[0].columns
+    if any(table.columns != device.columns for table in with_rows):
+        return False
+    device.rows = {}
+    for table in with_rows:
+        for time, cells in table.rows:
+            device.rows.setdefault(time, cells)
+    device.check = check_columns(
+        Table(device.columns, sorted(device.rows.items(), reverse=True)), measurement
+    )
+    return True
 
 
 def _last_seen(measurement: dict[str, Any]) -> datetime:

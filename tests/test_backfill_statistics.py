@@ -1585,6 +1585,21 @@ async def test_home_assistant_command_fails(
         await client.async_close()
 
 
+async def test_website_sends_what_cant_be_read(aiohttp_client, socket_enabled):
+    """A page not in its declared character set: stopped."""
+
+    async def start(request):
+        return web.Response(body=b"Au\xdfen", content_type="text/html", charset="utf-8")
+
+    app = web.Application()
+    app.router.add_get("/", start)
+    url = str((await aiohttp_client(app)).make_url("")).rstrip("/")
+    async with backfill.aiohttp.ClientSession() as session:
+        viewer = backfill.WebViewer(session, url, 0)
+        with pytest.raises(backfill.WebsiteError, match="a page that can't be read"):
+            await viewer.async_overview("123456789012")
+
+
 async def test_api_entries_without_a_device_id(aiohttp_client, socket_enabled):
     """Entries without a device ID are passed over; IDs in upper case."""
 

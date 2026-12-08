@@ -584,6 +584,8 @@ class WebViewer:
                 if response.status != 200:
                     raise WebsiteError(f"the website answered HTTP {response.status}")
                 return await response.text()
+        except UnicodeDecodeError:
+            raise WebsiteError("the website sent a page that can't be read") from None
         except TimeoutError:
             raise WebsiteError(
                 f"the website didn't answer within {REQUEST_TIMEOUT} s"

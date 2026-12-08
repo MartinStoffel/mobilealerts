@@ -2291,9 +2291,21 @@ def test_import_metadata():
         "mean_type": 1,
         "unit_class": "speed",
     }
-    # unit_class from 2025.11: older versions list it, but refuse it
-    assert "unit_class" in backfill.import_metadata(entity, (2025, 11))
-    assert "unit_class" not in backfill.import_metadata(entity, (2025, 10))
+    # mean_type and unit_class from 2025.11: 2025.4 to 2025.10 list them, but
+    # their import refuses them and requires has_mean
+    assert backfill.import_metadata(entity, (2025, 11)) == backfill.import_metadata(
+        entity
+    )
+    old = backfill.import_metadata(entity, (2025, 10))
+    assert (old["has_mean"], "mean_type" in old, "unit_class" in old) == (
+        True,
+        False,
+        False,
+    )
+    del entity.metadata["has_mean"]  # removed from the list in later versions
+    assert backfill.import_metadata(entity, (2025, 10))["has_mean"] is True
+    entity.metadata["mean_type"] = 0
+    assert backfill.import_metadata(entity, (2025, 10))["has_mean"] is False
     assert [
         backfill.ha_version(text)
         for text in ("2025.3.4", "2025.11.0.dev20251009", "2026.12.0b1", None, "dev")
@@ -2397,6 +2409,8 @@ async def test_import_stops(monkeypatch):
             calls.append((command, len(fields["stats"]), fields["stats"][0]["start"]))
             assert fields["metadata"]["statistic_id"] == "sensor.attic"
             assert "unit_class" not in fields["metadata"]
+            assert "mean_type" not in fields["metadata"]
+            assert fields["metadata"]["has_mean"] is True
             if len(calls) == 2:
                 raise backfill.HomeAssistantError(
                     "Home Assistant: recorder/import_statistics: failed"

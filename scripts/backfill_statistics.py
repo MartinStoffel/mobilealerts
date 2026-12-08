@@ -1525,9 +1525,10 @@ def largest_difference(item: tuple[datetime, Stat, Stat], angle: bool = False) -
 
 
 IMPORT_CHUNK = 500  # hours per import request (a month of one entity: 2)
-# The import takes unit_class from this version on; older ones refuse it,
-# although they list it with the metadata
-UNIT_CLASS_IMPORT = (2025, 11)
+# The import takes mean_type and unit_class from this version on; older ones
+# refuse them, although they list them with the metadata (mean_type from
+# 2025.4, next to has_mean, which those imports require)
+NEW_IMPORT = (2025, 11)
 
 
 def ha_version(text: Any) -> tuple[int, int] | None:
@@ -1542,9 +1543,9 @@ def import_metadata(
     """Home Assistant's own metadata of an entity, as the import wants it.
 
     An import replaces the metadata, so it gets back what Home Assistant has:
-    nothing changes. Only the fields this Home Assistant version takes
-    (`mean_type` is newer than `has_mean`; `unit_class` from 2025.11, or if
-    the version is unknown).
+    nothing changes. Only the fields this Home Assistant version takes:
+    `mean_type` and `unit_class` from 2025.11 (or if the version is
+    unknown), `has_mean` before.
     """
     item = entity.metadata
     metadata: dict[str, Any] = {
@@ -1554,11 +1555,12 @@ def import_metadata(
         "statistic_id": entity.entity_id,
         "unit_of_measurement": item.get("statistics_unit_of_measurement"),
     }
-    if "mean_type" in item:
+    new = version is None or version >= NEW_IMPORT
+    if "mean_type" in item and new:
         metadata["mean_type"] = item["mean_type"]
     else:
-        metadata["has_mean"] = bool(item.get("has_mean"))
-    if "unit_class" in item and (version is None or version >= UNIT_CLASS_IMPORT):
+        metadata["has_mean"] = bool(item.get("has_mean", item.get("mean_type") == 1))
+    if "unit_class" in item and new:
         metadata["unit_class"] = item["unit_class"]
     return metadata
 

@@ -246,7 +246,9 @@ KEY_ORDER = (
 VALUE_TOLERANCE = 0.051  # page and API both round to 0.1
 
 _DEVICE_ID = re.compile(r"[0-9A-F]{12}")
-_UNIQUE_ID = re.compile(r"([0-9A-F]{12})(.+)")
+# A value's unique ID: device ID and key. Lower case from YAML: the
+# integration keeps the device ID as written there.
+_UNIQUE_ID = re.compile(r"([0-9A-Fa-f]{12})(.+)")
 _VALUE = re.compile(r"([+-]?\d+(?:[.,]\d+)?)\s*(\S*)")
 _PAGE_TIME = "%d.%m.%Y %H:%M:%S"
 _FORM_TIME = "%d.%m.%Y %H:%M"
@@ -1146,7 +1148,7 @@ async def _async_read_home_assistant(
         match = _UNIQUE_ID.fullmatch(entry.get("unique_id") or "")
         if match is None:
             continue
-        device_id, key = match.groups()
+        device_id, key = match[1].upper(), match[2]
         if options.devices and device_id not in options.devices:
             continue
         entity_id = entry["entity_id"]

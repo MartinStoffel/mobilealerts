@@ -1168,6 +1168,51 @@ async def test_nothing_to_compare():
     )
 
 
+class _LowerCase:
+    """Home Assistant with a sensor from YAML, its device ID in lower case."""
+
+    async def async_command(self, command: str, **fields):
+        if command == "get_config":
+            return {"time_zone": "UTC"}
+        if command == "config/entity_registry/list":
+            return [
+                {
+                    "platform": "mobile_alerts",
+                    "unique_id": "0300cafe0001t1",
+                    "entity_id": "sensor.attic",
+                },
+                {
+                    "platform": "mobile_alerts",
+                    "unique_id": "0300cafe0001h",
+                    "entity_id": "sensor.attic_humidity",
+                    "disabled_by": "user",
+                },
+            ]
+        assert command == "recorder/get_statistics_metadata"
+        return [
+            {
+                "statistic_id": "sensor.attic",
+                "has_sum": False,
+                "mean_type": 1,
+                "statistics_unit_of_measurement": "°C",
+            }
+        ]
+
+
+async def test_device_ids_in_lower_case():
+    """A device ID from YAML in lower case: the cloud's (upper case)."""
+    report = await backfill._async_read_home_assistant(
+        _LowerCase(),
+        backfill.Options("", "", "", devices=frozenset({"0300CAFE0001"})),
+        _at(0),
+    )
+
+    assert [(entity.entity_id, entity.device_id) for entity in report.entities] == [
+        ("sensor.attic", "0300CAFE0001")
+    ]
+    assert report.skipped == ["sensor.attic_humidity: disabled"]
+
+
 def test_progress_texts():
     """Counts and durations in the progress lines."""
     assert backfill._count(0, "sensor") == "0 sensors"

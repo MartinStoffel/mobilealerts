@@ -2500,7 +2500,11 @@ def test_arguments():
         ["--tolerance", "K=1"],
         ["--tolerance", "C=-1"],
         ["--tolerance", "C=a"],
+        ["--tolerance", "C=nan"],
+        ["--tolerance", "C=inf"],
         ["--pause", "0.5"],
+        ["--pause", "nan"],
+        ["--pause", "inf"],
     ):
         with pytest.raises(SystemExit):
             backfill.parse_arguments(wrong)

@@ -1934,7 +1934,7 @@ def _tolerance(text: str) -> tuple[str, float]:
         number = float(value)
     except ValueError:
         number = -1.0
-    if unit not in DEFAULT_TOLERANCES or number < 0:
+    if unit not in DEFAULT_TOLERANCES or not 0 <= number < math.inf:
         raise argparse.ArgumentTypeError(
             f"not like C=0.3 (units: C, %, hPa, ppm, m/s, deg, mm, flips): {text}"
         )
@@ -1999,8 +1999,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="import without asking",
     )
     arguments = parser.parse_args(argv)
-    if arguments.pause < 1:
-        parser.error("--pause must be at least 1 second")
+    if not 1 <= arguments.pause < math.inf:
+        parser.error("--pause must be a number of seconds, at least 1")
     return arguments
 
 

@@ -250,6 +250,15 @@ def test_check_columns_cases():
     # ... but two whole hours can't be told apart
     twice = _table([("03.11.2026 15:04:20", row), ("03.11.2026 14:04:20", row)])
     assert backfill.check_columns(twice, MEASUREMENT) is None
+    # ... nor two quarter hours; then the arrival time isn't tried either
+    quarters = _table(
+        [
+            ("03.11.2026 14:34:20", row),
+            ("03.11.2026 14:19:20", row),
+            ("03.11.2026 14:05:00", row),
+        ]
+    )
+    assert backfill.check_columns(quarters, MEASUREMENT) is None
 
     other = _table([("03.11.2026 14:04:20", ["21,3 C", "45,0%", "-2,4 C", "88,0%"])])
     assert backfill.check_columns(other, MEASUREMENT) is None

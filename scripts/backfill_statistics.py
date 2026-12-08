@@ -848,7 +848,9 @@ def check_columns(table: Table, measurement: dict[str, Any]) -> ColumnCheck | No
             if (columns := _match_columns(cells, numbers, keys)) is not None:
                 found.setdefault(delta, columns)
         if len(found) > 1:
-            found = {delta: found[delta] for delta in found if delta % 3600 == 0}
+            # None at whole hours: still found, so the arrival time isn't tried
+            whole = {delta: found[delta] for delta in found if delta % 3600 == 0}
+            found = whole or found
         if len(found) == 1:
             ((delta, columns),) = found.items()
             return ColumnCheck(columns, timedelta(seconds=delta), time_field)

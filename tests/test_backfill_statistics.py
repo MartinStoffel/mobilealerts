@@ -1306,6 +1306,74 @@ async def test_pages_with_other_columns():
     assert device.columns == list(STATION)
 
 
+async def test_last_reading_at_a_months_end():
+    """Its row on the next month's page (page clock UTC+1): that month is read."""
+    november = date(2026, 11, 1)
+    options = backfill.Options("", "", "", first_month=november, last_month=november)
+    stamp = int(datetime(2026, 11, 30, 23, 30, tzinfo=UTC).timestamp())
+    measurement = {**MEASUREMENT, "ts": stamp, "c": stamp + 40}
+    reading = ["21,3 C", "45,0%", "-2,5 C", "88,0%"]
+    other = ["20,0 C", "40,0%", "-1,0 C", "80,0%"]
+    pages = _Pages(
+        _table([("08.12.2026 10:00:00", other)]),
+        {
+            november: _table([("30.11.2026 23:50:00", other)]),
+            date(2026, 10, 1): _table([("31.10.2026 23:50:00", other)]),
+            date(2026, 12, 1): _table([("01.12.2026 00:30:00", reading)]),
+        },
+    )
+    device = backfill.Device("0300CAFE0001", "Attic", [])
+    now = datetime(2026, 12, 8, 9, tzinfo=UTC)
+
+    assert (
+        await backfill._async_read_device(
+            pages, None, device, measurement, options, now
+        )
+        is None
+    )
+    assert device.check.offset == timedelta(hours=1)
+    assert pages.read == ["today", november, date(2026, 12, 1)]
+    assert pages.planned == 1
+
+    # Found in its UTC month: no other read (1 November, 5:00 UTC)
+    stamp = int(datetime(2026, 11, 1, 5, tzinfo=UTC).timestamp())
+    measurement = {**MEASUREMENT, "ts": stamp, "c": stamp + 40}
+    pages.months[november] = _table([("01.11.2026 06:00:00", reading)])
+    september = date(2026, 9, 1)
+    device = backfill.Device("0300CAFE0001", "Attic", [])
+    pages.read = []
+    assert (
+        await backfill._async_read_device(
+            pages,
+            None,
+            device,
+            measurement,
+            backfill.Options("", "", "", first_month=september, last_month=september),
+            now,
+        )
+        is None
+    )
+    assert pages.read == ["today", september, november]
+
+    # Not after the current month: 30 November, 20:00 UTC, two hours ago
+    stamp = int(datetime(2026, 11, 30, 20, tzinfo=UTC).timestamp())
+    measurement = {**MEASUREMENT, "ts": stamp, "c": stamp + 40}
+    device = backfill.Device("0300CAFE0001", "Attic", [])
+    pages.read = []
+    assert (
+        await backfill._async_read_device(
+            pages,
+            None,
+            device,
+            measurement,
+            options,
+            datetime(2026, 11, 30, 22, tzinfo=UTC),
+        )
+        == backfill.UNCHECKED
+    )
+    assert pages.read == ["today", november]
+
+
 async def test_left_out_without_a_page_for_bug_reports(mock_api, monkeypatch):
     """Only a page the check failed on is shown for a bug report."""
 
@@ -1632,13 +1700,13 @@ async def test_last_reading_in_another_month(mock_api):
     assert why is None
     assert device.months == [month]
     assert device.check.offset == timedelta(hours=1)
-    # Start page, overview, the device's page, the range's month, the
-    # month of the last reading
+    # Start page, overview, the device's page, the range's month, then (the
+    # reading not found) the month of the last reading
     assert viewer.requests == 5
     seen = datetime.fromtimestamp(measurements["090005AC99E2"]["ts"], UTC)
     assert messages[2:] == [
         "Website 3/4: Küche, today's page",
-        f"Website 4/5: Küche, {month:%Y-%m}",
+        f"Website 4/4: Küche, {month:%Y-%m}",
         f"Website 5/5: Küche, {seen:%Y-%m}",
     ]
 

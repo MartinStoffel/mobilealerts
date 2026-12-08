@@ -1277,18 +1277,28 @@ async def _async_read_device(
     device.months = _months(device.device_id, measurement, options, now)
     if not device.months:
         return "no data in the range"
-    seen_month = _last_seen(measurement).date().replace(day=1)
-    # As a browser: the device's page first (today), then the months. The
-    # month of the last reading too, for the column check, if not today's.
-    page = await viewer.async_device_page(overview, device.device_id)
-    tables = [page]
-    months = device.months
-    if seen_month not in months and check_columns(page, measurement) is None:
-        months = [*months, seen_month]
-        viewer.planned += 1
-    for month in months:
+    # As a browser: the device's page first (today), then the months
+    tables = [await viewer.async_device_page(overview, device.device_id)]
+    for month in device.months:
         tables.append(await viewer.async_month(overview, device.device_id, month))
-    if not _combine(device, tables, measurement):
+    same = _combine(device, tables, measurement)
+    # The last reading's row not found: it's on a month not read (e.g. with
+    # --to). Its UTC month first, then those up to MAX_OFFSET away (the page
+    # clock's offset isn't known yet: at a month's end, the next month)
+    seen = _last_seen(measurement)
+    near = {
+        (seen + timedelta(seconds=seconds)).date().replace(day=1)
+        for seconds in (-MAX_OFFSET, MAX_OFFSET)
+    }
+    for month in dict.fromkeys([seen.date().replace(day=1), *sorted(near)]):
+        if not same or device.check is not None:
+            break
+        if month in device.months or month > now.date().replace(day=1):
+            continue
+        viewer.planned += 1
+        tables.append(await viewer.async_month(overview, device.device_id, month))
+        same = _combine(device, tables, measurement)
+    if not same:
         return "its pages have different columns"
     if device.check is None:
         return UNCHECKED

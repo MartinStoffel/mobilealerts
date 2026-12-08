@@ -668,9 +668,11 @@ async def async_last_measurements(
     if not isinstance(body, dict) or not body.get("success"):
         raise ApiError("the API reported an error")
     return {
-        device["deviceid"]: device["measurement"]
+        device["deviceid"].upper(): device["measurement"]
         for device in body.get("devices") or []
-        if isinstance(device, dict) and isinstance(device.get("measurement"), dict)
+        if isinstance(device, dict)
+        and isinstance(device.get("deviceid"), str)
+        and isinstance(device.get("measurement"), dict)
     }
 
 

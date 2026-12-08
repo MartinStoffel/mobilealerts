@@ -1585,6 +1585,31 @@ async def test_home_assistant_command_fails(
         await client.async_close()
 
 
+async def test_api_entries_without_a_device_id(aiohttp_client, socket_enabled):
+    """Entries without a device ID are passed over; IDs in upper case."""
+
+    async def lastmeasurement(request):
+        return web.json_response(
+            {
+                "success": True,
+                "devices": [
+                    {"measurement": {"ts": 1}},
+                    {"deviceid": 7, "measurement": {"ts": 2}},
+                    {"deviceid": "0300cafe0001", "measurement": {"ts": 3}},
+                    {"deviceid": "0300CAFE0002"},
+                ],
+            }
+        )
+
+    app = web.Application()
+    app.router.add_post("/lastmeasurement", lastmeasurement)
+    url = str((await aiohttp_client(app)).make_url("/lastmeasurement"))
+    async with backfill.aiohttp.ClientSession() as session:
+        assert await backfill.async_last_measurements(
+            session, url, ["0300CAFE0001", "0300CAFE0002"]
+        ) == {"0300CAFE0001": {"ts": 3}}
+
+
 async def test_home_assistant_answers_oddly(aiohttp_client, socket_enabled):
     """Not Home Assistant's greeting, or the connection closed."""
     behaviour = {"mode": "hello"}

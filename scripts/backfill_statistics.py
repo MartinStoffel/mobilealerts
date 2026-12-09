@@ -85,7 +85,7 @@ REQUEST_TIMEOUT = 60  # a month page takes about 1 s and is about 1.3 MB
 
 # How long the cloud keeps data, as the web viewer's start page states. Only
 # where a device's page doesn't name its earliest date, and for estimates:
-# the pages say otherwise for some types (e.g. 18: since 2014)
+# the pages say otherwise for some types (e.g. 08 and 18: since 2014)
 STANDARD_DAYS = 90
 PRO_MONTHS = 18
 PRO_TYPES = frozenset({0x01, 0x08, 0x09, 0x0B, 0x0E})

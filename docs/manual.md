@@ -308,7 +308,7 @@ A **Statistics graph** card shows it without a helper, also for the time before:
 
 ## History from the MOBILE-ALERTS cloud
 
-The MOBILE-ALERTS cloud keeps your sensors' history for 90 days, for some sensors longer (the air pressure sensors since 2014). A separate script, `scripts/backfill_statistics.py`, compares it with Home Assistant's hourly statistics (rain too), shows which hours Home Assistant is missing, e.g. from before you set it up or while it wasn't running, and fills them in after asking. Make a backup first. See [Statistics from the MOBILE-ALERTS cloud](backfill.md).
+The MOBILE-ALERTS cloud keeps your sensors' history for 90 days, for some sensors longer (the air pressure sensors and rain gauges since 2014). A separate script, `scripts/backfill_statistics.py`, compares it with Home Assistant's hourly statistics (rain too), shows which hours Home Assistant is missing, e.g. from before you set it up or while it wasn't running, and fills them in after asking. Make a backup first. See [Statistics from the MOBILE-ALERTS cloud](backfill.md).
 
 ## YAML configuration (deprecated)
 

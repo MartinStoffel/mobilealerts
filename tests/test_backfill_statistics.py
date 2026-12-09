@@ -1045,7 +1045,7 @@ async def test_compare_rain():
             rows={
                 page + timedelta(minutes=minutes): [cell]
                 for minutes, cell in (
-                    (0, "10,1 mm"),  # the first: its hour (15:00) not compared
+                    (0, "10,1 mm"),  # the first: its hour (15:00) compared
                     (40, "10,3 mm"),
                     (100, "10,6 mm"),
                     (35000, "11,1 mm"),  # October (e.g. today's page): not read
@@ -1071,8 +1071,9 @@ async def test_compare_rain():
     report.tolerances = {"mm": 0.3, "flips": 1.0}
     report.offset = timedelta(hours=1)
     report.entities = [rain, flips, broken, broken_flips]
+    # From the first message's hour: its total at the hour's end is exact
     start, end = (
-        datetime(2026, 9, 7, 16, tzinfo=UTC),
+        datetime(2026, 9, 7, 15, tzinfo=UTC),
         datetime(2026, 9, 30, 23, tzinfo=UTC),
     )
     own = {
@@ -1085,7 +1086,14 @@ async def test_compare_rain():
         "state": 11.094,
         "sum": 6.0,
     }
-    hass = _HomeAssistant({"sensor.rain": [own, later], "sensor.broken_rain": [own]})
+    first = {  # the first message's hour
+        "start": datetime(2026, 9, 7, 15, tzinfo=UTC).timestamp() * 1000,
+        "state": 10.062,
+        "sum": 4.5,
+    }
+    hass = _HomeAssistant(
+        {"sensor.rain": [first, own, later], "sensor.broken_rain": [own]}
+    )
 
     await backfill._async_compare(hass, report, devices, now)
 
@@ -1101,10 +1109,11 @@ async def test_compare_rain():
         (page + timedelta(minutes=40), 10.578, pytest.approx(0.516)),
     ]
     assert rain.covered == end
-    assert len(rain.ha_totals) == 2
+    assert len(rain.ha_totals) == 3
     hours = int((end - start).total_seconds() // 3600)
-    assert (rain.missing, rain.same, rain.differs, rain.ha_only) == (hours - 1, 1, 0, 0)
-    assert min(rain.missing_hours) == start
+    assert (rain.missing, rain.same, rain.differs, rain.ha_only) == (hours - 2, 2, 0, 0)
+    assert min(rain.missing_hours) == start + timedelta(hours=1)
+    assert report.compared == (start, end)
     assert (broken.missing, broken.same, broken.ha_only) == (0, 0, 1)
     # Home Assistant's hours to continue from: from the page's earliest date
     # (its midnight is 23:00 UTC), and its later hours too
@@ -1119,7 +1128,62 @@ async def test_compare_rain():
     }
     # If the page names none: from what the website states (90 days)
     assert hass.queries[2]["statistic_ids"] == ["sensor.broken_rain"]
-    assert hass.queries[2]["start_time"] == "2026-09-07T16:00:00+00:00"
+    assert hass.queries[2]["start_time"] == "2026-09-07T15:00:00+00:00"
+
+
+async def test_hours_compared_with_rain():
+    """Rain from its first message's hour, means from the first whole hour."""
+    now = datetime(2026, 12, 6, 15, 20, tzinfo=UTC)
+
+    async def compared(*devices, minutes=10, until=now):
+        """The hours compared, for devices with these (key, unit) pairs."""
+        report = backfill.Report(UTC, until, {})
+        report.tolerances = {"°C": 0.2, "mm": 0.3}
+        report.offset = timedelta(hours=1)
+        # The month on the page from 31 August, 23:00 UTC: the first message
+        # at 1 September, 00:30 UTC (page 01:30), then every `minutes`
+        rows = {
+            datetime(2026, 9, 1, 1, 30, tzinfo=UTC) + timedelta(minutes=minutes * n): [
+                "20,0 C",
+                "1,0 mm",
+            ]
+            for n in range(3)
+        }
+        pages = {}
+        for number, keys in enumerate(devices, 1):
+            device_id = f"0800CAFE000{number}"
+            entities = [
+                backfill.Entity(f"sensor.{key}_{number}", device_id, key, unit)
+                for key, unit in keys
+            ]
+            report.entities.extend(entities)
+            pages[device_id] = backfill.Device(
+                device_id,
+                device_id,
+                entities,
+                months=[date(2026, 9, 1)],
+                rows=rows,
+                columns=["Temperatur", "Regen"],
+                check=backfill.ColumnCheck({0: "t1", 1: "r"}, timedelta(hours=1), "ts"),
+            )
+        await backfill._async_compare(_HomeAssistant([]), report, pages, now)
+        return report.compared
+
+    rain, temperature = ("r", "mm"), ("t1", "°C")
+    begin = datetime(2026, 8, 31, 23, tzinfo=UTC)
+    first = datetime(2026, 9, 1, 0, tzinfo=UTC)
+    end = datetime(2026, 9, 30, 23, tzinfo=UTC)
+    # Data later than the range's start (beyond 6 send intervals)
+    assert await compared([rain]) == (first, end)
+    assert await compared([temperature]) == (first + timedelta(hours=1), end)
+    assert await compared([rain, temperature]) == (first, end)
+    assert await compared([temperature], [rain]) == (first, end)
+    # Data from the range's start (within 6 send intervals): means from it
+    assert await compared([rain], minutes=30) == (first, end)
+    assert await compared([temperature], minutes=30) == (begin, end)
+    assert await compared([rain, temperature], minutes=30) == (begin, end)
+    # Until the month's first hour: the rain hour, nothing after it
+    assert await compared([rain, temperature], until=first) == (first, first)
 
 
 async def test_hours_compared():

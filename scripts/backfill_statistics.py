@@ -11,8 +11,8 @@ What it does:
    metadata and their hourly statistics.
 2. Reads the web viewer (https://measurements.mobile-alerts.eu) with the phone
    ID: the overview, then per device its page and one page per month, back
-   to the earliest date its page offers (90 days for most sensors, since
-   2014 for some) and to the first month without data.
+   to the first month without data (or to --from): also before the earliest
+   date its page offers (90 days for most sensors, since 2014 for some).
 3. Finds the columns and the page's time offset by looking for the device's
    last reading from the documented API among the rows.
 4. Computes hourly mean, min and max the way Home Assistant does (for rain:
@@ -1323,28 +1323,26 @@ async def _async_read_device(
     """A device's page, its months and the column check; why it's left out."""
     if not _months(device.device_id, measurement, options, now, EARLIEST):
         return "no data in the range"
-    # As a browser: the device's page first (today), then the months back
-    # to the earliest date the page offers (as stated, if it names none)
+    # As a browser: the device's page first (today), then the months back.
+    # Not only as far as the page offers (its earliest date is only reported):
+    # to the first month without data, except the newest (a month that has
+    # just begun); with --from, every month back to it
     tables = [await viewer.async_device_page(overview, device.device_id)]
     device.earliest = tables[0].earliest
-    earliest = (
-        device.earliest.date()
-        if device.earliest
-        else oldest_month(device.device_id, now)
-    )
-    months = _months(device.device_id, measurement, options, now, earliest)
+    months = _months(device.device_id, measurement, options, now, EARLIEST)
     estimate = _estimate(device.device_id, measurement, options, now)
     device.months = []
-    found = False
     for month in months:
         if len(device.months) >= estimate:
             viewer.planned += 1
         tables.append(await viewer.async_month(overview, device.device_id, month))
         device.months.append(month)
-        if _has_data(tables[-1], month):
-            found = True
-        elif found and options.first_month is None:
-            break  # before the sensor sent (a page may offer years more)
+        if (
+            options.first_month is None
+            and len(device.months) > 1
+            and not _has_data(tables[-1], month)
+        ):
+            break  # before the sensor sent (or a month it didn't)
     viewer.planned -= max(0, estimate - len(device.months))
     if not device.months:
         return "no data in the range"
@@ -1431,10 +1429,15 @@ def _months(
 def _estimate(
     device_id: str, measurement: dict[str, Any], options: Options, now: datetime
 ) -> int:
-    """The number of months to read of a device, by what the website states."""
-    return len(
-        _months(device_id, measurement, options, now, oldest_month(device_id, now))
-    )
+    """The months to read of a device: with --from, all back to it.
+
+    Without: as the website states, and the month before, without data, that
+    ends the reading.
+    """
+    if options.first_month:
+        return len(_months(device_id, measurement, options, now, EARLIEST))
+    stated = _months(device_id, measurement, options, now, oldest_month(device_id, now))
+    return len(stated) + 1
 
 
 def _skip(report: Report, devices: dict[str, Device], device_id: str, why: str) -> None:

@@ -584,9 +584,9 @@ Check:
    - Import with `y`. A **Statistics graph** card with both entities, stat type *Change*, chart type *Bar*, period *Day*, last month and this → 2.064 mm and 8 flips each full day, also before the device was added, and no jump on the day Home Assistant's own hours begin. With period *Hour*: 0.258 mm in the hours that start at 0:00, 3:00, … UTC, 0 otherwise.
    - Run it again → *Nothing to import.*
 8. **How far back.** Add the voltage monitor `180005AC99E7` (type 18) and wait 3 hours or more; then run it with `--device 180005AC99E7`, without `--from`, and answer `n`.
-   - The progress: its page, then the months newest first, from this one back to the month before the one 120 days ago. That's more than the start's estimate (*Website: 1 sensor, N requests*, by the stated 90 days). The oldest has no data, and the script stops there instead of going on to 2014.
+   - The progress: its page, then the months newest first, from this one back to the month before the one 120 days ago. That's more than the start's estimate (*Website: 1 sensor, N requests*, by the stated 90 days and one month more). The oldest has no data, and the script stops there instead of going on to 2014.
    - The report: *… messages from <120 days ago>, <the oldest month read> to <this month>, none in <the oldest month read>; the website from 2014-01-01*; hours from the first whole hour after the oldest message, mostly *missing*.
-   - With `--device 030005AC99E8` (type 03) instead → *the website from <90 days ago>*, months back to that one, none older.
+   - With `--device 030005AC99E8` (type 03) instead → *the website from <90 days ago>*, months back to the one before that date's month, *none in <that month>*: the script looks one month further back than the page offers.
 
 ---
 
@@ -655,7 +655,7 @@ Start with `bash scripts/start-ha.sh` → **2** (real cloud), Enter at the poll 
    - **Overwrite** (with a month where hours differ, e.g. the month Home Assistant started): add `--overwrite` → the report's *To import* and the question name the hours that differ; `y` → *…, N of them overwritten.* A run after it → *differs* 0.
    - **Rain:** the rain gauge's *Rain Quantity Total* and *Rain Counter Total* are compared too (`Regen -> …` lists both), from the hour of the gauge's oldest message: with `--device` and the gauge's ID alone, *Hours from* is that hour. After the import, a **Statistics graph** card with them, stat type *Change*, chart type *Bar*, period *Day* → the days before Home Assistant had the gauge show rain where the app's history does, and the day its own hours begin has no jump.
 3. The website's **Aktionslog** (menu after entering the phone ID): no new entry for the run (December 2026: 7 runs, none listed).
-4. **How far back,** without `--from`: `--device` with your air pressure sensor (type 18, its ID starts with 18) and one of type 03 → per sensor *the website from …*: 2014-01-01 for type 18 (and for the rain gauge, type 08), 90 days back for type 03 (December 2026). Type 18: the months back to the first without data, then *none in …*; its oldest message is where its data on the website starts. Answer `n`.
+4. **How far back,** without `--from`: `--device` with your air pressure sensor (type 18, its ID starts with 18) and one of type 03 → per sensor *the website from …*: 2014-01-01 for type 18 (and for the rain gauge, type 08), 90 days back for type 03 (December 2026). Each sensor: the months back to the first without data, then *none in …*; its oldest message is where its data on the website starts. For type 03 that's the month before its page's earliest date (the website had nothing older in December 2026). Answer `n`.
 4. Don't post the output publicly: it holds your entity IDs and sensor names.
 
 ---

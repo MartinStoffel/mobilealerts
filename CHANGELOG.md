@@ -20,7 +20,7 @@ New, optional: **local gateway mode**. Your MOBILE-ALERTS gateway (MA10000) send
 - **change**: In Home Assistant the integration is called **MOBILE-ALERTS**: the integration, the entry, the manufacturer of the devices, the entities' attribution, all texts, the log messages and the documentation. An entry still called "MOBILE-ALERTS" is renamed at the start; a name you gave it stays.
 - **change**: The entry's page no longer shows **Add entry**: there is only one MOBILE-ALERTS entry, and the button only said that it was already set up. A leftover entry of another integration with the same name (ha_mobilealerts) now has to be deleted before MOBILE-ALERTS can be added; its repair notice says so.
 
-Also new, separate from the integration: **`scripts/backfill_statistics.py`** fills in Home Assistant's hourly statistics from the history the MOBILE-ALERTS cloud keeps (90 days, or as far back as a sensor's page on the website offers). See [Statistics from the MOBILE-ALERTS cloud](docs/backfill.md).
+Also new, separate from the integration: **`scripts/backfill_statistics.py`** fills in Home Assistant's hourly statistics from the history the MOBILE-ALERTS cloud keeps (back to where each sensor's data there ends: 90 days for most sensors, years for some). See [Statistics from the MOBILE-ALERTS cloud](docs/backfill.md).
 
 - **feat**: A report first: per entity the hours Home Assistant is missing, those that are the same and those that differ, with the largest differences. It reads the MOBILE-ALERTS website as a browser would, one request at a time, and stops at the first refusal.
 - **feat**: Imports the missing hours after asking (`--yes` without asking); `--overwrite` also replaces the hours that differ. Make a backup first: an import can't be undone.

@@ -1445,12 +1445,12 @@ class _Pages:
 
 
 async def test_months_back_to_the_first_without_data():
-    """Back to the page's earliest date; before it, to the first empty month."""
+    """Back to the first month without data, also before the page's earliest date."""
     now = datetime(2026, 11, 3, 15, tzinfo=UTC)
     row = ["21,3 C", "45,0%", "-2,5 C", "88,0%"]
     today = _table([("03.11.2026 14:04:20", row)])
     today.earliest = datetime(2014, 1, 1, tzinfo=UTC)  # as the type 18 pages
-    nov, oct, sep, aug, jul = (date(2026, month, 1) for month in (11, 10, 9, 8, 7))
+    nov, oct, sep, aug, jul, jun = (date(2026, month, 1) for month in range(11, 5, -1))
     months = {
         nov: backfill.Table(list(STATION), []),  # nothing yet this month
         oct: _table([("10.10.2026 10:00:00", row)]),
@@ -1460,7 +1460,8 @@ async def test_months_back_to_the_first_without_data():
     }
     options = backfill.Options("", "", "")
     pages = _Pages(today, months)
-    pages.planned = 1 + 4  # announced: today and 90 days back (August)
+    # Announced: today, 90 days back (August) and the month before it
+    pages.planned = 1 + 5
     device = backfill.Device("1800CAFE0001", "Barometer", [])
 
     assert (
@@ -1476,33 +1477,34 @@ async def test_months_back_to_the_first_without_data():
     assert pages.planned == len(pages.read)
 
     # --from: every month back to it, beyond the estimate too
-    options = backfill.Options("", "", "", first_month=jul)
+    options = backfill.Options("", "", "", first_month=jun)
     pages = _Pages(today, months)
-    pages.planned = 1 + 4
+    pages.planned = 1 + 6
     await backfill._async_read_device(pages, None, device, MEASUREMENT, options, now)
-    assert pages.read == ["today", nov, oct, sep, aug, jul]
-    assert device.oldest_month_empty is False
+    assert pages.read == ["today", nov, oct, sep, aug, jul, jun]
+    assert device.oldest_month_empty is True
     assert pages.planned == len(pages.read)
 
-    # Never before the page's earliest date ...
-    today.earliest = datetime(2026, 10, 15, tzinfo=UTC)
+    # Before the page's earliest date too, to the first month without data
+    months[sep] = _table([("10.09.2026 10:00:00", row)])
+    for earliest in (datetime(2026, 10, 15, tzinfo=UTC), None):
+        today.earliest = earliest
+        pages = _Pages(today, months)
+        pages.planned = 1 + 5
+        await backfill._async_read_device(
+            pages, None, device, MEASUREMENT, backfill.Options("", "", ""), now
+        )
+        assert pages.read == ["today", nov, oct, sep, aug, jul, jun]
+        assert (device.oldest_month_empty, device.earliest) == (True, earliest)
+        assert pages.planned == len(pages.read)
+
+    # Only the newest month may be empty: --to before the data, not on to 2014
+    del months[aug], months[jul]
+    later = backfill.Options("", "", "", last_month=aug)
     pages = _Pages(today, months)
-    await backfill._async_read_device(pages, None, device, MEASUREMENT, options, now)
-    assert pages.read == ["today", nov, oct]
-    # ... nor, if the page names none, before what the website states
-    today.earliest = None
-    pages = _Pages(today, months)
-    await backfill._async_read_device(pages, None, device, MEASUREMENT, options, now)
-    assert pages.read == ["today", nov, oct, sep, aug]
-    # The months' pages before the earliest date: none to read
-    later = backfill.Options("", "", "", last_month=sep)
-    today.earliest = datetime(2026, 10, 15, tzinfo=UTC)
-    pages = _Pages(today, months)
-    assert (
-        await backfill._async_read_device(pages, None, device, MEASUREMENT, later, now)
-        == "no data in the range"
-    )
-    assert pages.read == ["today"]
+    await backfill._async_read_device(pages, None, device, MEASUREMENT, later, now)
+    assert pages.read[:3] == ["today", aug, jul]
+    assert device.months == [aug, jul]
 
 
 async def test_months_from_the_mocks_pages(mock_api):
@@ -1531,9 +1533,11 @@ async def test_months_from_the_mocks_pages(mock_api):
     standard, unlimited = devices.values()
     earliest = mock_api.viewer_earliest("030005AC99E8")
     assert standard.earliest == earliest
+    # The month before the earliest date's too, to find it without data
     assert standard.months == backfill.months_between(
-        earliest.date().replace(day=1), this_month
+        backfill.months_before(earliest.date().replace(day=1), 1), this_month
     )
+    assert standard.oldest_month_empty
     first = min(standard.rows)
     assert earliest <= first < earliest + timedelta(seconds=mock_api.history_period)
 

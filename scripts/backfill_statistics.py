@@ -23,8 +23,8 @@ What it does:
    also the hours that differ, replacing Home Assistant's.
 
 The web viewer is a website, not an API. It answers only browsers, so the
-requests carry one fixed browser identity, one at a time and at most one every
-3 seconds (--pause), however fast the website answers. At the first refusal
+requests carry one fixed browser identity, one at a time and at most one a
+second (--pause), however fast the website answers. At the first refusal
 (HTTP 403 or 429) no more requests are sent, and what was read before is
 compared; at a changed page or another error the run stops. No workarounds.
 The cloud logs the overview query in the app's action log (one entry per run).
@@ -84,7 +84,7 @@ BROWSER_HEADERS = {
     "Accept-Language": "de-DE,de;q=0.8,en;q=0.5",
 }
 
-PAUSE = 3.0  # seconds from one website request's start to the next's
+PAUSE = 1.0  # seconds from one website request's start to the next's
 REQUEST_TIMEOUT = 60  # a month page takes about 1 s and is about 1.3 MB
 
 # How long the cloud keeps data, as the web viewer's start page states. Only

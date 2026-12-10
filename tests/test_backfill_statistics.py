@@ -2986,7 +2986,7 @@ def test_arguments():
     assert arguments.devices == ["0300CAFE0001"]
     assert dict(arguments.tolerance) == {"°C": 0.3, "%": 2.0, "°": 15.0}
     assert arguments.pause == 2.0
-    assert backfill.parse_arguments([]).pause == 3.0
+    assert backfill.parse_arguments([]).pause == 1.0
     for wrong in (
         ["--from", "11/2026"],
         ["--device", "kitchen"],

@@ -58,7 +58,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 | `--url` | Home Assistant's address (default `http://homeassistant.local:8123`) |
 | `--from 2026-09`, `--to 2026-11` | Only these months (default: back to the first month without data). With `--from`, every month back to it is read, also after one without data |
 | `--device 0300…` | Only this sensor; repeat it for several |
-| `--pause 5` | Seconds from one request to the website to the next (default 3, at least 1) |
+| `--pause 5` | Seconds from one request to the website to the next (default 1, at least 1) |
 | `--tolerance C=0.3` | When an hour counts as the same: units `C`, `%`, `hPa`, `ppm`, `m/s`, `deg`, `mm`, `flips` (defaults 0.2, 1, 0.3, 10, 0.3, 10, 0.3, 1) |
 | `--overwrite` | Also replace the hours that differ with the cloud's |
 | `--yes` | Import without asking |
@@ -77,7 +77,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
    - then each sensor's page;
    - then one page per month and sensor, newest first, in turns: every sensor's newest month, then every sensor's next one, and so on, so the requests for one sensor are spread over the run. Each sensor until its first month without data (its newest may be empty, e.g. on the 1st), also before the earliest date its page offers.
 
-   One request every 3 seconds, counted from one request's start to the next, so quick answers don't make it faster: about 5 minutes for 17 sensors with 90 days each, about 2 minutes for one month. A sensor with years of data takes one request per month of it, e.g. 60 for 5 years.
+   At most one request a second, counted from one request's start to the next, so quick answers don't make it faster; a month page takes about a second to come: about 2–3 minutes for 17 sensors with 90 days each, about a minute for one month. A sensor with years of data takes one request per month of it, e.g. 60 for 5 years.
 4. **Checks each sensor's page:** it looks for the API's last reading among the rows. That shows which column holds which value, and the time offset the website uses for its times. A sensor whose last reading isn't found is left out.
 5. **Computes the hourly mean, min and max** the way Home Assistant does, and compares them with Home Assistant's hours. For rain: the total at each hour's end.
 6. **Imports the missing hours** (with `--overwrite` also those that differ), if you say so: in the unit of Home Assistant's statistics for that entity (e.g. km/h), with Home Assistant's own settings for it, which stay unchanged. Home Assistant writes them within seconds.
@@ -138,7 +138,7 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 ## The website
 
 - The website is a website, not an interface for programs: it can change or go away, and the script then stops. It answers only browsers, so the script identifies as one fixed browser, as the integration's **Choose from your phone ID** does.
-- The script sends one request at a time, at most one every 3 seconds (`--pause`). After the first refusal (HTTP 403 or 429) it sends no more and doesn't try again in other ways; it compares what it read before (see [The report](#the-report)). At a changed page it stops.
+- The script sends one request at a time, at most one a second (`--pause`). After the first refusal (HTTP 403 or 429) it sends no more and doesn't try again in other ways; it compares what it read before (see [The report](#the-report)). At a changed page it stops.
 - **How much the website allows** it doesn't say. In December 2026 it refused once after 65 requests in about 80 seconds (then still one every second), 58 of them for one sensor: a rain gauge's years. A few minutes later it answered again. Runs from two Home Assistant instances with the same phone ID count together: run one at a time. For years of one sensor, read them in parts, e.g. a year per run (`--device …`, `--from 2025-01 --to 2025-12`), with a break in between.
 - **Its times** are UTC+01:00 all year, also in summer: in October 2026 they ran on through the end of summer time without a repeated hour. The script takes the offset from the API's last reading, so it would notice a change.
 - The website's **Aktionslog** (action log) doesn't list the script's runs: tested in December 2026 with 7 runs, none appeared. It seems to list only the app's own queries.

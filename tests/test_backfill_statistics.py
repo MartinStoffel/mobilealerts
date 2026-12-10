@@ -779,14 +779,33 @@ def test_compare():
     assert entity.differences == [(_at(120), cloud[_at(120)], ha[_at(120)])]
 
 
+class _Clock:
+    """A clock that moves only when slept on, or when told to."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.pauses: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.pauses.append(seconds)
+        self.now += seconds
+
+
 class _Session:
     """Records the requests; answers each with an empty device page."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: _Clock | None = None, durations=()) -> None:
         self.calls: list[tuple[str, str, dict]] = []
+        self.clock = clock
+        self.durations = list(durations)  # how long each answer takes
 
     def request(self, method: str, url: str, **kwargs):
         self.calls.append((method, url, kwargs))
+        if self.clock is not None:
+            self.clock.now += self.durations.pop(0)
         return self
 
     async def __aenter__(self):
@@ -826,6 +845,23 @@ async def test_month_form():
     assert kwargs["headers"]["Referer"] == (
         "https://viewer.example/Home/MeasurementDetails"
     )
+
+
+async def test_requests_start_to_start():
+    """At most one request every `pause` s, however fast the answers come."""
+    clock = _Clock()
+    session = _Session(clock, [1.0, 0.5, 4.0, 0.0])
+    viewer = backfill.WebViewer(
+        session, "https://viewer.example/", 3.0, clock.sleep, clock=clock
+    )
+    overview = backfill.Overview({"0300CAFE0001": "x"}, "vendor", "bundle")
+
+    for _ in range(4):
+        await viewer.async_device_page(overview, "0300CAFE0001")
+
+    # Started at 0, 3 and 6 s; the third answer took 4 s: the fourth at once
+    assert clock.pauses == [2.0, 2.5]
+    assert clock.now == 10.0
 
 
 async def test_months_end_with_the_last_reading(mock_api):
@@ -1351,7 +1387,14 @@ async def test_page_without_the_reading(mock_api, monkeypatch):
     )
     async with backfill.aiohttp.ClientSession() as session:
         await backfill._async_read_website(
-            session, options, report, devices, now, backfill.asyncio.sleep, print
+            session,
+            options,
+            report,
+            devices,
+            now,
+            backfill.asyncio.sleep,
+            print,
+            backfill.monotonic,
         )
 
     ((device, measurement),) = report.unchecked
@@ -1643,7 +1686,14 @@ async def test_left_out_without_a_page_for_bug_reports(mock_api, monkeypatch):
     )
     async with backfill.aiohttp.ClientSession() as session:
         await backfill._async_read_website(
-            session, options, report, devices, now, backfill.asyncio.sleep, print
+            session,
+            options,
+            report,
+            devices,
+            now,
+            backfill.asyncio.sleep,
+            print,
+            backfill.monotonic,
         )
 
     assert report.skipped == ["sensor.kitchen: its pages have different columns"]
@@ -1676,6 +1726,7 @@ async def test_nothing_in_the_range(mock_api):
             now,
             backfill.asyncio.sleep,
             messages.append,
+            backfill.monotonic,
         )
 
     assert (devices, report.requests) == ({}, 2)
@@ -1709,6 +1760,7 @@ async def test_website_shows_nothing(mock_api, monkeypatch):
             dt_util.utcnow(),
             backfill.asyncio.sleep,
             messages.append,
+            backfill.monotonic,
         )
     backfill._apply_offset(report, devices)
 
@@ -1899,13 +1951,12 @@ def test_browser_identity_is_the_add_dialogs():
 
 async def test_website_requests(mock_api):
     """As a browser: start page, overview, device page, month; paced."""
-    pauses = []
-
-    async def sleep(seconds):
-        pauses.append(seconds)
+    clock = _Clock()
 
     async with backfill.aiohttp.ClientSession() as session:
-        viewer = backfill.WebViewer(session, web_viewer.WEB_URL, 3.0, sleep)
+        viewer = backfill.WebViewer(
+            session, web_viewer.WEB_URL, 3.0, clock.sleep, clock=clock
+        )
         overview = await viewer.async_overview(VIEWER_PHONE_ID)
         today = await viewer.async_device_page(overview, "090005AC99E2")
         month = (dt_util.utcnow().date().replace(day=1) - timedelta(days=1)).replace(
@@ -1913,7 +1964,7 @@ async def test_website_requests(mock_api):
         )
         table = await viewer.async_month(overview, "090005AC99E2", month)
 
-    assert pauses == [3.0, 3.0, 3.0]
+    assert clock.pauses == [3.0, 3.0, 3.0]
     assert [
         (entry["method"], entry["path"], entry["browser"])
         for entry in mock_api.state.web_requests
@@ -2233,7 +2284,7 @@ async def test_report(
         pause=2.0,
     )
     report = await backfill.async_report(
-        options, now=now, sleep=sleep, progress=messages.append
+        options, now=now, sleep=sleep, progress=messages.append, clock=lambda: 0.0
     )
 
     results = {
@@ -2271,7 +2322,7 @@ async def test_report(
         "Website 2/2: sensor overview",
         "  Alte Station: left out, the API has no reading",
         "  sensor.neighbour_temperature: left out, not on this phone ID",
-        "Website: 2 sensors, 4 requests, one every 2 s (about 12 s)",
+        "Website: 2 sensors, 4 requests, one every 2 s (about 8 s)",
         "Website 3/6: Küche, today's page",
         f"Website 4/6: Küche, {month:%Y-%m}",
         f"  Küche: {len(kitchen.rows)} messages",
@@ -2706,7 +2757,7 @@ def test_arguments():
     assert arguments.devices == ["0300CAFE0001"]
     assert dict(arguments.tolerance) == {"°C": 0.3, "%": 2.0, "°": 15.0}
     assert arguments.pause == 2.0
-    assert backfill.parse_arguments([]).pause == 1.0
+    assert backfill.parse_arguments([]).pause == 3.0
     for wrong in (
         ["--from", "11/2026"],
         ["--device", "kitchen"],

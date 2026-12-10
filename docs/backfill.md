@@ -58,7 +58,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 | `--url` | Home Assistant's address (default `http://homeassistant.local:8123`) |
 | `--from 2026-09`, `--to 2026-11` | Only these months (default: everything the website offers, back to the first month without data). With `--from`, every month back to it is read, also after one without data |
 | `--device 0300…` | Only this sensor; repeat it for several |
-| `--pause 5` | Seconds between two requests to the website (default 1, at least 1) |
+| `--pause 5` | Seconds from one request to the website to the next (default 3, at least 1) |
 | `--tolerance C=0.3` | When an hour counts as the same: units `C`, `%`, `hPa`, `ppm`, `m/s`, `deg`, `mm`, `flips` (defaults 0.2, 1, 0.3, 10, 0.3, 10, 0.3, 1) |
 | `--overwrite` | Also replace the hours that differ with the cloud's |
 | `--yes` | Import without asking |
@@ -76,7 +76,7 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
    - the sensor overview of your phone ID;
    - then, per sensor, its page and one page per month, newest first: back to the earliest date its page offers, and only until the first month without data (after one with data).
 
-   One request every 1–2 seconds: 3–5 minutes for 17 sensors with 90 days each, 1–2 minutes for one month. A sensor whose page goes back to 2014 takes one more request per month of its data.
+   One request every 3 seconds, counted from one request's start to the next, so quick answers don't make it faster: about 5 minutes for 17 sensors with 90 days each, about 2 minutes for one month. A sensor whose page goes back to 2014 takes one more request per month of its data.
 4. **Checks each sensor's page:** it looks for the API's last reading among the rows. That shows which column holds which value, and the time offset the website uses for its times. A sensor whose last reading isn't found is left out.
 5. **Computes the hourly mean, min and max** the way Home Assistant does, and compares them with Home Assistant's hours. For rain: the total at each hour's end.
 6. **Imports the missing hours** (with `--overwrite` also those that differ), if you say so: in the unit of Home Assistant's statistics for that entity (e.g. km/h), with Home Assistant's own settings for it, which stay unchanged. Home Assistant writes them within seconds.
@@ -136,7 +136,7 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 ## The website
 
 - The website is a website, not an interface for programs: it can change or go away, and the script then stops. It answers only browsers, so the script identifies as one fixed browser, as the integration's **Choose from your phone ID** does.
-- The script sends one request at a time, with a pause. It stops at the first refusal (HTTP 403 or 429) or changed page, and doesn't try again in other ways.
+- The script sends one request at a time, at most one every 3 seconds (`--pause`). It stops at the first refusal (HTTP 403 or 429) or changed page, and doesn't try again in other ways.
 - **Its times** are UTC+01:00 all year, also in summer: in October 2026 they ran on through the end of summer time without a repeated hour. The script takes the offset from the API's last reading, so it would notice a change.
 - The website's **Aktionslog** (action log) doesn't list the script's runs: tested in December 2026 with 7 runs, none appeared. It seems to list only the app's own queries.
 - What the cloud never received (e.g. while your gateway had no connection) can't be filled from it.

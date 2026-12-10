@@ -23,7 +23,8 @@ What it does:
    also the hours that differ, replacing Home Assistant's.
 
 The web viewer is a website, not an API. It answers only browsers, so the
-requests carry one fixed browser identity, one at a time with a pause. The run
+requests carry one fixed browser identity, one at a time and at most one every
+3 seconds (--pause), however fast the website answers. The run
 stops at the first refusal (HTTP 403 or 429) or changed page: no workarounds.
 The cloud logs the overview query in the app's action log (one entry per run).
 
@@ -54,6 +55,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from html.parser import HTMLParser
+from time import monotonic
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -80,7 +82,7 @@ BROWSER_HEADERS = {
     "Accept-Language": "de-DE,de;q=0.8,en;q=0.5",
 }
 
-PAUSE = 1.0  # seconds between two website requests
+PAUSE = 3.0  # seconds from one website request's start to the next's
 REQUEST_TIMEOUT = 60  # a month page takes about 1 s and is about 1.3 MB
 
 # How long the cloud keeps data, as the web viewer's start page states. Only
@@ -554,7 +556,7 @@ def _duration(seconds: float) -> str:
 
 
 class WebViewer:
-    """The web viewer, one request at a time with a pause in between."""
+    """The web viewer, one request at a time, at most one every `pause` seconds."""
 
     def __init__(
         self,
@@ -563,6 +565,7 @@ class WebViewer:
         pause: float = PAUSE,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         progress: Callable[[str], None] = _quiet,
+        clock: Callable[[], float] = monotonic,
     ) -> None:
         """Use a session of its own (cookies), for the website only."""
         self._session = session
@@ -570,6 +573,8 @@ class WebViewer:
         self._pause = pause
         self._sleep = sleep
         self._progress = progress
+        self._clock = clock
+        self._started: float | None = None  # the last request's start
         self.requests = 0
         self.planned = 0  # requests of the whole run, as far as known
 
@@ -583,8 +588,13 @@ class WebViewer:
         data: dict[str, str] | None = None,
         referer: str | None = None,
     ) -> str:
-        if self.requests:
-            await self._sleep(self._pause)
+        # From start to start: quick answers (e.g. a month with few
+        # messages) don't make the requests come faster
+        if self._started is not None:
+            wait = self._started + self._pause - self._clock()
+            if wait > 0:
+                await self._sleep(wait)
+        self._started = self._clock()
         self.requests += 1
         self._progress(f"Website {self.requests}/{self.planned}: {label}")
         headers = dict(BROWSER_HEADERS)
@@ -1124,6 +1134,7 @@ async def async_report(
     now: datetime | None = None,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     progress: Callable[[str], None] = _quiet,
+    clock: Callable[[], float] = monotonic,
 ) -> Report:
     """Compare the cloud's history with Home Assistant's statistics.
 
@@ -1146,7 +1157,7 @@ async def async_report(
         )
         if devices:
             await _async_read_website(
-                session, options, report, devices, now, sleep, progress
+                session, options, report, devices, now, sleep, progress, clock
             )
             _apply_offset(report, devices)
         if devices:
@@ -1243,6 +1254,7 @@ async def _async_read_website(
     now: datetime,
     sleep: Callable[[float], Awaitable[Any]],
     progress: Callable[[str], None],
+    clock: Callable[[], float],
 ) -> None:
     """The overview, then per device its page and its months."""
     progress(f"API: last readings of {_count(len(devices), 'sensor')}")
@@ -1250,7 +1262,9 @@ async def _async_read_website(
         session, options.api_url, list(devices)
     )
     async with aiohttp.ClientSession() as web_session:
-        viewer = WebViewer(web_session, options.web_url, options.pause, sleep, progress)
+        viewer = WebViewer(
+            web_session, options.web_url, options.pause, sleep, progress, clock
+        )
         viewer.planned = 2
         try:
             overview = await viewer.async_overview(options.phone_id)
@@ -1280,7 +1294,8 @@ async def _async_read_website(
                     f"Website: {_count(len(to_read), 'sensor')},"
                     f" {_count(remaining, 'request')}, one every"
                     f" {options.pause:g} s (about"
-                    f" {_duration(remaining * (options.pause + 1))})"
+                    # A month page takes about 1 s to come
+                    f" {_duration(remaining * max(options.pause, 1))})"
                 )
             for device, measurement in to_read:
                 why = await _async_read_device(
@@ -2081,7 +2096,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--pause",
         type=float,
         default=PAUSE,
-        help=f"seconds between website requests (default {PAUSE:g}, at least 1)",
+        help=(
+            f"seconds from one website request to the next (default {PAUSE:g},"
+            " at least 1)"
+        ),
     )
     parser.add_argument(
         "--tolerance",

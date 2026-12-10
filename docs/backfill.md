@@ -92,11 +92,12 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 
 With `--overwrite`, the hours that differ get the cloud's values; hours within the tolerance stay Home Assistant's. Use it where the cloud has the better data, e.g.:
 
+- hours Home Assistant wasn't running: when it starts again, it fills them with its last value. The report lists the hours that differ where Home Assistant held one value (see [The report](#the-report)); if those are all of them, `--overwrite` replaces only such hours;
 - hours Home Assistant ran only partly (the hour it started or stopped);
 - hours with cloud polling, where Home Assistant noted values up to 10 minutes late or missed some (a wind sensor that sends every 7 minutes);
 - wind direction, to replace Home Assistant's arithmetic means with angle means.
 
-Overwritten rain hours continue Home Assistant's sum from the hour before them, as missing ones do.
+Overwritten rain hours continue Home Assistant's sum from the hour before them, as missing ones do. Home Assistant's own hour after them keeps its sum, so it needs the new total too, or its rain would go below 0. Right after Home Assistant wasn't running, it doesn't have it yet: its hours from then on still have the old total, and the script compares them only 2 hours later. Then `--overwrite` leaves that entity's hours that differ as they are, and the report says from when that hour is compared; its missing hours are imported. Rain below 0 by more than rounding counts, one flip too.
 
 The cloud's hour isn't always the better one: if the cloud missed messages that Home Assistant got (e.g. through the local gateway while the cloud couldn't be reached), the hour is less complete there. Look at the report's largest differences first; `--device`, `--from` and `--to` limit what's overwritten. Home Assistant's 5-minute statistics of the last 10 days and its detailed history keep its own values.
 
@@ -128,8 +129,10 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 - **Largest differences:** the 10 hours that differ most, with both values. Hours can differ for these reasons:
   - Home Assistant notes a value when it arrives. With cloud polling that's up to 10 minutes after it was measured; the cloud has the time it was measured.
   - With cloud polling, Home Assistant sees only the newest message every 10 minutes. A sensor that sends more often, e.g. the wind sensor every 7 minutes, has messages Home Assistant never gets.
-  - Home Assistant wasn't running for part of the hour.
+  - Home Assistant wasn't running for part of the hour, or for all of it: then it fills the hour with its last value when it starts again.
   - After an outage of local gateway mode, Home Assistant got only each sensor's newest message.
+- **Hours that differ where Home Assistant held one value:** periods in which Home Assistant's hours had one value all through (min = max; rain: the same total as the hour before), each with its hours and entities, the newest 10. The last line says how many of all hours that differ they are. Usually Home Assistant wasn't running then; `--overwrite` replaces them with the cloud's (see [Overwriting hours that differ](#overwriting-hours-that-differ)).
+- *--overwrite leaves the hours that differ of these entities as they are*: rain entities whose overwritten hours would make one of Home Assistant's later hours negative, with that hour, its rain then, Home Assistant's total there and the cloud's before. *That hour is compared from …: run again then.*: it's one of the last 2 hours, not compared yet. *That hour is after the months read (--to)*: read on to its month.
 - **Units:** the hours are compared in the cloud's units (°C, %, hPa, ppm, m/s, mm). If Home Assistant keeps an entity's statistics in another unit, e.g. wind speed in km/h (its default in the metric system) or temperatures in °F, Home Assistant converts them for the comparison; the report names those entities. Beaufort has no fixed conversion: such entities are left out.
 - **Wind direction:** the website shows it as a word ("Nordost", "Norden"); the script turns it into degrees (45°) and averages the angles as Home Assistant does for angles: 350° and 10° make 0° (north), not 180°. The integration's *Wind Direction (Degrees)* entity has ordinary statistics, so Home Assistant's own hours for it are arithmetic means: hours with wind around north differ, and the cloud's are the right ones there. Imported hours are the angle means.
 - **Left out:** entities and why (see [Troubleshooting](#troubleshooting)).

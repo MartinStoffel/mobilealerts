@@ -25,6 +25,7 @@ Also new, separate from the integration: **`scripts/backfill_statistics.py`** fi
 - **feat**: A report first: per entity the hours Home Assistant is missing, those that are the same and those that differ, with the largest differences. It reads the MOBILE-ALERTS website as a browser would, one request at a time and at most one a second, the sensors' months in turns. After the first refusal it sends no more requests, compares what it read before, and shows the command to read on later.
 - **feat**: Imports the missing hours after asking (`--yes` without asking); `--overwrite` also replaces the hours that differ. Make a backup first: an import can't be undone.
 - **feat**: Temperature, humidity, air pressure, CO2, wind speed and gusts, wind direction (averaged as angles), and rain (the totals, with sums that continue Home Assistant's), in the unit Home Assistant keeps each entity's statistics in.
+- **feat**: The report names the hours that differ where Home Assistant held one value, as it does for hours it wasn't running. `--overwrite` leaves a rain entity's hours that differ as they are while overwriting them would make a later hour's rain negative (right after Home Assistant started again), and says when to run again.
 - **feat**: The token and phone ID are never stored or printed.
 
 For developers:

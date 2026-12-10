@@ -686,6 +686,61 @@ def test_sum_rows_outside_the_clouds_totals():
     assert backfill.sum_rows(entity) == {_hour(14): (14.0, 298.0)}
 
 
+def test_held_hours():
+    """Hours that differ where Home Assistant held one value."""
+    entity = backfill.Entity("sensor.t", "0300CAFE0001", "t1", "°C")
+    entity.differences = [
+        (_hour(10), Stat(20.0, 19.5, 20.5), Stat(18.0, 18.0, 18.0)),  # held
+        (_hour(11), Stat(20.0, 19.5, 20.5), Stat(18.5, 18.0, 19.0)),  # its own
+    ]
+    assert backfill.held_hours(entity) == [_hour(10)]
+    # Rain: the same total as its hour before (none before 11:00; 13:00 rose)
+    rain = _rain(
+        {_hour(11): (10.0, 100.0), _hour(12): (10.0, 100.0), _hour(13): (11.0, 101.0)},
+        [],
+        differing=(_hour(11), _hour(12), _hour(13)),
+    )
+    assert backfill.held_hours(rain) == [_hour(12)]
+
+
+def test_overwrite_hold():
+    """Not to overwrite where Home Assistant's next hour would get rain below 0."""
+    # Home Assistant held 11 mm from 11:00 on (e.g. it wasn't running), also
+    # in its hour 14:00, not compared yet
+    entity = _rain(
+        {_hour(n): (11.0, 100.0) for n in (11, 12, 13)},
+        [_hour(10)],
+        differing=(_hour(12), _hour(13)),
+    )
+    entity.ha_recent = {_hour(14): (11.0, 100.0)}
+    hold = backfill.Hold(_hour(14), -2.0, 11.0, 13.0)
+    assert backfill.overwrite_hold(entity) == hold
+    # Its 14:00 with the new total; or below 0 by rounding (not one flip)
+    entity.ha_recent = {_hour(14): (14.0, 103.0)}
+    assert backfill.overwrite_hold(entity) is None
+    entity.ha_recent = {_hour(14): (12.95, 101.95)}
+    assert backfill.overwrite_hold(entity) is None
+    entity.ha_recent = {_hour(14): (12.742, 101.742)}
+    assert backfill.overwrite_hold(entity).rain == pytest.approx(-0.258)
+    # A compared hour too
+    entity.ha_recent = {}
+    entity.differences.pop()
+    assert backfill.overwrite_hold(entity) == backfill.Hold(_hour(13), -1.0, 11.0, 12.0)
+    # On hold: its hours that differ stay, the missing ones are imported
+    entity = _rain(
+        {_hour(n): (11.0, 100.0) for n in (11, 12, 13)},
+        [_hour(10)],
+        differing=(_hour(12), _hour(13)),
+    )
+    entity.hold = hold
+    assert list(backfill.hours_to_import(entity, overwrite=True)) == [_hour(10)]
+    assert backfill.sum_rows(entity, overwrite=True) == {_hour(10): (10.0, 99.0)}
+    report = backfill.Report(UTC, _at(0), {}, entities=[entity])
+    assert backfill.import_counts(report, overwrite=True) == (1, 0, 1)
+    entity.hold = None
+    assert backfill.import_counts(report, overwrite=True) == (1, 2, 1)
+
+
 def test_import_rows_of_sums():
     """Totals and sums in Home Assistant's unit; a sum has no offset."""
     entity = _rain({_hour(12): (12.0, 100.0)}, [_hour(13)])
@@ -1161,6 +1216,67 @@ async def test_compare_rain():
     # If the page names none: from what the website states (90 days)
     assert hass.queries[2]["statistic_ids"] == ["sensor.broken_rain"]
     assert hass.queries[2]["start_time"] == "2026-09-07T15:00:00+00:00"
+
+
+async def test_compare_rain_after_a_restart():
+    """Home Assistant's later hours, not compared yet: whether to overwrite."""
+    now = datetime(2026, 12, 10, 17, 30, tzinfo=UTC)
+    until = datetime(2026, 12, 10, 15, tzinfo=UTC)
+
+    def hour(n: int) -> datetime:
+        return datetime(2026, 12, 10, n, tzinfo=UTC)
+
+    def ha_row(n: int, total: float, running: float) -> dict:
+        return {"start": hour(n).timestamp() * 1000, "state": total, "sum": running}
+
+    async def compare(rows: list[dict]):
+        rain = backfill.Entity("sensor.rain", "1500CAFE0001", "r", "mm")
+        device = backfill.Device(
+            "1500CAFE0001",
+            "Garden",
+            [rain],
+            months=[date(2026, 12, 1)],
+            rows={  # the page's clock: UTC+1
+                hour(n + 1) + timedelta(minutes=10): [cell]
+                for n, cell in ((10, "10,0 mm"), (12, "11,0 mm"), (14, "12,0 mm"))
+            },
+            columns=["Regen"],
+            check=backfill.ColumnCheck({0: "r"}, timedelta(hours=1), "ts"),
+            earliest=datetime(2026, 12, 10, tzinfo=UTC),
+        )
+        report = backfill.Report(UTC, until, {"mm": 0.3}, entities=[rain])
+        report.offset = timedelta(hours=1)
+        hass = _HomeAssistant(rows)
+        await backfill._async_compare(hass, report, {"1500CAFE0001": device}, now)
+        return rain, hass.queries
+
+    # Home Assistant held 10 mm from 12:00 on, also at 15:00 (not compared)
+    held = [ha_row(n, 10.0, 50.0) for n in range(10, 16)]
+    rain, queries = await compare(held)
+    assert (rain.same, rain.differs) == (2, 3)
+    assert rain.ha_recent == {hour(15): (10.0, 50.0)}
+    assert rain.hold == backfill.Hold(hour(15), -2.0, 10.0, 12.0)
+    assert (queries[-1]["start_time"], queries[-1]["end_time"]) == (
+        until.isoformat(),
+        now.isoformat(),
+    )
+    # Its 15:00 with the new total: to overwrite
+    rain, _ = await compare([*held[:-1], ha_row(15, 12.5, 52.5)])
+    assert rain.hold is None
+    # Nothing differs: no hours after the compared ones read
+    rain, queries = await compare(
+        [
+            ha_row(n, total, running)
+            for n, total, running in (
+                (10, 10.0, 50.0),
+                (11, 10.0, 50.0),
+                (12, 11.0, 51.0),
+                (13, 11.0, 51.0),
+                (14, 12.0, 52.0),
+            )
+        ]
+    )
+    assert (rain.same, rain.differs, rain.hold, len(queries)) == (5, 0, None, 1)
 
 
 async def test_hours_compared_with_rain():
@@ -1753,6 +1869,81 @@ async def test_refused_in_a_run(mock_api):
 
     assert (report.requests, report.refusal, report.unread) == (6, None, {})
     assert [device.months for device in devices.values()] == [[last_month]] * 2
+
+
+def test_held_hours_in_the_report(monkeypatch):
+    """Periods in which Home Assistant held one value, the newest last."""
+
+    def hour(n: int) -> datetime:
+        return datetime(2026, 12, 10, n, tzinfo=UTC)
+
+    flat, cloud = Stat(18.0, 18.0, 18.0), Stat(20.0, 19.5, 20.5)
+    t1 = backfill.Entity("sensor.t1", "0300CAFE0001", "t1", "°C", differs=5)
+    t1.differences = [(hour(n), cloud, flat) for n in (1, 2, 3, 7)]
+    t1.differences.append((hour(8), cloud, Stat(18.0, 17.0, 19.0)))  # its own
+    t2 = backfill.Entity("sensor.t2", "0300CAFE0002", "t1", "°C", differs=3)
+    t2.differences = [(hour(n), cloud, flat) for n in (2, 3, 4)]
+    report = backfill.Report(
+        ZoneInfo("Europe/Berlin"), hour(15), {"°C": 0.2}, entities=[t1, t2]
+    )
+    report.compared = (hour(0), hour(15))
+    heading = (
+        "\n\nHours that differ where Home Assistant held one value (e.g. hours it"
+        " wasn't running: it fills them with its last value when it starts"
+        " again):\n"
+    )
+    assert (
+        heading + "  2026-12-10 02:00 to 2026-12-10 06:00: 6 hours of 2 entities\n"
+        "  2026-12-10 08:00 to 2026-12-10 09:00: 1 hour of 1 entity\n"
+        "  7 of the 8 hours that differ.\n"
+    ) in backfill.format_report(report)
+    monkeypatch.setattr(backfill, "HELD_PERIODS", 2)
+    assert "not listed" not in backfill.format_report(report)
+    monkeypatch.setattr(backfill, "HELD_PERIODS", 1)
+    assert (
+        heading + "  (1 earlier period not listed)\n"
+        "  2026-12-10 08:00 to 2026-12-10 09:00: 1 hour of 1 entity\n"
+    ) in backfill.format_report(report)
+    t1.differences = t2.differences = [(hour(8), cloud, Stat(18.0, 17.0, 19.0))]
+    assert "held" not in backfill.format_report(report)
+
+
+def test_hold_in_the_report():
+    """Why the hours that differ of a rain entity aren't overwritten."""
+
+    def hour(n: int) -> datetime:
+        return datetime(2026, 12, 10, n, tzinfo=UTC)
+
+    rain = backfill.Entity("sensor.rain", "1500CAFE0001", "rf", "flips", differs=1)
+    rain.differences = [(hour(14), Stat(*[16792.0] * 3), Stat(*[16762.0] * 3))]
+    rain.covered = hour(15)
+    rain.hold = backfill.Hold(hour(15), -30.0, 16762.0, 16792.0)
+    report = backfill.Report(
+        ZoneInfo("Europe/Berlin"), hour(15), {"flips": 1.0}, entities=[rain]
+    )
+    report.compared = (hour(14), hour(15))
+    fact = (
+        "\n\n--overwrite leaves the hours that differ of these entities as they"
+        " are, as a later hour's rain would go below 0:\n"
+        "  sensor.rain: {} would get -30 flips: Home Assistant's total there is"
+        " 16762, the cloud's before 16792."
+    )
+    # Not compared yet: from when it is
+    assert backfill.format_report(report, overwrite=True).endswith(
+        fact.format("2026-12-10 16:00")
+        + " That hour is compared from 2026-12-10 19:00: run again then.\n\n"
+        "Nothing to import."
+    )
+    # After the months read; compared
+    rain.hold = backfill.Hold(hour(14), -30.0, 16762.0, 16792.0)
+    rain.covered = hour(14)
+    assert (
+        fact.format("2026-12-10 15:00") + " That hour is after the months read (--to)."
+    ) in backfill.format_report(report)
+    rain.covered = hour(15)
+    assert (fact.format("2026-12-10 15:00") + "\n\nNothing to import") in (
+        backfill.format_report(report)
+    )
 
 
 def test_refusal_in_the_report():

@@ -1104,6 +1104,16 @@ class Options:
     )
 
 
+@dataclass(frozen=True)
+class Hold:
+    """Of a sum (rain): one of Home Assistant's hours an overwrite would make negative."""
+
+    hour: datetime
+    rain: float  # what the hour would get: below 0
+    total: float  # Home Assistant's total at its end
+    before: float  # the cloud's total at the end of the imported hour before
+
+
 @dataclass
 class Entity:
     """An entity of the integration with statistics, and its comparison."""
@@ -1126,6 +1136,9 @@ class Entity:
     chain: list[tuple[datetime, float, float]] = field(default_factory=list)
     covered: datetime | None = None
     ha_totals: dict[datetime, tuple[float, float]] = field(default_factory=dict)
+    # Its hours after the compared ones (not compared yet), if some differ
+    ha_recent: dict[datetime, tuple[float, float]] = field(default_factory=dict)
+    hold: Hold | None = None  # why its hours that differ aren't overwritten
 
     @property
     def missing(self) -> int:
@@ -1684,6 +1697,13 @@ async def _async_compare(
                 }
                 ha = await _async_ha_hours(hass, entity, start, end)
             _compare(entity, cloud, ha, report.tolerances[entity.unit])
+            if entity.key in SUM_KEYS and entity.differences:
+                # Home Assistant's later hours, e.g. its first after a time it
+                # wasn't running: an overwrite mustn't make their rain negative
+                entity.ha_recent = await _async_ha_totals(
+                    hass, entity, report.until, now
+                )
+                entity.hold = overwrite_hold(entity)
 
 
 def _whole_hour(moment: datetime) -> datetime:
@@ -1830,11 +1850,30 @@ def import_metadata(
 
 
 def hours_to_import(entity: Entity, overwrite: bool = False) -> dict[datetime, Stat]:
-    """The cloud's hours to import: missing ones; those that differ if `overwrite`."""
+    """The cloud's hours to import: missing ones; those that differ if `overwrite`.
+
+    Not those that differ of a sum on hold (see `overwrite_hold`).
+    """
     hours = dict(entity.missing_hours)
-    if overwrite:
+    if overwrite and entity.hold is None:
         hours |= {hour: ours for hour, ours, _ in entity.differences}
     return hours
+
+
+def held_hours(entity: Entity) -> list[datetime]:
+    """Hours that differ in which Home Assistant held one value.
+
+    As in hours it wasn't running: when it starts again, it fills them with
+    its last value. Of a sum (rain): the same total as its hour before.
+    """
+    if entity.key in SUM_KEYS:
+        return [
+            hour
+            for hour, _, theirs in entity.differences
+            if (before := entity.ha_totals.get(hour - HOUR))
+            and before[0] == theirs.mean
+        ]
+    return [hour for hour, _, theirs in entity.differences if theirs.min == theirs.max]
 
 
 def import_counts(report: Report, overwrite: bool = False) -> tuple[int, int, int]:
@@ -1844,7 +1883,10 @@ def import_counts(report: Report, overwrite: bool = False) -> tuple[int, int, in
     ]
     return (
         sum(entity.missing for entity in entities),
-        sum(entity.differs for entity in entities) if overwrite else 0,
+        sum(
+            len(hours_to_import(entity, overwrite)) - entity.missing
+            for entity in entities
+        ),
         len(entities),
     )
 
@@ -1862,7 +1904,36 @@ def sum_rows(
     that differ count only where no others are: all of them if they stay,
     else the last (Home Assistant's later hours continue from it).
     """
-    hours = hours_to_import(entity, overwrite)
+    return _sum_rows(entity, hours_to_import(entity, overwrite))
+
+
+def overwrite_hold(entity: Entity) -> Hold | None:
+    """Of a sum (rain): the first of Home Assistant's own hours that overwriting
+    the hours that differ would give rain below 0, more than rounding (one
+    flip counts, unlike for "same").
+
+    E.g. its hours filled with its last total after a time it wasn't running,
+    some not compared yet: the overwritten ones before them continue from the
+    cloud's higher totals.
+    """
+    hours = entity.missing_hours | {hour: ours for hour, ours, _ in entity.differences}
+    rows = _sum_rows(entity, hours)
+    kept = entity.ha_totals | entity.ha_recent  # where not imported
+    before = None  # the last imported hour (Home Assistant's sums never fall)
+    for hour in sorted(rows.keys() | kept.keys()):
+        if hour in rows:
+            before = rows[hour]
+        elif before is not None:
+            total, running = kept[hour]
+            if (rain := running - before[1]) < -VALUE_TOLERANCE:
+                return Hold(hour, rain, total, before[0])
+    return None
+
+
+def _sum_rows(
+    entity: Entity, hours: dict[datetime, Stat]
+) -> dict[datetime, tuple[float, float]]:
+    """`sum_rows` of given hours: missing ones, maybe those that differ."""
     differing = {hour for hour, _, _ in entity.differences}
     anchors = sorted(
         (hour, totals)
@@ -1871,7 +1942,7 @@ def sum_rows(
     )
     if not anchors:
         anchors = sorted(entity.ha_totals.items())
-        if overwrite:
+        if not differing.isdisjoint(hours):  # overwritten
             anchors = anchors[-1:]
     anchor_hours = [hour for hour, _ in anchors]
     rows = {}
@@ -1979,6 +2050,7 @@ async def async_import(
 
 UNREADABLE_TEXTS = 5  # the most frequent texts of cells that can't be read
 UNCHECKED_ROWS = 3  # the newest rows of a page without the API's last reading
+HELD_PERIODS = 10  # the newest periods with hours Home Assistant held one value
 
 
 def _offset_text(offset: timedelta) -> str:
@@ -2020,6 +2092,45 @@ def _import_text(missing: int, differing: int, entities: int) -> str:
     if differing:
         text += f" and {_count(differing, 'hour')} that differ (overwritten),"
     return f"{text} of {_count(entities, 'entity', 'entities')}"
+
+
+def _held_periods(entities: list[Entity]) -> list[tuple[datetime, datetime, int, int]]:
+    """Periods of held hours (see `held_hours`): first, end, entities, and
+    their held hours together."""
+    by_hour: dict[datetime, set[str]] = {}
+    for entity in entities:
+        for hour in held_hours(entity):
+            by_hour.setdefault(hour, set()).add(entity.entity_id)
+    periods: list[tuple[datetime, datetime, set[str], int]] = []
+    for hour in sorted(by_hour):
+        ids = by_hour[hour]
+        if periods and periods[-1][1] == hour:
+            first, _, before, count = periods[-1]
+            periods[-1] = (first, hour + HOUR, before | ids, count + len(ids))
+        else:
+            periods.append((hour, hour + HOUR, ids, len(ids)))
+    return [(first, end, len(ids), count) for first, end, ids, count in periods]
+
+
+def _hold_text(report: Report, entity: Entity) -> str:
+    """Why an entity's hours that differ aren't overwritten."""
+    hold = entity.hold
+    assert hold is not None
+    assert entity.covered is not None
+    text = (
+        f"{entity.entity_id}: {hold.hour.astimezone(report.time_zone):%Y-%m-%d %H:%M}"
+        f" would get {hold.rain:g} {entity.unit}: Home Assistant's total there is"
+        f" {hold.total:g}, the cloud's before {hold.before:g}."
+    )
+    if hold.hour >= report.until:
+        ready = hold.hour + HOUR * (RECENT_HOURS + 1)
+        text += (
+            " That hour is compared from"
+            f" {ready.astimezone(report.time_zone):%Y-%m-%d %H:%M}: run again then."
+        )
+    elif hold.hour >= entity.covered:
+        text += " That hour is after the months read (--to)."
+    return text
 
 
 def format_report(
@@ -2149,6 +2260,28 @@ def format_report(
                 + ", ".join(converted)
                 + "."
             )
+        if periods := _held_periods(report.entities):
+            lines += [
+                "",
+                (
+                    "Hours that differ where Home Assistant held one value (e.g."
+                    " hours it wasn't running: it fills them with its last value"
+                    " when it starts again):"
+                ),
+            ]
+            if len(periods) > HELD_PERIODS:
+                earlier = _count(len(periods) - HELD_PERIODS, "earlier period")
+                lines.append(f"  ({earlier} not listed)")
+            for first, end, entities, hours in periods[-HELD_PERIODS:]:
+                lines.append(
+                    f"  {first.astimezone(report.time_zone):%Y-%m-%d %H:%M} to"
+                    f" {end.astimezone(report.time_zone):%Y-%m-%d %H:%M}:"
+                    f" {_count(hours, 'hour')} of"
+                    f" {_count(entities, 'entity', 'entities')}"
+                )
+            held = sum(period[3] for period in periods)
+            differing = sum(entity.differs for entity in report.entities)
+            lines.append(f"  {held} of the {differing} hours that differ.")
     elif not report.skipped:
         lines += ["", "No MOBILE-ALERTS entities with statistics found."]
     if report.skipped:
@@ -2161,6 +2294,15 @@ def format_report(
         ]
     for device, measurement in report.unchecked:
         lines += _unchecked_text(device, measurement)
+    if holds := [entity for entity in report.entities if entity.hold]:
+        lines += [
+            "",
+            (
+                "--overwrite leaves the hours that differ of these entities as"
+                " they are, as a later hour's rain would go below 0:"
+            ),
+        ]
+        lines += [f"  {_hold_text(report, entity)}" for entity in holds]
     missing, differing, entities = import_counts(report, overwrite)
     if missing or differing:
         text = f"To import: {_import_text(missing, differing, entities)}."

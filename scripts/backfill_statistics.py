@@ -1297,11 +1297,9 @@ async def _async_read_website(
                     # A month page takes about 1 s to come
                     f" {_duration(remaining * max(options.pause, 1))})"
                 )
+            results = await _async_read_devices(viewer, overview, to_read, options, now)
             for device, measurement in to_read:
-                why = await _async_read_device(
-                    viewer, overview, device, measurement, options, now
-                )
-                if why:
+                if why := results[device.device_id]:
                     _skip(report, devices, device.device_id, why)
                     progress(f"  {device.name}: left out, {why}")
                     if why == UNCHECKED:
@@ -1312,38 +1310,75 @@ async def _async_read_website(
             report.requests = viewer.requests
 
 
-async def _async_read_device(
+@dataclass
+class _Reading:
+    """A device being read: its months still to read and its pages so far."""
+
+    device: Device
+    measurement: dict[str, Any]
+    months: list[date]  # newest first
+    estimate: int
+    tables: list[Table]
+
+
+async def _async_read_devices(
     viewer: WebViewer,
     overview: Overview,
-    device: Device,
-    measurement: dict[str, Any],
+    to_read: list[tuple[Device, dict[str, Any]]],
     options: Options,
     now: datetime,
+) -> dict[str, str | None]:
+    """The devices' pages, their months and column checks; why each is left out.
+
+    As a browser: a device's page first (today), then its months back. Not
+    only as far as the page offers (its earliest date is only reported): to
+    the first month without data, except the newest (a month that has just
+    begun); with --from, every month back to it.
+
+    The months in turns: each device's newest, then each one's next, and so
+    on. So the requests for one sensor are spread over the run.
+    """
+    results: dict[str, str | None] = {}
+    readings = []
+    for device, measurement in to_read:
+        months = _months(device.device_id, measurement, options, now, EARLIEST)
+        if not months:
+            results[device.device_id] = "no data in the range"
+            continue
+        table = await viewer.async_device_page(overview, device.device_id)
+        device.earliest = table.earliest
+        device.months = []
+        estimate = _estimate(device.device_id, measurement, options, now)
+        readings.append(_Reading(device, measurement, months, estimate, [table]))
+    turn = list(readings)
+    while turn:
+        for reading in list(turn):
+            device, month = reading.device, reading.months.pop(0)
+            if len(device.months) >= reading.estimate:
+                viewer.planned += 1
+            table = await viewer.async_month(overview, device.device_id, month)
+            reading.tables.append(table)
+            device.months.append(month)
+            ended = (
+                options.first_month is None
+                and len(device.months) > 1
+                and not _has_data(table, month)
+            )  # before the sensor sent (or a month it didn't)
+            if ended or not reading.months:
+                viewer.planned -= max(0, reading.estimate - len(device.months))
+                turn.remove(reading)
+    for reading in readings:
+        results[reading.device.device_id] = await _async_check(
+            viewer, overview, reading, now
+        )
+    return results
+
+
+async def _async_check(
+    viewer: WebViewer, overview: Overview, reading: _Reading, now: datetime
 ) -> str | None:
-    """A device's page, its months and the column check; why it's left out."""
-    months = _months(device.device_id, measurement, options, now, EARLIEST)
-    if not months:
-        return "no data in the range"
-    # As a browser: the device's page first (today), then the months back.
-    # Not only as far as the page offers (its earliest date is only reported):
-    # to the first month without data, except the newest (a month that has
-    # just begun); with --from, every month back to it
-    tables = [await viewer.async_device_page(overview, device.device_id)]
-    device.earliest = tables[0].earliest
-    estimate = _estimate(device.device_id, measurement, options, now)
-    device.months = []
-    for month in months:
-        if len(device.months) >= estimate:
-            viewer.planned += 1
-        tables.append(await viewer.async_month(overview, device.device_id, month))
-        device.months.append(month)
-        if (
-            options.first_month is None
-            and len(device.months) > 1
-            and not _has_data(tables[-1], month)
-        ):
-            break  # before the sensor sent (or a month it didn't)
-    viewer.planned -= max(0, estimate - len(device.months))
+    """A device's column check on its pages; why it's left out."""
+    device, measurement, tables = reading.device, reading.measurement, reading.tables
     device.oldest_month_empty = not _has_data(tables[-1], device.months[-1])
     same = _combine(device, tables, measurement)
     # The last reading's row not found: it's on a month not read (e.g. with

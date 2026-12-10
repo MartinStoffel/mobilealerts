@@ -884,19 +884,14 @@ async def test_months_end_with_the_last_reading(mock_api):
         device = backfill.Device("090005AC99E2", "Küche", [])
         options = backfill.Options("", "", "", first_month=first)
         assert (
-            await backfill._async_read_device(
-                viewer, overview, device, measurement, options, now
-            )
-            is None
+            await _read_one(viewer, overview, device, measurement, options, now) is None
         )
         assert device.months == backfill.months_between(first, seen)
 
         requests = viewer.requests
         later = backfill.Options("", "", "", first_month=backfill.next_month(seen))
         assert (
-            await backfill._async_read_device(
-                viewer, overview, device, measurement, later, now
-            )
+            await _read_one(viewer, overview, device, measurement, later, now)
             == "no data in the range"
         )
         assert viewer.requests == requests
@@ -1426,6 +1421,14 @@ async def test_page_without_the_reading(mock_api, monkeypatch):
         assert secret not in text
 
 
+async def _read_one(viewer, overview, device, measurement, options, now):
+    """One device read as the run reads them all; why it's left out."""
+    results = await backfill._async_read_devices(
+        viewer, overview, [(device, measurement)], options, now
+    )
+    return results[device.device_id]
+
+
 class _Pages:
     """A sensor's pages on the website: today's and the months'."""
 
@@ -1464,12 +1467,7 @@ async def test_months_back_to_the_first_without_data():
     pages.planned = 1 + 5
     device = backfill.Device("1800CAFE0001", "Barometer", [])
 
-    assert (
-        await backfill._async_read_device(
-            pages, None, device, MEASUREMENT, options, now
-        )
-        is None
-    )
+    assert await _read_one(pages, None, device, MEASUREMENT, options, now) is None
     # Not stopped by the empty newest month; stopped by September
     assert pages.read == ["today", nov, oct, sep]
     assert (device.months, device.oldest_month_empty) == ([nov, oct, sep], True)
@@ -1480,7 +1478,7 @@ async def test_months_back_to_the_first_without_data():
     options = backfill.Options("", "", "", first_month=jun)
     pages = _Pages(today, months)
     pages.planned = 1 + 6
-    await backfill._async_read_device(pages, None, device, MEASUREMENT, options, now)
+    await _read_one(pages, None, device, MEASUREMENT, options, now)
     assert pages.read == ["today", nov, oct, sep, aug, jul, jun]
     assert device.oldest_month_empty is True
     assert pages.planned == len(pages.read)
@@ -1491,7 +1489,7 @@ async def test_months_back_to_the_first_without_data():
         today.earliest = earliest
         pages = _Pages(today, months)
         pages.planned = 1 + 5
-        await backfill._async_read_device(
+        await _read_one(
             pages, None, device, MEASUREMENT, backfill.Options("", "", ""), now
         )
         assert pages.read == ["today", nov, oct, sep, aug, jul, jun]
@@ -1502,9 +1500,76 @@ async def test_months_back_to_the_first_without_data():
     del months[aug], months[jul]
     later = backfill.Options("", "", "", last_month=aug)
     pages = _Pages(today, months)
-    await backfill._async_read_device(pages, None, device, MEASUREMENT, later, now)
+    await _read_one(pages, None, device, MEASUREMENT, later, now)
     assert pages.read[:3] == ["today", aug, jul]
     assert device.months == [aug, jul]
+
+
+class _Website:
+    """Several sensors' pages; the requests in order."""
+
+    def __init__(self, sensors: dict) -> None:
+        self.sensors = sensors  # device ID: (today, {month: table})
+        self.read: list = []
+        self.planned = 0
+
+    async def async_device_page(self, overview, device_id):
+        self.read.append((device_id[-1], "today"))
+        return self.sensors[device_id][0]
+
+    async def async_month(self, overview, device_id, month):
+        self.read.append((device_id[-1], month.month))
+        return self.sensors[device_id][1].get(month, backfill.Table([], []))
+
+
+async def test_months_in_turns():
+    """The pages, then the months in turns, each sensor to its own end."""
+    now = datetime(2026, 11, 3, 15, tzinfo=UTC)
+    row = ["21,3 C", "45,0%", "-2,5 C", "88,0%"]
+
+    def sensor(*months):
+        today = _table([("03.11.2026 14:04:20", row)])
+        return today, {
+            date(2026, month, 1): _table([(f"10.{month:02d}.2026 10:00:00", row)])
+            for month in months
+        }
+
+    website = _Website(
+        {
+            "1800CAFE0001": sensor(11, 10, 9, 8, 7),  # back to June
+            "0300CAFE0002": sensor(11),  # new in November
+            "0300CAFE0003": sensor(11, 10),
+        }
+    )
+    devices = [
+        (backfill.Device(device_id, device_id, []), MEASUREMENT)
+        for device_id in website.sensors
+    ]
+    website.planned = 3 * (1 + 5)  # each: as stated (90 days) and one more
+
+    results = await backfill._async_read_devices(
+        website, None, devices, backfill.Options("", "", ""), now
+    )
+
+    assert results == dict.fromkeys(website.sensors)
+    assert website.read == [
+        ("1", "today"),
+        ("2", "today"),
+        ("3", "today"),
+        ("1", 11),
+        ("2", 11),
+        ("3", 11),
+        ("1", 10),
+        ("2", 10),  # without data: 2 has ended
+        ("3", 10),
+        ("1", 9),
+        ("3", 9),  # 3 has ended
+        ("1", 8),
+        ("1", 7),
+        ("1", 6),
+    ]
+    assert [device.months[-1].month for device, _ in devices] == [6, 10, 9]
+    assert website.planned == len(website.read)
 
 
 async def test_months_from_the_mocks_pages(mock_api):
@@ -1521,7 +1586,7 @@ async def test_months_from_the_mocks_pages(mock_api):
         devices = {}
         for device_id in ids:
             devices[device_id] = backfill.Device(device_id, device_id, [])
-            await backfill._async_read_device(
+            await _read_one(
                 viewer,
                 overview,
                 devices[device_id],
@@ -1565,7 +1630,7 @@ async def test_pages_with_other_columns():
         ],
     )
     device = backfill.Device("0300CAFE0001", "Attic", [])
-    why = await backfill._async_read_device(
+    why = await _read_one(
         _Pages(today, {october: swapped}), None, device, MEASUREMENT, options, now
     )
     assert why == "its pages have different columns"
@@ -1575,18 +1640,13 @@ async def test_pages_with_other_columns():
     for months in ({october: same}, {}):
         device = backfill.Device("0300CAFE0001", "Attic", [])
         pages = _Pages(today, months)
-        assert (
-            await backfill._async_read_device(
-                pages, None, device, MEASUREMENT, options, now
-            )
-            is None
-        )
+        assert await _read_one(pages, None, device, MEASUREMENT, options, now) is None
         assert (device.columns, len(device.rows)) == (list(STATION), 1 + len(months))
         assert pages.read == ["today", october]
     # Only pages without rows: the columns of the first
     device = backfill.Device("0300CAFE0001", "Attic", [])
     assert (
-        await backfill._async_read_device(
+        await _read_one(
             _Pages(backfill.Table(list(STATION), []), {}),
             None,
             device,
@@ -1618,12 +1678,7 @@ async def test_last_reading_at_a_months_end():
     device = backfill.Device("0300CAFE0001", "Attic", [])
     now = datetime(2026, 12, 8, 9, tzinfo=UTC)
 
-    assert (
-        await backfill._async_read_device(
-            pages, None, device, measurement, options, now
-        )
-        is None
-    )
+    assert await _read_one(pages, None, device, measurement, options, now) is None
     assert device.check.offset == timedelta(hours=1)
     assert pages.read == ["today", november, date(2026, 12, 1)]
     assert pages.planned == 1
@@ -1636,7 +1691,7 @@ async def test_last_reading_at_a_months_end():
     device = backfill.Device("0300CAFE0001", "Attic", [])
     pages.read = []
     assert (
-        await backfill._async_read_device(
+        await _read_one(
             pages,
             None,
             device,
@@ -1654,7 +1709,7 @@ async def test_last_reading_at_a_months_end():
     device = backfill.Device("0300CAFE0001", "Attic", [])
     pages.read = []
     assert (
-        await backfill._async_read_device(
+        await _read_one(
             pages,
             None,
             device,
@@ -1670,10 +1725,13 @@ async def test_last_reading_at_a_months_end():
 async def test_left_out_without_a_page_for_bug_reports(mock_api, monkeypatch):
     """Only a page the check failed on is shown for a bug report."""
 
-    async def read_device(*args):
-        return "its pages have different columns"
+    async def read_devices(viewer, overview, to_read, options, now):
+        return {
+            device.device_id: "its pages have different columns"
+            for device, _ in to_read
+        }
 
-    monkeypatch.setattr(backfill, "_async_read_device", read_device)
+    monkeypatch.setattr(backfill, "_async_read_devices", read_devices)
     report = backfill.Report(UTC, _at(0), {})
     entity = backfill.Entity("sensor.kitchen", "090005AC99E2", "t1", "°C")
     report.entities.append(entity)
@@ -2029,7 +2087,7 @@ async def test_last_reading_in_another_month(mock_api):
         overview = await viewer.async_overview(VIEWER_PHONE_ID)
         viewer.planned = 4  # start page, overview, the device's page, the month
         device = backfill.Device("090005AC99E2", "Küche", [])
-        why = await backfill._async_read_device(
+        why = await _read_one(
             viewer,
             overview,
             device,
@@ -2327,11 +2385,12 @@ async def test_report(
         "  Alte Station: left out, the API has no reading",
         "  sensor.neighbour_temperature: left out, not on this phone ID",
         "Website: 2 sensors, 4 requests, one every 2 s (about 8 s)",
+        # The pages, then the months in turns
         "Website 3/6: Küche, today's page",
-        f"Website 4/6: Küche, {month:%Y-%m}",
-        f"  Küche: {len(kitchen.rows)} messages",
-        "Website 5/6: Dach Wind, today's page",
+        "Website 4/6: Dach Wind, today's page",
+        f"Website 5/6: Küche, {month:%Y-%m}",
         f"Website 6/6: Dach Wind, {month:%Y-%m}",
+        f"  Küche: {len(kitchen.rows)} messages",
         f"  Dach Wind: {len(roof.rows)} messages",
         "Comparing 4 entities with Home Assistant's hours",
     ]

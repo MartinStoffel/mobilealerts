@@ -554,7 +554,7 @@ Check:
    .venv/bin/python scripts/backfill_statistics.py --url http://localhost:8123 --from <last month, e.g. 2026-11> --pause 1
    ```
 
-2. **While it runs**, one line per step with the time: *Home Assistant: … entities of … sensors to compare*, *API: last readings of …*, *Website 1/2: start page*, *Website 2/2: sensor overview*, *Website: … sensors, … requests, one every 1 s (about …)*, then per request e.g. *Website 3/N: Küche, today's page* and per sensor *Küche: … messages* or *left out, …*; last *Comparing … entities with Home Assistant's hours*. The last request number is N.
+2. **While it runs**, one line per step with the time: *Home Assistant: … entities of … sensors to compare*, *API: last readings of …*, *Website 1/2: start page*, *Website 2/2: sensor overview*, *Website: … sensors, … requests, one every 1 s (about …)*, then per request e.g. *Website 3/N: Küche, today's page*: first every sensor's page, then the months in turns (every sensor's newest, then every sensor's next); after the last request, per sensor *Küche: … messages* or *left out, …*; last *Comparing … entities with Home Assistant's hours*. The last request number is N.
 3. **The report.** →
    - *Website: N requests.* N = 2, plus 3 per device that has entities in Home Assistant (its page and two month pages).
    - *Page times are UTC+01:00, the time measured.*

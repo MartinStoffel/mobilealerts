@@ -74,9 +74,10 @@ While it runs, it shows what it's doing, with the time: one line per step and pe
 2. **Asks the cloud's API** for each sensor's last reading, in one request.
 3. **Reads the MOBILE-ALERTS website** (measurements.mobile-alerts.eu), as your browser would:
    - the sensor overview of your phone ID;
-   - then, per sensor, its page and one page per month, newest first, until the first month without data (the newest may be empty, e.g. on the 1st). Also before the earliest date its page offers.
+   - then each sensor's page;
+   - then one page per month and sensor, newest first, in turns: every sensor's newest month, then every sensor's next one, and so on, so the requests for one sensor are spread over the run. Each sensor until its first month without data (its newest may be empty, e.g. on the 1st), also before the earliest date its page offers.
 
-   One request every 3 seconds, counted from one request's start to the next, so quick answers don't make it faster: about 5 minutes for 17 sensors with 90 days each, about 2 minutes for one month. A sensor whose page goes back to 2014 takes one more request per month of its data.
+   One request every 3 seconds, counted from one request's start to the next, so quick answers don't make it faster: about 5 minutes for 17 sensors with 90 days each, about 2 minutes for one month. A sensor with years of data takes one request per month of it, e.g. 60 for 5 years.
 4. **Checks each sensor's page:** it looks for the API's last reading among the rows. That shows which column holds which value, and the time offset the website uses for its times. A sensor whose last reading isn't found is left out.
 5. **Computes the hourly mean, min and max** the way Home Assistant does, and compares them with Home Assistant's hours. For rain: the total at each hour's end.
 6. **Imports the missing hours** (with `--overwrite` also those that differ), if you say so: in the unit of Home Assistant's statistics for that entity (e.g. km/h), with Home Assistant's own settings for it, which stay unchanged. Home Assistant writes them within seconds.

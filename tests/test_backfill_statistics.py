@@ -1424,10 +1424,10 @@ async def test_page_without_the_reading(mock_api, monkeypatch):
 
 async def _read_one(viewer, overview, device, measurement, options, now):
     """One device read as the run reads them all; why it's left out."""
-    results, refusal = await backfill._async_read_devices(
+    results, refusal, unread = await backfill._async_read_devices(
         viewer, overview, [(device, measurement)], options, now
     )
-    assert refusal is None
+    assert (refusal, unread) == (None, {})
     return results[device.device_id]
 
 
@@ -1555,11 +1555,11 @@ async def test_months_in_turns():
     ]
     website.planned = 3 * (1 + 5)  # each: as stated (90 days) and one more
 
-    results, refusal = await backfill._async_read_devices(
+    results, refusal, unread = await backfill._async_read_devices(
         website, None, devices, backfill.Options("", "", ""), now
     )
 
-    assert (results, refusal) == (dict.fromkeys(website.sensors), None)
+    assert (results, refusal, unread) == (dict.fromkeys(website.sensors), None, {})
     assert website.read == [
         ("1", "today"),
         ("2", "today"),
@@ -1598,7 +1598,7 @@ async def test_refused_keeps_what_was_read():
 
     # In the months' second turn: every device has its newest month
     website, read = _Website(sensors, refuse_at=8), devices()
-    results, refusal = await backfill._async_read_devices(
+    results, refusal, unread = await backfill._async_read_devices(
         website, None, read, options, now
     )
     assert website.read[-2:] == [("1", 10), ("2", 10)]  # the last refused
@@ -1612,31 +1612,41 @@ async def test_refused_keeps_what_was_read():
         [date(2026, 11, 1)],
         [date(2026, 11, 1)],
     ]
+    # Not read to their end: each with the month it needs next (the refused
+    # one too)
+    assert unread == {
+        "1800CAFE0001": date(2026, 9, 1),
+        "0300CAFE0002": date(2026, 10, 1),
+        "0300CAFE0003": date(2026, 10, 1),
+    }
 
     # Among the pages: none has months, none is compared
     website, read = _Website(sensors, refuse_at=2), devices()
-    results, refusal = await backfill._async_read_devices(
+    results, refusal, unread = await backfill._async_read_devices(
         website, None, read, options, now
     )
     assert website.read == [("1", "today"), ("2", "today")]
     assert results == dict.fromkeys(sensors, backfill.NOT_READ)
     assert refusal is not None
+    assert unread == dict.fromkeys(sensors, date(2026, 11, 1))
 
     # A device whose check needs a month (--to: the last reading not read)
     sensors["1800CAFE0001"] = _sensor(10, 9, today=False)
     to_october = backfill.Options("", "", "", last_month=date(2026, 10, 1))
     # ... after a refusal in the turns: left out, without a request
     website, read = _Website(sensors, refuse_at=10), devices()
-    results, refusal = await backfill._async_read_devices(
+    results, refusal, unread = await backfill._async_read_devices(
         website, None, read, to_october, now
     )
     assert website.read[-1] == ("1", 8)  # refused
     assert len(website.read) == 10
     assert results["1800CAFE0001"] == backfill.NOT_CHECKED
+    # Read again from its newest month; the others were read to their end
+    assert unread == {"1800CAFE0001": date(2026, 10, 1)}
     # ... refused for the check: that device is left out, the others are
     # checked without requests
     website, read = _Website(sensors, refuse_at=11), devices()
-    results, refusal = await backfill._async_read_devices(
+    results, refusal, unread = await backfill._async_read_devices(
         website, None, read, to_october, now
     )
     assert website.read[-2:] == [("1", 8), ("1", 11)]  # the last refused
@@ -1647,41 +1657,82 @@ async def test_refused_keeps_what_was_read():
         "0300CAFE0003": None,
     }
     assert refusal is not None
+    assert unread == {"1800CAFE0001": date(2026, 10, 1)}
+
+
+def test_continuation():
+    """After a refusal: the run's own options, for what wasn't read."""
+    report = backfill.Report(UTC, _at(0), {})
+    program = ["python", "scripts/backfill_statistics.py"]
+    arguments = backfill.parse_arguments([])
+    assert backfill.continuation(arguments, report, program) is None
+
+    report.unread = {
+        "1800CAFE0001": date(2023, 7, 1),
+        "0B00CAFE0002": date(2023, 8, 1),
+    }
+    assert backfill.continuation(arguments, report, program) == (
+        "python scripts/backfill_statistics.py --to 2023-08"
+        " --device 1800CAFE0001 --device 0B00CAFE0002"
+    )
+    arguments = backfill.parse_arguments(
+        ["--url", "http://ha.example:8124", "--from", "2021-01", "--to", "2026-11"]
+        + ["--device", "1800cafe0001", "--device", "0B00CAFE0002", "--device"]
+        + ["0300CAFE0003", "--pause", "2.5", "--tolerance", "C=0.5"]
+        + ["--tolerance", "deg=15", "--tolerance", "m/s=1", "--overwrite", "--yes"]
+    )
+    assert backfill.continuation(arguments, report, ["/my python", "x.py"]) == (
+        "'/my python' x.py --url http://ha.example:8124 --from 2021-01"
+        " --to 2023-08 --device 1800CAFE0001 --device 0B00CAFE0002 --pause 2.5"
+        " --tolerance C=0.5 --tolerance deg=15 --tolerance m/s=1 --overwrite --yes"
+    )
+    # The report: the command after the refusal
+    report.refusal = "the website wants fewer requests (HTTP 429)"
+    assert (
+        "Compared is what was read before.\nTo read on later, for what wasn't"
+        " read:\n  python x.py --to 2023-08\n"
+    ) in backfill.format_report(report, command="python x.py --to 2023-08")
 
 
 async def test_refused_in_a_run(mock_api):
     """The run goes on with what was read; the report says so."""
-    report = backfill.Report(UTC, _at(0), {})
-    devices = {}
-    for device_id in ("090005AC99E2", "030005AC99E8"):
-        entity = backfill.Entity(f"sensor.{device_id}", device_id, "t1", "°C")
-        report.entities.append(entity)
-        devices[device_id] = backfill.Device(device_id, "", [entity])
     now = dt_util.utcnow()
     this_month = now.date().replace(day=1)
-    options = backfill.Options(
-        "",
-        "",
-        VIEWER_PHONE_ID,
-        web_url=web_viewer.WEB_URL,
-        api_url=MobileAlertsApi.API_URL,
-        first_month=backfill.months_before(this_month, 1),
-        pause=0,
-    )
+    last_month = backfill.months_before(this_month, 1)
+
+    async def run(**months):
+        report = backfill.Report(UTC, _at(0), {})
+        devices = {}
+        for device_id in ("090005AC99E2", "030005AC99E8"):
+            entity = backfill.Entity(f"sensor.{device_id}", device_id, "t1", "°C")
+            report.entities.append(entity)
+            devices[device_id] = backfill.Device(device_id, "", [entity])
+        options = backfill.Options(
+            "",
+            "",
+            VIEWER_PHONE_ID,
+            web_url=web_viewer.WEB_URL,
+            api_url=MobileAlertsApi.API_URL,
+            pause=0,
+            **months,
+        )
+        async with backfill.aiohttp.ClientSession() as session:
+            await backfill._async_read_website(
+                session,
+                options,
+                report,
+                devices,
+                now,
+                backfill.asyncio.sleep,
+                messages.append,
+                backfill.monotonic,
+            )
+        return report, devices
+
     # Start page, overview, the two pages, the newest months; then refused
     mock_api.state.web_busy_after = 6
     messages = []
-    async with backfill.aiohttp.ClientSession() as session:
-        await backfill._async_read_website(
-            session,
-            options,
-            report,
-            devices,
-            now,
-            backfill.asyncio.sleep,
-            messages.append,
-            backfill.monotonic,
-        )
+    report, devices = await run(first_month=last_month)
 
     assert report.requests == 7
     assert report.refusal == (
@@ -1694,6 +1745,14 @@ async def test_refused_in_a_run(mock_api):
     assert [device.months for device in devices.values()] == [[this_month]] * 2
     assert report.skipped == []
     assert 0 < report.web_seconds < 30
+    assert report.unread == dict.fromkeys(devices, last_month)
+
+    # Read on, as the report's command does
+    mock_api.state.web = "ok"
+    report, devices = await run(first_month=last_month, last_month=last_month)
+
+    assert (report.requests, report.refusal, report.unread) == (6, None, {})
+    assert [device.months for device in devices.values()] == [[last_month]] * 2
 
 
 def test_refusal_in_the_report():
@@ -1704,8 +1763,7 @@ def test_refusal_in_the_report():
     report.refusal = "the website wants fewer requests (HTTP 429)"
     assert (
         "Website: 65 requests in 2 min.\nIt refused the last one: the website wants"
-        " fewer requests (HTTP 429). Compared is what was read before; to read on,"
-        " run again later (e.g. with --from, --to)."
+        " fewer requests (HTTP 429). Compared is what was read before.\n\n"
     ) in backfill.format_report(report)
 
 
@@ -1892,10 +1950,14 @@ async def test_left_out_without_a_page_for_bug_reports(mock_api, monkeypatch):
     """Only a page the check failed on is shown for a bug report."""
 
     async def read_devices(viewer, overview, to_read, options, now):
-        return {
-            device.device_id: "its pages have different columns"
-            for device, _ in to_read
-        }, None
+        return (
+            {
+                device.device_id: "its pages have different columns"
+                for device, _ in to_read
+            },
+            None,
+            {},
+        )
 
     monkeypatch.setattr(backfill, "_async_read_devices", read_devices)
     report = backfill.Report(UTC, _at(0), {})
@@ -3031,6 +3093,33 @@ def test_main(monkeypatch, capsys, socket_enabled):
     )
     assert output.out == ""
     assert "Nothing was written" in output.err
+    for secret in ("secret-token", VIEWER_PHONE_ID):
+        assert secret not in output.out + output.err
+
+
+def test_main_reads_on(monkeypatch, capsys):
+    """After a refusal: the command to read on, in the report and on stderr."""
+    monkeypatch.setenv(backfill.TOKEN_ENV, "secret-token")
+    monkeypatch.setenv(backfill.PHONE_ID_ENV, VIEWER_PHONE_ID)
+    report = backfill.Report(UTC, _at(0), {}, requests=9)
+    report.refusal = "the website wants fewer requests (HTTP 429)"
+    report.unread = {"1800CAFE0001": date(2023, 7, 1)}
+
+    async def fake_report(options, *, progress):
+        return report
+
+    monkeypatch.setattr(backfill, "async_report", fake_report)
+    monkeypatch.setattr(sys, "argv", ["scripts/backfill_statistics.py"])
+    monkeypatch.setattr(sys, "executable", "/home/me/.venv/bin/python")
+
+    assert backfill.main(["--pause", "2"]) == 0
+    output = capsys.readouterr()
+    command = (
+        "python scripts/backfill_statistics.py --to 2023-07 --device 1800CAFE0001"
+        " --pause 2"
+    )
+    assert f"To read on later, for what wasn't read:\n  {command}\n" in output.out
+    assert f"To read on later: {command}\n" in output.err
     for secret in ("secret-token", VIEWER_PHONE_ID):
         assert secret not in output.out + output.err
 

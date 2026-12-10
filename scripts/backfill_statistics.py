@@ -50,6 +50,7 @@ import itertools
 import math
 import os
 import re
+import shlex
 import statistics
 import sys
 from collections import Counter
@@ -1162,6 +1163,9 @@ class Report:
     requests: int = 0
     web_seconds: float = 0.0  # from the first website request to the last
     refusal: str | None = None  # why the website stopped the reading
+    # After a refusal: the devices not read to their end, each with the
+    # newest month it still needs
+    unread: dict[str, date] = field(default_factory=dict)
     offset: timedelta | None = None
     time_field: str = "ts"
     compared: tuple[datetime, datetime] | None = None  # first hour, end (UTC)
@@ -1339,7 +1343,7 @@ async def _async_read_website(
                     # A month page takes about 1 s to come
                     f" {_duration(remaining * max(options.pause, 1))})"
                 )
-            results, refusal = await _async_read_devices(
+            results, refusal, report.unread = await _async_read_devices(
                 viewer, overview, to_read, options, now
             )
             if refusal:
@@ -1367,6 +1371,7 @@ class _Reading:
     months: list[date]  # newest first
     estimate: int
     tables: list[Table]
+    done: bool = False  # read to its end
 
 
 async def _async_read_devices(
@@ -1375,7 +1380,7 @@ async def _async_read_devices(
     to_read: list[tuple[Device, dict[str, Any]]],
     options: Options,
     now: datetime,
-) -> tuple[dict[str, str | None], RefusedError | None]:
+) -> tuple[dict[str, str | None], RefusedError | None, dict[str, date]]:
     """The devices' pages, their months and column checks.
 
     As a browser: a device's page first (today), then its months back. Not
@@ -1388,7 +1393,9 @@ async def _async_read_devices(
     website refuses one, every device read so far has its newest months: no
     more requests then, the devices keep what was read.
 
-    Returns why each device is left out (None: it isn't), and the refusal.
+    Returns why each device is left out (None: it isn't), the refusal, and
+    after a refusal the devices not read to their end, each with the newest
+    month it still needs (to read on in another run).
     """
     results: dict[str, str | None] = {}
     readings = []
@@ -1407,10 +1414,11 @@ async def _async_read_devices(
         turn = list(readings)
         while turn:
             for reading in list(turn):
-                device, month = reading.device, reading.months.pop(0)
+                device, month = reading.device, reading.months[0]
                 if len(device.months) >= reading.estimate:
                     viewer.planned += 1
                 table = await viewer.async_month(overview, device.device_id, month)
+                reading.months.pop(0)
                 reading.tables.append(table)
                 device.months.append(month)
                 ended = (
@@ -1420,6 +1428,7 @@ async def _async_read_devices(
                 )  # before the sensor sent (or a month it didn't)
                 if ended or not reading.months:
                     viewer.planned -= max(0, reading.estimate - len(device.months))
+                    reading.done = True
                     turn.remove(reading)
     except RefusedError as err:
         refusal = err
@@ -1432,9 +1441,17 @@ async def _async_read_devices(
             refusal = err
             why = await _async_check(viewer, overview, reading, now, False)
         results[reading.device.device_id] = why
-    for device, _ in to_read:
-        results.setdefault(device.device_id, NOT_READ)
-    return results, refusal
+    unread: dict[str, date] = {}
+    for device, measurement in to_read:
+        why = results.setdefault(device.device_id, NOT_READ)
+        if why in (NOT_READ, NOT_CHECKED):  # from its newest month
+            unread[device.device_id] = _months(
+                device.device_id, measurement, options, now, EARLIEST
+            )[0]
+    for reading in readings:
+        if not reading.done and results[reading.device.device_id] is None:
+            unread[reading.device.device_id] = reading.months[0]
+    return results, refusal, unread
 
 
 async def _async_check(
@@ -2005,8 +2022,13 @@ def _import_text(missing: int, differing: int, entities: int) -> str:
     return f"{text} of {_count(entities, 'entity', 'entities')}"
 
 
-def format_report(report: Report, overwrite: bool = False) -> str:
-    """The report as text; what's to import depends on `overwrite`."""
+def format_report(
+    report: Report, overwrite: bool = False, command: str | None = None
+) -> str:
+    """The report as text; what's to import depends on `overwrite`.
+
+    `command`: the one to read on with, after a refusal.
+    """
     lines = ["MOBILE-ALERTS statistics from the cloud: report", ""]
     time_text = "measured" if report.time_field == "ts" else "received by the cloud"
     lines.append(
@@ -2016,8 +2038,10 @@ def format_report(report: Report, overwrite: bool = False) -> str:
     if report.refusal:
         lines.append(
             f"It refused the last one: {report.refusal}. Compared is what was"
-            " read before; to read on, run again later (e.g. with --from, --to)."
+            " read before."
         )
+        if command:
+            lines += ["To read on later, for what wasn't read:", f"  {command}"]
     if report.offset is not None:
         lines.append(
             f"Page times are {_offset_text(report.offset)}, the time {time_text}."
@@ -2158,9 +2182,12 @@ def _month(text: str) -> date:
         raise argparse.ArgumentTypeError(f"not a month like 2026-11: {text}") from None
 
 
+_UNIT_NAMES = {"C": "°C", "deg": "°"}  # on the command line: no ° to type
+
+
 def _tolerance(text: str) -> tuple[str, float]:
     unit, _, value = text.partition("=")
-    unit = {"C": "°C", "deg": "°"}.get(unit.strip(), unit.strip())  # no ° to type
+    unit = _UNIT_NAMES.get(unit.strip(), unit.strip())
     try:
         number = float(value)
     except ValueError:
@@ -2238,6 +2265,33 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     return arguments
 
 
+def continuation(
+    arguments: argparse.Namespace, report: Report, program: list[str]
+) -> str | None:
+    """The command to read on after a refusal, None if all was read.
+
+    The run's own options, for the devices not read to their end, from the
+    newest month one of them still needs (some may read a month again).
+    """
+    if not report.unread:
+        return None
+    words = [*program]
+    if arguments.url != DEFAULT_HA_URL:
+        words += ["--url", arguments.url]
+    if arguments.first_month:
+        words += ["--from", f"{arguments.first_month:%Y-%m}"]
+    words += ["--to", f"{max(report.unread.values()):%Y-%m}"]
+    for device_id in report.unread:
+        words += ["--device", device_id]
+    if arguments.pause != PAUSE:
+        words += ["--pause", f"{arguments.pause:g}"]
+    names = {unit: name for name, unit in _UNIT_NAMES.items()}
+    for unit, value in arguments.tolerance:
+        words += ["--tolerance", f"{names.get(unit, unit)}={value:g}"]
+    words += [flag for flag in ("--overwrite", "--yes") if vars(arguments)[flag[2:]]]
+    return shlex.join(words)
+
+
 def read_phone_id() -> str:
     """The phone ID from the environment, or asked for (hidden input)."""
     text = os.environ.get(PHONE_ID_ENV) or getpass.getpass("Phone ID (hidden): ")
@@ -2302,7 +2356,12 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("Stopped. Nothing was written.", file=sys.stderr)
         return 1
-    print(format_report(report, arguments.overwrite), flush=True)
+    command = continuation(
+        arguments, report, [os.path.basename(sys.executable), sys.argv[0]]
+    )
+    print(format_report(report, arguments.overwrite, command), flush=True)
+    if command:
+        print(f"To read on later: {command}", file=sys.stderr)
     missing, differing, entities = import_counts(report, arguments.overwrite)
     if not missing + differing:
         return 0

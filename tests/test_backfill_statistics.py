@@ -854,6 +854,7 @@ async def test_requests_start_to_start():
     viewer = backfill.WebViewer(
         session, "https://viewer.example/", 3.0, clock.sleep, clock=clock
     )
+    assert viewer.elapsed == 0.0
     overview = backfill.Overview({"0300CAFE0001": "x"}, "vendor", "bundle")
 
     for _ in range(4):
@@ -861,7 +862,7 @@ async def test_requests_start_to_start():
 
     # Started at 0, 3 and 6 s; the third answer took 4 s: the fourth at once
     assert clock.pauses == [2.0, 2.5]
-    assert clock.now == 10.0
+    assert clock.now == viewer.elapsed == 10.0
 
 
 async def test_months_end_with_the_last_reading(mock_api):
@@ -1423,9 +1424,10 @@ async def test_page_without_the_reading(mock_api, monkeypatch):
 
 async def _read_one(viewer, overview, device, measurement, options, now):
     """One device read as the run reads them all; why it's left out."""
-    results = await backfill._async_read_devices(
+    results, refusal = await backfill._async_read_devices(
         viewer, overview, [(device, measurement)], options, now
     )
+    assert refusal is None
     return results[device.device_id]
 
 
@@ -1506,39 +1508,45 @@ async def test_months_back_to_the_first_without_data():
 
 
 class _Website:
-    """Several sensors' pages; the requests in order."""
+    """Several sensors' pages; the requests in order, refused from `refuse_at` on."""
 
-    def __init__(self, sensors: dict) -> None:
+    def __init__(self, sensors: dict, refuse_at: int | None = None) -> None:
         self.sensors = sensors  # device ID: (today, {month: table})
+        self.refuse_at = refuse_at
         self.read: list = []
         self.planned = 0
 
+    def _request(self, device_id, what) -> None:
+        self.read.append((device_id[-1], what))
+        if self.refuse_at is not None and len(self.read) >= self.refuse_at:
+            raise backfill.RefusedError(429, "60")
+
     async def async_device_page(self, overview, device_id):
-        self.read.append((device_id[-1], "today"))
+        self._request(device_id, "today")
         return self.sensors[device_id][0]
 
     async def async_month(self, overview, device_id, month):
-        self.read.append((device_id[-1], month.month))
+        self._request(device_id, month.month)
         return self.sensors[device_id][1].get(month, backfill.Table([], []))
+
+
+def _sensor(*months, today=True):
+    """A sensor's pages: today's (with the last reading) and these months'."""
+    row = ["21,3 C", "45,0%", "-2,5 C", "88,0%"]
+    return _table([("03.11.2026 14:04:20", row)] if today else []), {
+        date(2026, month, 1): _table([(f"10.{month:02d}.2026 10:00:00", row)])
+        for month in months
+    }
 
 
 async def test_months_in_turns():
     """The pages, then the months in turns, each sensor to its own end."""
     now = datetime(2026, 11, 3, 15, tzinfo=UTC)
-    row = ["21,3 C", "45,0%", "-2,5 C", "88,0%"]
-
-    def sensor(*months):
-        today = _table([("03.11.2026 14:04:20", row)])
-        return today, {
-            date(2026, month, 1): _table([(f"10.{month:02d}.2026 10:00:00", row)])
-            for month in months
-        }
-
     website = _Website(
         {
-            "1800CAFE0001": sensor(11, 10, 9, 8, 7),  # back to June
-            "0300CAFE0002": sensor(11),  # new in November
-            "0300CAFE0003": sensor(11, 10),
+            "1800CAFE0001": _sensor(11, 10, 9, 8, 7),  # back to June
+            "0300CAFE0002": _sensor(11),  # new in November
+            "0300CAFE0003": _sensor(11, 10),
         }
     )
     devices = [
@@ -1547,11 +1555,11 @@ async def test_months_in_turns():
     ]
     website.planned = 3 * (1 + 5)  # each: as stated (90 days) and one more
 
-    results = await backfill._async_read_devices(
+    results, refusal = await backfill._async_read_devices(
         website, None, devices, backfill.Options("", "", ""), now
     )
 
-    assert results == dict.fromkeys(website.sensors)
+    assert (results, refusal) == (dict.fromkeys(website.sensors), None)
     assert website.read == [
         ("1", "today"),
         ("2", "today"),
@@ -1570,6 +1578,164 @@ async def test_months_in_turns():
     ]
     assert [device.months[-1].month for device, _ in devices] == [6, 10, 9]
     assert website.planned == len(website.read)
+
+
+async def test_refused_keeps_what_was_read():
+    """After a refusal no more requests; the devices keep what was read."""
+    now = datetime(2026, 11, 3, 15, tzinfo=UTC)
+    sensors = {
+        "1800CAFE0001": _sensor(11, 10, 9),
+        "0300CAFE0002": _sensor(11, 10),
+        "0300CAFE0003": _sensor(11),
+    }
+    options = backfill.Options("", "", "")
+
+    def devices():
+        return [
+            (backfill.Device(device_id, device_id, []), MEASUREMENT)
+            for device_id in sensors
+        ]
+
+    # In the months' second turn: every device has its newest month
+    website, read = _Website(sensors, refuse_at=8), devices()
+    results, refusal = await backfill._async_read_devices(
+        website, None, read, options, now
+    )
+    assert website.read[-2:] == [("1", 10), ("2", 10)]  # the last refused
+    assert len(website.read) == 8
+    assert str(refusal) == (
+        "the website wants fewer requests (HTTP 429), it asks to wait 60 s"
+    )
+    assert results == dict.fromkeys(sensors)
+    assert [device.months for device, _ in read] == [
+        [date(2026, 11, 1), date(2026, 10, 1)],
+        [date(2026, 11, 1)],
+        [date(2026, 11, 1)],
+    ]
+
+    # Among the pages: none has months, none is compared
+    website, read = _Website(sensors, refuse_at=2), devices()
+    results, refusal = await backfill._async_read_devices(
+        website, None, read, options, now
+    )
+    assert website.read == [("1", "today"), ("2", "today")]
+    assert results == dict.fromkeys(sensors, backfill.NOT_READ)
+    assert refusal is not None
+
+    # A device whose check needs a month (--to: the last reading not read)
+    sensors["1800CAFE0001"] = _sensor(10, 9, today=False)
+    to_october = backfill.Options("", "", "", last_month=date(2026, 10, 1))
+    # ... after a refusal in the turns: left out, without a request
+    website, read = _Website(sensors, refuse_at=10), devices()
+    results, refusal = await backfill._async_read_devices(
+        website, None, read, to_october, now
+    )
+    assert website.read[-1] == ("1", 8)  # refused
+    assert len(website.read) == 10
+    assert results["1800CAFE0001"] == backfill.NOT_CHECKED
+    # ... refused for the check: that device is left out, the others are
+    # checked without requests
+    website, read = _Website(sensors, refuse_at=11), devices()
+    results, refusal = await backfill._async_read_devices(
+        website, None, read, to_october, now
+    )
+    assert website.read[-2:] == [("1", 8), ("1", 11)]  # the last refused
+    assert len(website.read) == 11
+    assert results == {
+        "1800CAFE0001": backfill.NOT_CHECKED,
+        "0300CAFE0002": None,
+        "0300CAFE0003": None,
+    }
+    assert refusal is not None
+
+
+async def test_refused_in_a_run(mock_api):
+    """The run goes on with what was read; the report says so."""
+    report = backfill.Report(UTC, _at(0), {})
+    devices = {}
+    for device_id in ("090005AC99E2", "030005AC99E8"):
+        entity = backfill.Entity(f"sensor.{device_id}", device_id, "t1", "°C")
+        report.entities.append(entity)
+        devices[device_id] = backfill.Device(device_id, "", [entity])
+    now = dt_util.utcnow()
+    this_month = now.date().replace(day=1)
+    options = backfill.Options(
+        "",
+        "",
+        VIEWER_PHONE_ID,
+        web_url=web_viewer.WEB_URL,
+        api_url=MobileAlertsApi.API_URL,
+        first_month=backfill.months_before(this_month, 1),
+        pause=0,
+    )
+    # Start page, overview, the two pages, the newest months; then refused
+    mock_api.state.web_busy_after = 6
+    messages = []
+    async with backfill.aiohttp.ClientSession() as session:
+        await backfill._async_read_website(
+            session,
+            options,
+            report,
+            devices,
+            now,
+            backfill.asyncio.sleep,
+            messages.append,
+            backfill.monotonic,
+        )
+
+    assert report.requests == 7
+    assert report.refusal == (
+        "the website wants fewer requests (HTTP 429), it asks to wait 60 s"
+    )
+    assert (
+        "Website: stopped, the website wants fewer requests (HTTP 429), it asks"
+        in (messages[-3])
+    )
+    assert [device.months for device in devices.values()] == [[this_month]] * 2
+    assert report.skipped == []
+    assert 0 < report.web_seconds < 30
+
+
+def test_refusal_in_the_report():
+    """The requests, their time, and the refusal."""
+    report = backfill.Report(UTC, _at(0), {}, requests=65, web_seconds=125.0)
+    assert "Website: 65 requests in 2 min." in backfill.format_report(report)
+    assert "refused" not in backfill.format_report(report)
+    report.refusal = "the website wants fewer requests (HTTP 429)"
+    assert (
+        "Website: 65 requests in 2 min.\nIt refused the last one: the website wants"
+        " fewer requests (HTTP 429). Compared is what was read before; to read on,"
+        " run again later (e.g. with --from, --to)."
+    ) in backfill.format_report(report)
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        ("60", "60 s"),
+        (" 300 ", "5 min"),
+        ("Thu, 10 Dec 2026 18:05:00 GMT", "until 18:05 UTC"),
+        ("Thu, 10 Dec 2026 19:05:00 +0100", "until 18:05 UTC"),
+        ("soon", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_retry_after(value, text):
+    """The wait the website asks for, as text; nothing if it can't be read."""
+    assert backfill._wait_text(value) == text
+
+
+def test_retry_after_without_a_time_zone(monkeypatch):
+    """A date without a time zone ("-0000") is UTC, not the computer's time."""
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    try:
+        text = backfill._wait_text("Thu, 10 Dec 2026 18:05:00 -0000")
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert text == "until 18:05 UTC"
 
 
 async def test_months_from_the_mocks_pages(mock_api):
@@ -1729,7 +1895,7 @@ async def test_left_out_without_a_page_for_bug_reports(mock_api, monkeypatch):
         return {
             device.device_id: "its pages have different columns"
             for device, _ in to_read
-        }
+        }, None
 
     monkeypatch.setattr(backfill, "_async_read_devices", read_devices)
     report = backfill.Report(UTC, _at(0), {})
@@ -2047,7 +2213,7 @@ async def test_website_requests(mock_api):
     ("web", "message"),
     [
         ("blocked", r"refused the request \(HTTP 403\)"),
-        ("busy", r"wants fewer requests \(HTTP 429\)"),
+        ("busy", r"wants fewer requests \(HTTP 429\), it asks to wait 60 s$"),
         ("down", "answered HTTP 503"),
         ("changed", "page has changed: no table"),
     ],

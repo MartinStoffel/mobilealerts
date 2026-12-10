@@ -115,6 +115,7 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 
 ## The report
 
+- **Website:** the requests and how long they took. *It refused the last one: …*: the website refused a request (HTTP 403 or 429), so the script sent no more. The report compares what it read until then, and you can import that: as it reads the sensors' months in turns, each sensor read so far has its newest months. Sensors it hadn't read are *Left out*. If the website says how long to wait, the text says so, e.g. *it asks to wait 60 s*.
 - **Devices:** per sensor, its name from the app, the number of messages, the oldest message, the months read, and which column went to which entity. *none in 2026-08*: the oldest month read had no data, so the script stopped there. *the website from 2026-09-07*: the earliest date the sensor's page offers in its date pickers. Hours are compared from the first whole hour after the oldest message, as the hour before lacks what came before it; rain from the oldest message's own hour, as its total at the hour's end is exact. *Cells that can't be read* are values the website shows as text, e.g. a sensor error. They are left out; the report shows the 5 most frequent texts with their count.
 - **Hours** per entity, compared from … to … (in Home Assistant's time zone, as the header says):
   - **missing**: the cloud has the hour, Home Assistant doesn't;
@@ -137,7 +138,8 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 ## The website
 
 - The website is a website, not an interface for programs: it can change or go away, and the script then stops. It answers only browsers, so the script identifies as one fixed browser, as the integration's **Choose from your phone ID** does.
-- The script sends one request at a time, at most one every 3 seconds (`--pause`). It stops at the first refusal (HTTP 403 or 429) or changed page, and doesn't try again in other ways.
+- The script sends one request at a time, at most one every 3 seconds (`--pause`). After the first refusal (HTTP 403 or 429) it sends no more and doesn't try again in other ways; it compares what it read before (see [The report](#the-report)). At a changed page it stops.
+- **How much the website allows** it doesn't say. In December 2026 it refused once after 65 requests in about 80 seconds (then still one every second), 58 of them for one sensor: a rain gauge's years. A few minutes later it answered again. Runs from two Home Assistant instances with the same phone ID count together: run one at a time. For years of one sensor, read them in parts, e.g. a year per run (`--device …`, `--from 2025-01 --to 2025-12`), with a break in between.
 - **Its times** are UTC+01:00 all year, also in summer: in October 2026 they ran on through the end of summer time without a repeated hour. The script takes the offset from the API's last reading, so it would notice a change.
 - The website's **Aktionslog** (action log) doesn't list the script's runs: tested in December 2026 with 7 runs, none appeared. It seems to list only the app's own queries.
 - What the cloud never received (e.g. while your gateway had no connection) can't be filled from it.
@@ -155,6 +157,8 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 - *the API has no reading*: the cloud has no data of the sensor, e.g. one not used for a long time.
 - *no data in the range*: its last reading is older than the months asked for (`--from`, `--to`), or they are before 2014, where the website starts.
 - *its last reading from the API isn't on the page (columns unchecked)*: the script couldn't tell which column is which. The report's *Pages without the API's last reading* shows what it saw, without IDs: paste it in a bug report.
+- *not read: the website refused before*: the website refused a request (see [The report](#the-report)) before the script read this sensor's months. Run again later.
+- *its last reading's month not read: the website refused before*: the script needed that month to tell the columns apart, and the website refused it. Run again later.
 - *its pages have different columns*: today's page and a month page don't have the same columns, so the script can't tell which column is which on all of them. The website changed; worth a bug report.
 - *its page times differ from the others*: its page uses another time offset than most; the script uses the one most agree on. Worth a bug report.
 - *no column on the page has its values*: the page has no column for it. For the *Rain Counter Total*: the API's flips aren't its total / 0.258 (see [Rain](#rain)).
@@ -162,7 +166,7 @@ Home Assistant keeps two numbers per hour for a rain entity: the **total** at th
 
 **Stopped** (`Stopped: … Nothing was written.`, exit code 1):
 
-- *the website refused the request (HTTP 403)*, *the website wants fewer requests (HTTP 429)*: wait a few hours before the next run. If it stays like that, the website no longer answers the script; it doesn't try other ways.
+- *the website refused the request (HTTP 403)*, *the website wants fewer requests (HTTP 429)*: at the start page or the overview, before any sensor's page; later refusals don't stop the run (see [The report](#the-report)). Wait a few hours before the next run. If it stays like that, the website no longer answers the script; it doesn't try other ways.
 - *the overview page has changed …*, *the measurement page has changed …*: the website changed, and the script needs an update: open an issue.
 - *the website doesn't know this phone ID, or it has no sensors*: check the phone ID in the app's **Settings** (12 digits).
 - *can't connect to Home Assistant at …*, *Home Assistant refused the token*: check `--url` and the token; it must be an administrator's.

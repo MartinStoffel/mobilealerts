@@ -24,8 +24,9 @@ What it does:
 
 The web viewer is a website, not an API. It answers only browsers, so the
 requests carry one fixed browser identity, one at a time and at most one every
-3 seconds (--pause), however fast the website answers. The run
-stops at the first refusal (HTTP 403 or 429) or changed page: no workarounds.
+3 seconds (--pause), however fast the website answers. At the first refusal
+(HTTP 403 or 429) no more requests are sent, and what was read before is
+compared; at a changed page or another error the run stops. No workarounds.
 The cloud logs the overview query in the app's action log (one entry per run).
 
 The phone ID is asked for (hidden input) or read from MOBILE_ALERTS_PHONE_ID,
@@ -43,6 +44,7 @@ import bisect
 import calendar
 import cmath
 import contextlib
+import email.utils
 import getpass
 import itertools
 import math
@@ -98,6 +100,8 @@ RECENT_HOURS = 2  # Home Assistant may still be compiling these hours
 HOLD_PERIODS = 6  # a reading counts for at most 6 send intervals of its sensor
 MAX_OFFSET = 14 * 3600  # seconds between page time and UTC, at most
 UNCHECKED = "its last reading from the API isn't on the page (columns unchecked)"
+NOT_READ = "not read: the website refused before"
+NOT_CHECKED = "its last reading's month not read: the website refused before"
 WINDOW = timedelta(minutes=5)  # Home Assistant's short-term statistics
 HOUR = timedelta(hours=1)
 
@@ -267,6 +271,32 @@ class StopError(Exception):
 
 class WebsiteError(StopError):
     """The website refused, failed or changed."""
+
+
+class RefusedError(WebsiteError):
+    """The website refused a request (HTTP 403 or 429)."""
+
+    def __init__(self, status: int, retry_after: str | None = None) -> None:
+        """The reason, and how long the website asks to wait if it says."""
+        if status == 429:
+            text = "the website wants fewer requests (HTTP 429)"
+        else:
+            text = "the website refused the request (HTTP 403)"
+        if wait := _wait_text(retry_after):
+            text += f", it asks to wait {wait}"
+        super().__init__(text)
+
+
+def _wait_text(value: str | None) -> str | None:
+    """A Retry-After header as text: seconds, or an HTTP date; None if neither."""
+    value = (value or "").strip()
+    if value.isdigit():
+        return _duration(int(value))
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    return f"until {when.replace(tzinfo=when.tzinfo or UTC).astimezone(UTC):%H:%M} UTC"
 
 
 class UnknownPhoneIdError(StopError):
@@ -574,6 +604,7 @@ class WebViewer:
         self._sleep = sleep
         self._progress = progress
         self._clock = clock
+        self._first: float | None = None  # the first request's start
         self._started: float | None = None  # the last request's start
         self.requests = 0
         self.planned = 0  # requests of the whole run, as far as known
@@ -595,6 +626,8 @@ class WebViewer:
             if wait > 0:
                 await self._sleep(wait)
         self._started = self._clock()
+        if self._first is None:
+            self._first = self._started
         self.requests += 1
         self._progress(f"Website {self.requests}/{self.planned}: {label}")
         headers = dict(BROWSER_HEADERS)
@@ -609,10 +642,10 @@ class WebViewer:
                     method, self._url + path, params=params, data=data, headers=headers
                 ) as response,
             ):
-                if response.status == 403:
-                    raise WebsiteError("the website refused the request (HTTP 403)")
-                if response.status == 429:
-                    raise WebsiteError("the website wants fewer requests (HTTP 429)")
+                if response.status in (403, 429):
+                    raise RefusedError(
+                        response.status, response.headers.get("Retry-After")
+                    )
                 if response.status != 200:
                     raise WebsiteError(f"the website answered HTTP {response.status}")
                 return await response.text()
@@ -627,6 +660,13 @@ class WebViewer:
             raise WebsiteError(
                 f"connection to the website failed ({type(err).__name__})"
             ) from None
+
+    @property
+    def elapsed(self) -> float:
+        """Seconds from the first request's start to the last one's."""
+        if self._first is None or self._started is None:
+            return 0.0
+        return self._started - self._first
 
     async def async_overview(self, phone_id: str) -> Overview:
         """The start page (cookies), then the phone's overview."""
@@ -1120,6 +1160,8 @@ class Report:
     devices: list[Device] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     requests: int = 0
+    web_seconds: float = 0.0  # from the first website request to the last
+    refusal: str | None = None  # why the website stopped the reading
     offset: timedelta | None = None
     time_field: str = "ts"
     compared: tuple[datetime, datetime] | None = None  # first hour, end (UTC)
@@ -1297,7 +1339,12 @@ async def _async_read_website(
                     # A month page takes about 1 s to come
                     f" {_duration(remaining * max(options.pause, 1))})"
                 )
-            results = await _async_read_devices(viewer, overview, to_read, options, now)
+            results, refusal = await _async_read_devices(
+                viewer, overview, to_read, options, now
+            )
+            if refusal:
+                report.refusal = str(refusal)
+                progress(f"Website: stopped, {refusal}; comparing what was read")
             for device, measurement in to_read:
                 if why := results[device.device_id]:
                     _skip(report, devices, device.device_id, why)
@@ -1308,6 +1355,7 @@ async def _async_read_website(
                     progress(f"  {device.name}: {_count(len(device.rows), 'message')}")
         finally:
             report.requests = viewer.requests
+            report.web_seconds = viewer.elapsed
 
 
 @dataclass
@@ -1327,8 +1375,8 @@ async def _async_read_devices(
     to_read: list[tuple[Device, dict[str, Any]]],
     options: Options,
     now: datetime,
-) -> dict[str, str | None]:
-    """The devices' pages, their months and column checks; why each is left out.
+) -> tuple[dict[str, str | None], RefusedError | None]:
+    """The devices' pages, their months and column checks.
 
     As a browser: a device's page first (today), then its months back. Not
     only as far as the page offers (its earliest date is only reported): to
@@ -1336,48 +1384,70 @@ async def _async_read_devices(
     begun); with --from, every month back to it.
 
     The months in turns: each device's newest, then each one's next, and so
-    on. So the requests for one sensor are spread over the run.
+    on. So the requests for one sensor are spread over the run, and when the
+    website refuses one, every device read so far has its newest months: no
+    more requests then, the devices keep what was read.
+
+    Returns why each device is left out (None: it isn't), and the refusal.
     """
     results: dict[str, str | None] = {}
     readings = []
-    for device, measurement in to_read:
-        months = _months(device.device_id, measurement, options, now, EARLIEST)
-        if not months:
-            results[device.device_id] = "no data in the range"
-            continue
-        table = await viewer.async_device_page(overview, device.device_id)
-        device.earliest = table.earliest
-        device.months = []
-        estimate = _estimate(device.device_id, measurement, options, now)
-        readings.append(_Reading(device, measurement, months, estimate, [table]))
-    turn = list(readings)
-    while turn:
-        for reading in list(turn):
-            device, month = reading.device, reading.months.pop(0)
-            if len(device.months) >= reading.estimate:
-                viewer.planned += 1
-            table = await viewer.async_month(overview, device.device_id, month)
-            reading.tables.append(table)
-            device.months.append(month)
-            ended = (
-                options.first_month is None
-                and len(device.months) > 1
-                and not _has_data(table, month)
-            )  # before the sensor sent (or a month it didn't)
-            if ended or not reading.months:
-                viewer.planned -= max(0, reading.estimate - len(device.months))
-                turn.remove(reading)
+    refusal = None
+    try:
+        for device, measurement in to_read:
+            months = _months(device.device_id, measurement, options, now, EARLIEST)
+            if not months:
+                results[device.device_id] = "no data in the range"
+                continue
+            table = await viewer.async_device_page(overview, device.device_id)
+            device.earliest = table.earliest
+            device.months = []
+            estimate = _estimate(device.device_id, measurement, options, now)
+            readings.append(_Reading(device, measurement, months, estimate, [table]))
+        turn = list(readings)
+        while turn:
+            for reading in list(turn):
+                device, month = reading.device, reading.months.pop(0)
+                if len(device.months) >= reading.estimate:
+                    viewer.planned += 1
+                table = await viewer.async_month(overview, device.device_id, month)
+                reading.tables.append(table)
+                device.months.append(month)
+                ended = (
+                    options.first_month is None
+                    and len(device.months) > 1
+                    and not _has_data(table, month)
+                )  # before the sensor sent (or a month it didn't)
+                if ended or not reading.months:
+                    viewer.planned -= max(0, reading.estimate - len(device.months))
+                    turn.remove(reading)
+    except RefusedError as err:
+        refusal = err
     for reading in readings:
-        results[reading.device.device_id] = await _async_check(
-            viewer, overview, reading, now
-        )
-    return results
+        if not reading.device.months:
+            continue
+        try:
+            why = await _async_check(viewer, overview, reading, now, refusal is None)
+        except RefusedError as err:
+            refusal = err
+            why = await _async_check(viewer, overview, reading, now, False)
+        results[reading.device.device_id] = why
+    for device, _ in to_read:
+        results.setdefault(device.device_id, NOT_READ)
+    return results, refusal
 
 
 async def _async_check(
-    viewer: WebViewer, overview: Overview, reading: _Reading, now: datetime
+    viewer: WebViewer,
+    overview: Overview,
+    reading: _Reading,
+    now: datetime,
+    more: bool = True,
 ) -> str | None:
-    """A device's column check on its pages; why it's left out."""
+    """A device's column check on its pages; why it's left out.
+
+    `more`: whether it may read more months for the check.
+    """
     device, measurement, tables = reading.device, reading.measurement, reading.tables
     device.oldest_month_empty = not _has_data(tables[-1], device.months[-1])
     same = _combine(device, tables, measurement)
@@ -1390,7 +1460,7 @@ async def _async_check(
         for seconds in (-MAX_OFFSET, MAX_OFFSET)
     }
     for month in dict.fromkeys([seen.date().replace(day=1), *sorted(near)]):
-        if not same or device.check is not None:
+        if not same or device.check is not None or not more:
             break
         if month in device.months or month > now.date().replace(day=1):
             continue
@@ -1400,7 +1470,7 @@ async def _async_check(
     if not same:
         return "its pages have different columns"
     if device.check is None:
-        return UNCHECKED
+        return UNCHECKED if more else NOT_CHECKED
     rain, flips = (_number(measurement.get(key)) for key in ("r", "rf"))
     device.flips_from_rain = (
         rain is not None and flips is not None and round(rain / RAIN_PER_FLIP) == flips
@@ -1939,7 +2009,15 @@ def format_report(report: Report, overwrite: bool = False) -> str:
     """The report as text; what's to import depends on `overwrite`."""
     lines = ["MOBILE-ALERTS statistics from the cloud: report", ""]
     time_text = "measured" if report.time_field == "ts" else "received by the cloud"
-    lines.append(f"Website: {report.requests} requests.")
+    lines.append(
+        f"Website: {_count(report.requests, 'request')}"
+        f" in {_duration(report.web_seconds)}."
+    )
+    if report.refusal:
+        lines.append(
+            f"It refused the last one: {report.refusal}. Compared is what was"
+            " read before; to read on, run again later (e.g. with --from, --to)."
+        )
     if report.offset is not None:
         lines.append(
             f"Page times are {_offset_text(report.offset)}, the time {time_text}."

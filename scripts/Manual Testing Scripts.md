@@ -80,6 +80,7 @@ curl -X POST localhost:8888/control -d '{"drop": "090005AC99E3"}'          # mis
 curl -X POST localhost:8888/control -d '{"low_battery": "090005AC99E3"}'   # "battery_ok" undoes it
 curl -X POST localhost:8888/control -d '{"stale": "0B0005AC99E6"}'         # last reading 3 days old; "fresh" undoes it
 curl -X POST localhost:8888/control -d '{"web": "blocked"}'     # website (403): also busy (429), down (503), changed (no list or table), ok
+curl -X POST localhost:8888/control -d '{"web_busy_after": 6}'  # website: 6 more requests answered, then busy (429)
 curl -X POST localhost:8888/control -d '{"gateway": "http500"}' # forwarded gateway uploads: also timeout, ok
 curl localhost:8888/control                                     # current state
 curl -X POST localhost:8888/control -d '{"reset": true}'        # everything back to normal
@@ -567,6 +568,7 @@ Check:
 4. **Stops.** Each time `Stopped: … Nothing was written.` and exit code 1; the last progress line shows the request that was refused:
    - `{"web": "busy"}` → *the website wants fewer requests (HTTP 429)*; `blocked` → *refused the request (HTTP 403)*; `down` → *answered HTTP 503*; `changed` → *the overview page has changed: no sensor list*. The request log ends at the refused request. Then `{"web": "ok"}`.
    - `{"mode": "http500"}` → *the API answered HTTP 500*. Then `{"mode": "ok"}`.
+   - **Refused midway, not stopped:** `{"web_busy_after": 6}`, then `--device 090005AC99E2 --device 030005AC99E8 --from <last month>` → the progress: start page, overview, both sensors' pages, both sensors' newest month, then *Website 7/…* refused and *Website: stopped, the website wants fewer requests (HTTP 429), it asks to wait 60 s; comparing what was read*. The report: *Website: 7 requests in … s.*, *It refused the last one: …*, both sensors with this month only (*…, <this month> to <this month>*). Answer `n`. Then `{"web": "ok"}`.
    - `MOBILE_ALERTS_PHONE_ID=999999999999` → *the website doesn't know this phone ID, or it has no sensors*.
    - `HA_TOKEN=wrong` → *Home Assistant refused the token*. Without `HA_TOKEN` → a hint where to create one.
    - Ctrl+C while it reads the website → *Stopped. Nothing was written.*

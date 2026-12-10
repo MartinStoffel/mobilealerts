@@ -169,6 +169,7 @@ async def test_reset(client):
             "drop": THERMOMETER,
             "low_battery": THERMO_HYGRO,
             "gateway": "http500",
+            "web_busy_after": 3,
         },
     )
     await client.put("/gateway/put", data=b"x")
@@ -182,6 +183,7 @@ async def test_reset(client):
         "stale": [],
         "poll_count": 0,
         "web": "ok",
+        "web_busy_after": None,
         "gateway": "ok",
         "logged_gateway_uploads": 0,
         "logged_requests": 0,
@@ -270,6 +272,30 @@ async def test_viewer_request_log(client):
 
     await client.post("/control", json={"clear_requests": True})
     assert (await (await client.get("/requests")).json())["web_requests"] == []
+
+
+async def test_viewer_busy_after(client):
+    """web_busy_after answers that many requests, then 429 with Retry-After."""
+    response = await client.post("/control", json={"web_busy_after": 2})
+    assert (await response.json())["web_busy_after"] == 2
+
+    statuses = []
+    for _ in range(4):
+        response = await client.get("/", headers=BROWSER_HEADERS)
+        statuses.append((response.status, response.headers.get("Retry-After")))
+
+    assert statuses == [(200, None), (200, None), (429, "60"), (429, "60")]
+    state = await (await client.get("/control")).json()
+    assert (state["web"], state["web_busy_after"]) == ("busy", None)
+
+
+@pytest.mark.parametrize("count", [-1, "2", 1.5, True, None])
+async def test_viewer_busy_after_refused(client, count):
+    """web_busy_after is a number of requests, 0 or more."""
+    response = await client.post("/control", json={"web_busy_after": count})
+
+    assert response.status == 400
+    assert (await response.json())["web_busy_after"] is None
 
 
 async def test_unknown_web_mode(client):

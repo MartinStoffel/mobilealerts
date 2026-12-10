@@ -25,6 +25,8 @@ Control endpoints (for manual testing, see "scripts/Manual Testing Scripts.md"):
                       {"stale": "<device id>"}        last reading 3 days old
                       {"fresh": "<device id>"}        undo "stale"
                       {"web": "ok" | "blocked" | "busy" | "down" | "changed"}  web viewer
+                      {"web_busy_after": N}           "busy" from the web viewer
+                                                      request after the next N
                       {"gateway": "ok" | "http500" | "timeout"}  gateway uploads
                       {"clear_requests": true}        empty the request logs
                       {"reset": true}                 back to defaults
@@ -44,8 +46,9 @@ and scripts/backfill_statistics.py):
     wave, kept 90 days (18 months for types 01, 08, 09, 0B, 0E), page times
     at UTC+1. The newest row is the device's last reading from the API.
     Like the real site, all answer 403 without a browser User-Agent.
-    Control "web": "blocked" = 403, "busy" = 429, "down" = 503, "changed" =
-    a page with neither sensors nor form nor table.
+    Control "web": "blocked" = 403, "busy" = 429 (Retry-After: 60), "down" =
+    503, "changed" = a page with neither sensors nor form nor table.
+    "web_busy_after": N answers the next N requests, then turns "busy".
 
 Gateway uploads (like www.data199.com, for the gateway proxy, 3.1):
     PUT  /gateway/put   Logs the upload and confirms it with a 24-byte answer
@@ -396,6 +399,7 @@ class MockState:
     stale: set[str] = field(default_factory=set)
     poll_count: int = 0
     web: str = "ok"
+    web_busy_after: int | None = None  # requests still answered, then "busy"
     gateway: str = "ok"
     gateway_uploads: deque[dict[str, Any]] = field(
         default_factory=lambda: deque(maxlen=REQUEST_LOG_SIZE)
@@ -419,6 +423,7 @@ class MockState:
             "stale": sorted(self.stale),
             "poll_count": self.poll_count,
             "web": self.web,
+            "web_busy_after": self.web_busy_after,
             "gateway": self.gateway,
             "logged_gateway_uploads": len(self.gateway_uploads),
             "logged_requests": len(self.requests),
@@ -697,6 +702,12 @@ class MockAPIServer:
                 errors.append(
                     f"unknown web mode {body['web']!r}, use one of {WEB_MODES}"
                 )
+        if "web_busy_after" in body:
+            count = body["web_busy_after"]
+            if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+                self.state.web_busy_after = count
+            else:
+                errors.append("web_busy_after: a number of requests, 0 or more")
         if "mode" in body:
             if body["mode"] in MODES:
                 self.state.mode = body["mode"]
@@ -772,6 +783,11 @@ class MockAPIServer:
         (an empty mapping), so `if refusal := ...` would skip the refusal.
         """
         browser = "Mozilla/5.0" in request.headers.get("User-Agent", "")
+        if self.state.web_busy_after is not None:
+            if self.state.web_busy_after == 0:
+                self.state.web, self.state.web_busy_after = "busy", None
+            else:
+                self.state.web_busy_after -= 1
         self.state.web_requests.append(
             {
                 "time": datetime.now(timezone.utc).isoformat(),
@@ -795,7 +811,9 @@ class MockAPIServer:
                 content_type="text/html",
             )
         if self.state.web == "busy":
-            return web.Response(status=429, text="Too Many Requests")
+            return web.Response(
+                status=429, text="Too Many Requests", headers={"Retry-After": "60"}
+            )
         if self.state.web == "down":
             return web.Response(status=503, text="Service Unavailable")
         if self.state.web == "changed":

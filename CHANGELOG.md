@@ -22,7 +22,7 @@ New, optional: **local gateway mode**. Your MOBILE-ALERTS gateway (MA10000) send
 
 Also new, separate from the integration: **`scripts/backfill_statistics.py`** fills in Home Assistant's hourly statistics from the history the MOBILE-ALERTS cloud keeps (back to where each sensor's data there ends: 90 days for most sensors, years for some). See [Statistics from the MOBILE-ALERTS cloud](docs/backfill.md).
 
-- **feat**: A report first: per entity the hours Home Assistant is missing, those that are the same and those that differ, with the largest differences. It reads the MOBILE-ALERTS website as a browser would, one request at a time, and stops at the first refusal.
+- **feat**: A report first: per entity the hours Home Assistant is missing, those that are the same and those that differ, with the largest differences. It reads the MOBILE-ALERTS website as a browser would, one request at a time and at most one every 3 seconds, the sensors' months in turns. After the first refusal it sends no more requests and compares what it read before.
 - **feat**: Imports the missing hours after asking (`--yes` without asking); `--overwrite` also replaces the hours that differ. Make a backup first: an import can't be undone.
 - **feat**: Temperature, humidity, air pressure, CO2, wind speed and gusts, wind direction (averaged as angles), and rain (the totals, with sums that continue Home Assistant's), in the unit Home Assistant keeps each entity's statistics in.
 - **feat**: The token and phone ID are never stored or printed.
